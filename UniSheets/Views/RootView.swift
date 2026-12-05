@@ -3,7 +3,7 @@ import SwiftUI
 /// Wurzel-View: Hintergrund, Breadcrumbs, Zoom-Übergang zwischen Ebenen und Fenster-Aufhellung
 /// beim Timer-Signal.
 struct RootView: View {
-    static let coordinateSpace = "root"
+    nonisolated static let coordinateSpace = "root"
 
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
