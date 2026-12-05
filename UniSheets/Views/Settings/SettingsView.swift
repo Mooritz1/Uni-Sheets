@@ -27,11 +27,30 @@ struct SettingsView: View {
                     ForEach(ContrastLevel.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                LabeledContent("Glow-Intensität") {
-                    Slider(value: $model.settings.glowIntensity, in: 0...1)
-                        .frame(maxWidth: 220)
+                LabeledContent("Halo-Intensität") {
+                    HStack(spacing: Theme.Spacing.s) {
+                        Slider(value: $model.settings.glowIntensity, in: 0...1)
+                            .frame(maxWidth: 200)
+                        Text("Aa")
+                            .font(.system(size: 15, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .glassCapsule()
+                            .softHalo()
+                            .accessibilityHidden(true)
+                    }
                 }
+                .help("Stärke des weichen Schatten-Halos um Titel und Bubbles. 0 = aus.")
+            }
+
+            Section("Start-Canvas & Bewegung") {
+                Toggle("Bubbles schweben leicht", isOn: $model.settings.canvasIdleMotion)
+                    .disabled(model.settings.reduceMotion)
+                Toggle("Sammel-Bubble „Dateien“ zeigen", isOn: $model.settings.canvasShowsLooseFiles)
                 Toggle("Animationen reduzieren", isOn: $model.settings.reduceMotion)
+                LabeledContent("Anordnung") {
+                    Button("Alle Positionen zurücksetzen") { model.resetCanvasLayout() }
+                }
             }
 
             Section("Start") {

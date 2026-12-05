@@ -182,4 +182,28 @@ struct BubbleGraph: Codable, Sendable, Equatable {
             insert(BubbleNode(title: title, kind: kind), under: rootID)
         }
     }
+
+    /// Macht einen einzeln unter „Unterlagen“ verknüpften Uni-Ordner zur Haupt-Bubble selbst
+    /// (Feedback Moritz, 2026-12-05): „Unterlagen“ übernimmt Verknüpfung, Titel und Unter-Bubbles des
+    /// Ordners, die Zwischenebene entfällt. IDs der Unter-Bubbles bleiben erhalten; ihre relativen Pfade
+    /// gelten weiter, weil die Verknüpfung (Bookmark + leerer Pfad) identisch ist.
+    /// - Returns: `true`, wenn umgestellt wurde.
+    @discardableResult
+    mutating func adoptSoleLinkedRootIntoDocuments() -> Bool {
+        guard let documents = systemNode(.documents), documents.isVirtual,
+              documents.childIDs.count == 1,
+              let child = nodes[documents.childIDs[0]],
+              let link = child.link, link.target == .folder, link.relativePath.isEmpty,
+              child.kind == .folder || child.kind == .documents
+        else { return false }
+        let grandchildren = child.childIDs
+        for id in grandchildren { try? move(id, to: documents.id) }
+        nodes[documents.id]?.childIDs.removeAll { $0 == child.id }
+        nodes[child.id] = nil
+        nodes[documents.id]?.link = link
+        nodes[documents.id]?.title = child.title
+        nodes[documents.id]?.autoSyncEnabled = child.autoSyncEnabled
+        nodes[documents.id]?.isMissing = child.isMissing
+        return true
+    }
 }

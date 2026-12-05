@@ -93,6 +93,12 @@ struct AppSettings: Codable, Sendable, Equatable {
     var lastOpenedNodeID: UUID?
     /// Animationen reduzieren (zusätzlich zur System-Einstellung).
     var reduceMotion: Bool = false
+    /// Bubbles auf dem Start-Canvas schweben im Ruhezustand ganz leicht.
+    var canvasIdleMotion: Bool = true
+    /// Sammel-Bubble „Dateien“ für lose Dateien im Uni-Ordner auf dem Start-Canvas zeigen.
+    var canvasShowsLooseFiles: Bool = true
+    /// Abgelegte Position der „Dateien“-Bubble als Versatz (pt) zur Haupt-Bubble; `nil` = automatisch.
+    var canvasLooseFilesOffset: CanvasPoint?
     var timer = TimerSettings()
     /// Neu hinzugefügte Dateien automatisch im Hintergrund analysieren.
     var liveSyncEnabled: Bool = true
@@ -113,6 +119,9 @@ struct AppSettings: Codable, Sendable, Equatable {
         startScreen = try c.decodeIfPresent(StartScreen.self, forKey: .startScreen) ?? d.startScreen
         lastOpenedNodeID = try c.decodeIfPresent(UUID.self, forKey: .lastOpenedNodeID)
         reduceMotion = try c.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? d.reduceMotion
+        canvasIdleMotion = try c.decodeIfPresent(Bool.self, forKey: .canvasIdleMotion) ?? d.canvasIdleMotion
+        canvasShowsLooseFiles = try c.decodeIfPresent(Bool.self, forKey: .canvasShowsLooseFiles) ?? d.canvasShowsLooseFiles
+        canvasLooseFilesOffset = try c.decodeIfPresent(CanvasPoint.self, forKey: .canvasLooseFilesOffset)
         timer = try c.decodeIfPresent(TimerSettings.self, forKey: .timer) ?? d.timer
         liveSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveSyncEnabled) ?? d.liveSyncEnabled
         useLocalAIIfAvailable = try c.decodeIfPresent(Bool.self, forKey: .useLocalAIIfAvailable) ?? d.useLocalAIIfAvailable
