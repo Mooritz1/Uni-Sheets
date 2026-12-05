@@ -63,18 +63,19 @@ struct PPTXTextExtractor: TextExtracting {
 /// Minimaler ZIP-Zugriff über `/usr/bin/unzip` (auf jedem Mac vorhanden).
 enum ZipReader {
     static func list(_ archive: URL) throws -> [String] {
+        // ZipInfo-Modus: `-Z` muss die erste Option sein (sonst Exit 10).
         let output = try run(["-Z1", archive.path(percentEncoded: false)])
         return String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
     }
 
     static func read(_ entry: String, from archive: URL) throws -> Data {
-        try run(["-p", archive.path(percentEncoded: false), entry])
+        try run(["-qq", "-p", archive.path(percentEncoded: false), entry])
     }
 
     private static func run(_ arguments: [String]) throws -> Data {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/unzip")
-        process.arguments = ["-qq"] + arguments
+        process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
