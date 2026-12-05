@@ -9,8 +9,21 @@
 |---|---|---|
 | 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ fertig, auf dem Mac gebaut (Xcode 27.2, macOS 27.2), 16/16 Tests grün |
 | 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ⏳ offen |
-| 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ⏳ wartet auf Design-Antworten |
+| 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ⏳ bereit, Design-Entscheidungen siehe unten |
 | 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ⏳ offen |
+
+## Design-Entscheidungen (Moritz, 2026-12-05) – verbindlich für Phase 3
+
+1. **Bubble-Form:** Glas-**Pillen mit Text**, Breite passt sich der Titellänge an (keine Kreise).
+2. **Verbindungen:** Linien mit **leichter Schwingung**, die sich mit den Bubble-Bewegungen mitbewegen
+   (z. B. Feder-/Kurvenlinien statt starrer Geraden) → Gesamteindruck „leicht lebendig“.
+3. **Öffnen:** **Zoom in die Bubble hinein**, danach öffnet sich die Zielansicht (kein bloßes Überblenden).
+4. **Glow:** vorerst **dezenter Schatten-Halo**, gilt für **Titel und Bubbles**.
+5. **Start-Canvas:** nur **ausgewählte Ordner** als Unter-Bubbles, **keine Dateien**. Lose Dateien bekommen
+   eine **eigene Bubble** (Interpretation: eine Sammel-Bubble „Dateien“; bei Bedarf mit Moritz bestätigen).
+6. **Physik:** Bubbles per **Klicken + Halten ziehbar**, fallen danach **langsam an ihre Position zurück**
+   (Feder), können **sanft miteinander kollidieren**; Bewegungen leicht, weich, gedämpft.
+7. **Timer-Signal visuell:** das **ganze Fenster hellt kurz auf**, nicht penetrant (zusätzlich zur Pill).
 
 ## Architektur-Entscheidungen
 
@@ -80,7 +93,9 @@ UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merg
       Analyse soll Modus selbst per `FolderClassifier.detectMode` bestimmen (außer `modeIsUserDefined`).
 - [ ] **Phase 2**: Klausurtermin-Extraktion (Datum/Uhrzeit-Regex + `NSDataDetector` auf PDF-Text/OCR) + EventKit-Export
       (Info.plist-Texte für Kalender sind schon in `project.yml`).
-- [ ] **Phase 3**: Design-Antworten von Moritz einarbeiten (siehe Thread), `StartCanvasView` final, Bubble-Animationen.
+- [ ] **Phase 3**: Design-Entscheidungen oben umsetzen: `BubbleView` → Pille, `StartCanvasView` mit Feder-Physik
+      (Drag, Rückfederung, Kollision, schwingende Verbindungen), Zoom-Übergang in `RootView`, Halo in `AmbientGlow`,
+      Fenster-Aufhellung bei `LearningTimer.lastSignal`. Ausgewählte Ordner für den Canvas über `BubbleNode` markieren.
 - [ ] **Phase 4**: `ModuleView` auf `ModuleIndex` umstellen (Seitenleiste Vorlesungen/Themen, Sprung via `PDFKitView.pageIndex`,
       Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown).
 - [x] App-Icon: offenes Buch als schwarze Outline auf Weiß, minimaler Glow (Quelle `Design/AppIcon.svg`, PNGs 16–1024 px im AppIcon.appiconset).
@@ -88,4 +103,5 @@ UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merg
 ## Log
 
 - **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
+- **2026-12-05 – Design-Antworten** für Phase 3 eingetragen.
 - **2026-12-05 – Phase 1 verifiziert**: Build + 16 Tests auf dem Mac grün, ohne Warnungen; App in /Applications installiert.
