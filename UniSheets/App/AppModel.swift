@@ -49,6 +49,8 @@ final class AppModel {
 
     var alert: UserAlert?
     let timer: LearningTimer
+    /// Offline-Analyse aller Module (Phase 2). Views lesen Indizes und Status hieraus.
+    let analysis: AnalysisCoordinator
 
     // MARK: Infrastruktur
 
@@ -75,6 +77,7 @@ final class AppModel {
         self.settings = AppSettings()
         self.currentNodeID = defaultGraph.rootID
         self.timer = LearningTimer(settings: AppSettings().timer)
+        self.analysis = AnalysisCoordinator()
     }
 
     /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
@@ -98,6 +101,9 @@ final class AppModel {
         timer.apply(settings.timer)
         currentNodeID = initialNodeID()
         restartWatchers()
+        analysis.attach(self)
+        // Alle verknüpften Module inkrementell prüfen (unveränderte Dateien werden übersprungen).
+        analysis.enqueueAllModules()
     }
 
     private func initialNodeID() -> UUID {
@@ -286,7 +292,10 @@ final class AppModel {
             if path(contains: nodeID) { currentNodeID = node.parentID ?? graph.rootID }
             try graph.remove(nodeID)
             history.removeAll { graph[$0] == nil }
-            for id in removedModules { pendingAnalysis[id] = nil }
+            for id in removedModules {
+                pendingAnalysis[id] = nil
+                analysis.forget(id)
+            }
             pruneUnusedBookmarks()
             scheduleSave(.graph, .bookmarks)
             restartWatchers()
@@ -347,6 +356,7 @@ final class AppModel {
             let report = GraphSynchronizer.merge(scan: scan, into: nodeID, bookmarkID: link.bookmarkID,
                                                  basePath: link.relativePath, graph: &graph)
             for (moduleID, mode) in report.modules { pendingAnalysis[moduleID] = mode }
+            analysis.drainPending()
             if !report.isEmpty || !report.modules.isEmpty { scheduleSave(.graph) }
             logger.info("Sync \(node.title, privacy: .private): +\(report.added.count) ~\(report.updated.count) -\(report.missing.count)")
         } catch {
@@ -396,10 +406,12 @@ final class AppModel {
                     guard let rel = module.link?.relativePath else { continue }
                     let modulePath = rel.isEmpty ? rootPath : "\(rootPath)/\(rel)"
                     if path.hasPrefix(modulePath + "/") || path == modulePath {
+                        // Der Modus ist nur ein Hinweis – die Analyse bestimmt ihn selbst (FolderClassifier).
                         pendingAnalysis[module.id] = pendingAnalysis[module.id] ?? .unstructured
                     }
                 }
             }
+            analysis.drainPending()
         }
         // Strukturänderungen (neue Ordner/Dateien) → betroffene Wurzeln gebündelt neu scannen.
         rescanTasks[bookmarkID]?.cancel()

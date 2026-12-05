@@ -8,7 +8,7 @@
 | Phase | Inhalt | Status |
 |---|---|---|
 | 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ fertig, auf dem Mac gebaut (Xcode 27.2, macOS 27.2), 16/16 Tests grün |
-| 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ⏳ offen |
+| 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ✅ fertig, auf dem Mac getestet (nach Merge mit Phase 3: 60/60 Tests, 12 Suites) |
 | 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ✅ fertig, auf dem Mac gebaut, 32/32 Tests grün, App installiert |
 | 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ⏳ offen |
 
@@ -118,17 +118,52 @@ DesignSystem/                            PillSize, HaloStyle/Theme.Halo, SoftHal
 - [x] **Phase 1 – Build-Verifikation**: `./scripts/install_local.sh --test` grün (Xcode 27.2). Auf Moritz' Mac zeigt
       `xcode-select` auf die CommandLineTools → Skript setzt `DEVELOPER_DIR` automatisch auf Xcode.app.
       `UniSheets.entitlements` wird von xcodegen generiert und ist in `.gitignore`.
-- [ ] **Phase 2** konsumiert `AppModel.pendingAnalysis` (`[moduleID: ModuleMode]`) → `DocumentAnalyzing` implementieren,
-      Ergebnis via `ModuleIndexStore.save`, danach `AppModel.markAnalyzed(moduleID:)`. Inkrementell über `FileFingerprint`.
-      `handleFileEvents` setzt bei Änderungen bisher `.unstructured` als Platzhalter-Modus, falls noch keiner bekannt ist →
-      Analyse soll Modus selbst per `FolderClassifier.detectMode` bestimmen (außer `modeIsUserDefined`).
-- [ ] **Phase 2**: Klausurtermin-Extraktion (Datum/Uhrzeit-Regex + `NSDataDetector` auf PDF-Text/OCR) + EventKit-Export
-      (Info.plist-Texte für Kalender sind schon in `project.yml`).
+- [x] **Phase 2**: Analyse-Engine, duale Sortierung, inkrementelle Analyse, Klausurtermin + EventKit (siehe Abschnitt Phase 2).
 - [x] **Phase 3**: umgesetzt (siehe „Phase 3 – Dateien & Architektur“).
 - [ ] **Phase 3 – Feinschliff nach Moritz' nächstem Test** (Abstände, Federhärte in `SpringParameters`, Pillengrößen in `PillSize`).
 - [ ] **Phase 4**: `ModuleView` auf `ModuleIndex` umstellen (Seitenleiste Vorlesungen/Themen, Sprung via `PDFKitView.pageIndex`,
-      Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown).
+      Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown). API dafür: siehe „Phase 2 – Schnittstellen für die UI“.
+      Der alte Hinweis „Analyse ausstehend“ in `ModuleView` (liest `pendingAnalysis`) durch `model.analysis.phases[id]` ersetzen.
 - [x] App-Icon: offenes Buch als schwarze Outline auf Weiß, minimaler Glow (Quelle `Design/AppIcon.svg`, PNGs 16–1024 px im AppIcon.appiconset).
+
+## Phase 2 – Analyse-Engine (fertig)
+
+```
+UniSheets/Analysis/
+  AnalysisContracts.swift        DocumentAnalyzing, LocalAISummarizer, LocalAISummarizerFactory, FoundationModelsSummarizer (macOS 26)
+  Extraction/                    TextLine/ExtractedPage/ExtractedDocument; PDFTextExtractor (PDFKit, Schriftgröße+Fett je Zeile,
+                                 OCR-Fallback < 25 Zeichen/Seite), ImageTextExtractor + OCRRecognizer (Vision, Zeilen-Rekonstruktion
+                                 für Tabellen), DOCX (NSAttributedString officeOpenXML), PPTX (/usr/bin/unzip + XMLParser, Titelplatzhalter)
+  Language/                      TextProcessor (NLTagger: Lemma, Wortart; NLTokenizer), StopWords (de/en + Vorlesungs-Rauschen),
+                                 Ranking (TF-IDF, Kosinus, PageRank, Keyword-/Satz-TextRank), ICURegex (NSRegularExpression-Hülle)
+  Structure/                     DocumentStructurer (Körpergröße, Überschriften-Ebenen, Folien-Modus, Fortsetzungsfolien, Kopf-/Fußzeilen,
+                                 Orga-Überschriften ignoriert), KeyPointClassifier (Definition/Formel/Merksatz), ModuleGrouper (duale Sortierung)
+  Exam/ExamDateExtractor.swift   Datum/Uhrzeit/Dauer/Raum, Scoring (Schlüsselwort, Modulname in Zeile, Fristen-Malus, Zukunft)
+  Engine/DocumentAnalyzer        Pipeline → IndexedDocument (Themenbaum, Stichpunkte mit Seite, Keywords)
+  Engine/ModuleAnalysisEngine    inkrementell per FileFingerprint, Modus-Erkennung, Gruppen, Auto-Klausurtermin (Konfidenz ≥ 0,6)
+  Engine/AnalysisCoordinator     @MainActor @Observable, Warteschlange (offenes Modul zuerst), Cache, Speichern, Klausur-API, KI-Hook
+UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update per Identifier), ExamEventDraft (testbar)
+```
+
+**Entscheidungen**
+- Regex-Literale nur ohne Lookbehind; sonst `ICURegex` (Swift Regex kann kein Lookbehind).
+- Folien (Mehrheit Querformat): pro Folie max. ein Titel; Trennfolien → Ebene 0; gleiche Titel/„(Forts.)“ → ein Thema;
+  Titelfolie = Dokumenttitel, kein Thema. Fließtext: Größen-Cluster bzw. Nummerierung („2.3“) → Ebene 0–2.
+- Ohne Überschriften: Seitenabschnitte (≤ 10), benannt nach Top-Begriffen.
+- Stichpunkte: Satz-TextRank (65 %) + Schlüsselbegriff-Abdeckung (35 %) + Definitions-Bonus; bis 2 Definitionen garantiert;
+  ab 6 Einheiten zusätzlich `.summary`-Stichpunkt (Top-2-Sätze). Ausgabe in Lesereihenfolge, Score 0…1.
+- Unstrukturiert: Unterordner = Gruppen, lose Dateien geclustert (Average-Linkage, Schwelle 0,12), Einzeldateien gesammelt.
+- Gruppen-/Dokument-IDs bleiben bei Neuanalyse stabil. Fehlerhafte Dateien erscheinen ohne Themen (kein Endlos-Retry).
+- Klausurtermin wird automatisch nur gesetzt, wenn noch keiner existiert; manuelle Termine werden nie überschrieben.
+- KI nur auf Abruf (`aiExplanation(for:in:)`), nur wenn `settings.useLocalAIIfAvailable` und Modell verfügbar; Ergebnis in `Topic.aiExplanation`.
+- `Topic` hat neu `endPageIndex`, `aiExplanation` (optional, alte Indizes bleiben lesbar).
+
+**Phase 2 – Schnittstellen für die UI (`model.analysis`)**
+- `phases[moduleID]`: `.queued` / `.running(completed,total,currentFile)` / `.failed(msg)` / nil = fertig
+- `index(for:)`, `loadIndex(for:)` → `ModuleIndex` (documents, groups, examDate, mode)
+- `setMode(_:for:)` (nil = automatisch), `reanalyzeCompletely(_:)`
+- `examCandidates(fromFileAt:for:)` → `[ExamDateCandidate]` (Datei per Drop/Panel), `setExamDate(_:for:removeCalendarEvent:)`,
+  `exportExamToCalendar(for:)`; `ModuleIndex.topic(withID:)`, `aiExplanation(for:in:)`
 
 ## Log
 
@@ -137,3 +172,4 @@ DesignSystem/                            PillSize, HaloStyle/Theme.Halo, SoftHal
 - **2026-12-05 – Phase 3**: Glas-Pillen, Halo, Canvas-Physik, Zoom-Navigation, Raster, Fenster-Aufhellung; Moritz' erstes
   Test-Feedback (Haupt-Bubble = Uni-Ordner, Ablegen statt Zurückfedern, Timer oben links) eingearbeitet.
 - **2026-12-05 – Phase 1 verifiziert**: Build + 16 Tests auf dem Mac grün, ohne Warnungen; App in /Applications installiert.
+- **2026-12-05 – Phase 2**: Analyse-Engine, Sortierung, Klausurtermin + Kalender; auf dem Mac nach Merge mit main 60/60 Tests grün, ohne Warnungen.

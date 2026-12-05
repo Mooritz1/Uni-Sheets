@@ -69,6 +69,14 @@ struct Topic: Identifiable, Codable, Sendable, Hashable {
     var pageIndex: Int
     var keyPoints: [KeyPoint]
     var subtopics: [Topic]
+    /// Letzte Seite (0-basiert), die noch zu diesem Thema gehört (inklusive Unterthemen).
+    var endPageIndex: Int? = nil
+    /// Optionale Erklärung vom lokalen Sprachmodell (`LocalAISummarizer`). Nur Verfeinerung –
+    /// die Stichpunkt-Karte funktioniert ohne sie vollständig.
+    var aiExplanation: String? = nil
+
+    /// Alle Themen dieses Teilbaums (Tiefensuche, inklusive `self`).
+    var flattened: [Topic] { [self] + subtopics.flatMap(\.flattened) }
 }
 
 /// Ein analysiertes Dokument innerhalb eines Moduls.
