@@ -121,10 +121,13 @@ struct BubblePhysicsTests {
         #expect(abs(down.y - 20) < 0.001 && abs(down.x) < 0.001)
         let right = Physics.capsuleBoundary(center: center, halfSize: half, toward: CGPoint(x: 100, y: 0))
         #expect(abs(right.x - 60) < 0.001)
-        let diagonal = Physics.capsuleBoundary(center: center, halfSize: half, toward: CGPoint(x: 100, y: 100))
-        // Punkt liegt auf dem rechten Halbkreis (Mittelpunkt x = 40, Radius 20).
+        let diagonal = Physics.capsuleBoundary(center: center, halfSize: half, toward: CGPoint(x: 100, y: 20))
+        // Flacher Strahl trifft den rechten Halbkreis (Mittelpunkt x = 40, Radius 20).
         let distance = ((diagonal.x - 40) * (diagonal.x - 40) + diagonal.y * diagonal.y).squareRoot()
         #expect(abs(distance - 20) < 0.01)
+        // Steiler Strahl (45°) trifft die gerade Oberkante.
+        let steep = Physics.capsuleBoundary(center: center, halfSize: half, toward: CGPoint(x: 100, y: 100))
+        #expect(abs(steep.x - 20) < 0.001 && abs(steep.y - 20) < 0.001)
     }
 }
 
