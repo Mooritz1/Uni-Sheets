@@ -10,12 +10,60 @@ import Foundation
 enum ModuleGrouper {
     static let otherFilesTitle = "Weitere Unterlagen"
 
+    static let exercisesTitle = "Übungen"
+    static let examsTitle = "Altklausuren"
+    static let organisationalTitle = "Organisatorisches"
+
     static func groups(for documents: [IndexedDocument], mode: ModuleMode,
                        previous: [LectureGroup] = [], similarityThreshold: Double = 0.12) -> [LectureGroup] {
-        let raw = mode == .structured
-            ? structuredGroups(documents)
-            : unstructuredGroups(documents, threshold: similarityThreshold)
+        // Übungen, Lösungen, Altklausuren und Orga-Unterlagen bekommen eigene Abschnitte – außer sie liegen
+        // bewusst in einem nummerierten Vorlesungsordner („VL3/Übung3.pdf“), dann gehören sie zur Vorlesung.
+        var main: [IndexedDocument] = []
+        var practice: [IndexedDocument] = []
+        var exams: [IndexedDocument] = []
+        var organisational: [IndexedDocument] = []
+        for document in documents {
+            let components = document.relativePath.split(separator: "/")
+            let inLectureFolder = mode == .structured && components.count > 1
+                && FolderClassifier.lectureNumber(in: String(components[0])) != nil
+            let kind = document.kind ?? .other
+            if inLectureFolder {
+                main.append(document)
+            } else if kind == .exercise || kind == .solution {
+                practice.append(document)
+            } else if kind == .exam {
+                exams.append(document)
+            } else if kind == .organisational {
+                organisational.append(document)
+            } else {
+                main.append(document)
+            }
+        }
+        var raw = mode == .structured
+            ? structuredGroups(main)
+            : unstructuredGroups(main, threshold: similarityThreshold)
+        if !practice.isEmpty {
+            raw.append(LectureGroup(number: nil, title: exercisesTitle, documentIDs: sortedPractice(practice).map(\.id), kind: .exercise))
+        }
+        if !exams.isEmpty {
+            raw.append(LectureGroup(number: nil, title: examsTitle, documentIDs: sortedNaturally(exams).map(\.id), kind: .exam))
+        }
+        if !organisational.isEmpty {
+            raw.append(LectureGroup(number: nil, title: organisationalTitle, documentIDs: sortedNaturally(organisational).map(\.id),
+                                    kind: .organisational))
+        }
         return preservingIDs(raw, previous: previous)
+    }
+
+    /// Übungsblätter nach Nummer; die Lösung steht direkt hinter ihrem Blatt.
+    static func sortedPractice(_ documents: [IndexedDocument]) -> [IndexedDocument] {
+        documents.sorted { a, b in
+            let na = a.sequenceNumber ?? Int.max, nb = b.sequenceNumber ?? Int.max
+            if na != nb { return na < nb }
+            let ka = a.kind == .solution ? 1 : 0, kb = b.kind == .solution ? 1 : 0
+            if ka != kb { return ka < kb }
+            return a.relativePath.localizedStandardCompare(b.relativePath) == .orderedAscending
+        }
     }
 
     // MARK: Strukturiert
@@ -53,6 +101,8 @@ enum ModuleGrouper {
         if let folder, let descriptive = descriptivePart(of: folder) { return descriptive }
         let main = documents.max { $0.pageCount < $1.pageCount }
         if let main {
+            // Extrahierter Anzeigetitel (Dateiname bzw. Inhalt, bereinigt) hat Vorrang.
+            if let display = main.displayTitle, !display.isEmpty { return display }
             if let descriptive = descriptivePart(of: (main.relativePath as NSString).lastPathComponent) {
                 // Ein aussagekräftiger Dokumenttitel schlägt einen kurzen Dateinamen.
                 if main.title.count > descriptive.count, FolderClassifier.lectureNumber(in: main.title) == nil,
@@ -117,7 +167,7 @@ enum ModuleGrouper {
         groups += clusterGroups
         // Einzelne Dateien: bei wenigen als eigene Gruppe (Titel = Dokumenttitel), sonst gesammelt.
         if singletons.count <= 3 && groups.count + singletons.count <= 8 {
-            groups += sortedNaturally(singletons).map { LectureGroup(number: nil, title: $0.title, documentIDs: [$0.id]) }
+            groups += sortedNaturally(singletons).map { LectureGroup(number: nil, title: $0.displayTitle ?? $0.title, documentIDs: [$0.id]) }
         } else if !singletons.isEmpty {
             groups.append(LectureGroup(number: nil, title: otherFilesTitle, documentIDs: sortedNaturally(singletons).map(\.id)))
         }
@@ -189,7 +239,7 @@ enum ModuleGrouper {
         let shared = weight.values.filter { $0.count >= 2 }
         let pool = shared.isEmpty ? Array(weight.values) : shared
         let top = pool.sorted { $0.score > $1.score || ($0.score == $1.score && $0.surface < $1.surface) }.prefix(2)
-        guard !top.isEmpty else { return members.first?.title ?? otherFilesTitle }
+        guard !top.isEmpty else { return members.first.map { $0.displayTitle ?? $0.title } ?? otherFilesTitle }
         return top.map { $0.surface.prefix(1).uppercased() + $0.surface.dropFirst() }.joined(separator: " & ")
     }
 

@@ -24,11 +24,11 @@ struct DocumentAnalyzer: DocumentAnalyzing {
     }
 
     func analyzeDetailed(fileAt url: URL, relativePath: String, fileType: DocumentFileType,
-                         documentID: UUID = UUID()) throws -> Detailed {
+                         documentID: UUID = UUID(), moduleName: String? = nil) throws -> Detailed {
         let extracted = try Self.extractor(for: fileType).extract(from: url)
         let fingerprint = FileFingerprint(url: url) ?? FileFingerprint(size: 0, modifiedAt: .distantPast)
         let document = build(from: extracted, fileName: url.lastPathComponent, relativePath: relativePath,
-                             fileType: fileType, fingerprint: fingerprint, documentID: documentID)
+                             fileType: fileType, fingerprint: fingerprint, documentID: documentID, moduleName: moduleName)
         return Detailed(document: document, pages: extracted.pages)
     }
 
@@ -44,7 +44,8 @@ struct DocumentAnalyzer: DocumentAnalyzing {
     // MARK: Kern (rein, testbar)
 
     func build(from extracted: ExtractedDocument, fileName: String, relativePath: String, fileType: DocumentFileType,
-               fingerprint: FileFingerprint, documentID: UUID = UUID(), analyzedAt: Date = Date()) -> IndexedDocument {
+               fingerprint: FileFingerprint, documentID: UUID = UUID(), analyzedAt: Date = Date(),
+               moduleName: String? = nil) -> IndexedDocument {
         let structured = structurer.structure(extracted, fileName: fileName)
         let units = structured.units
         let sample = units.prefix(400).map(\.text).joined(separator: " ")
@@ -70,9 +71,95 @@ struct DocumentAnalyzer: DocumentAnalyzing {
         if topics.isEmpty, !units.isEmpty {
             topics = fallbackTopics(context: context, pageCount: extracted.pages.count, title: structured.title)
         }
-        return IndexedDocument(id: documentID, relativePath: relativePath, fileType: fileType, fingerprint: fingerprint,
-                               pageCount: extracted.pages.count, title: structured.title, usedOCR: extracted.usedOCR,
-                               keywords: keywords, topics: topics, analyzedAt: analyzedAt)
+
+        // Art der Unterlage; Übungen/Lösungen/Altklausuren werden nach Aufgaben gegliedert.
+        let detectedTasks = ExerciseStructurer.detectTasks(in: extracted.pages)
+        let firstPagesText = extracted.pages.prefix(2).map(\.plainText).joined(separator: "\n")
+        let kind = DocumentKindClassifier.classify(relativePath: relativePath, firstPagesText: firstPagesText,
+                                                   taskCount: detectedTasks.count, looksLikeSlides: extracted.looksLikeSlides,
+                                                   pageCount: extracted.pages.count)
+        var tasks: [ExerciseTask] = []
+        if !detectedTasks.isEmpty,
+           kind.isPractice || (detectedTasks.count >= 2 && !extracted.looksLikeSlides && kind != .lecture && kind != .script) {
+            let structure = taskStructure(detectedTasks, context: context, pageCount: extracted.pages.count)
+            topics = structure.topics
+            tasks = structure.tasks
+        }
+
+        let boilerplate = DocumentStructurer.boilerplateKeys(in: extracted.pages)
+        let formulas = FormulaExtractor.extract(from: extracted.pages, ignoring: boilerplate)
+        let notes = NotesBuilder().build(NotesBuilder.Input(
+            title: structured.title, kind: kind, keywords: keywords, topics: topics, units: units,
+            context: context, formulas: formulas, tasks: tasks))
+        let resolution = DocumentTitleResolver.resolve(
+            fileName: fileName, moduleName: moduleName, kind: kind,
+            metadataTitle: DocumentStructurer.usableMetadataTitle(extracted.metadataTitle),
+            contentCandidates: [structured.title] + DocumentTitleResolver.contentCandidates(from: extracted.pages),
+            taskTitles: tasks.map(\.title), topicTitles: NotesBuilder.overviewTopicTitles(topics), keywords: keywords)
+
+        var document = IndexedDocument(id: documentID, relativePath: relativePath, fileType: fileType, fingerprint: fingerprint,
+                                       pageCount: extracted.pages.count, title: structured.title, usedOCR: extracted.usedOCR,
+                                       keywords: keywords, topics: topics, analyzedAt: analyzedAt)
+        document.displayTitle = resolution.title
+        document.titleSource = resolution.source
+        document.kind = kind
+        document.sequenceNumber = DocumentKindClassifier.sequenceNumber(fileName: fileName, kind: kind)
+        // Überblick mit dem endgültigen Titel neu formulieren (Notizen nennen den Titel bei Übungen).
+        var finalNotes = notes
+        if resolution.title != structured.title, kind.isPractice || kind == .organisational {
+            finalNotes = NotesBuilder().build(NotesBuilder.Input(
+                title: resolution.title, kind: kind, keywords: keywords, topics: topics, units: units,
+                context: context, formulas: formulas, tasks: tasks))
+        }
+        document.notes = finalNotes
+        return document
+    }
+
+    // MARK: Aufgaben (Übungen, Lösungen, Altklausuren)
+
+    private func taskStructure(_ detected: [ExerciseStructurer.DetectedTask], context: RankingContext,
+                               pageCount: Int) -> (topics: [Topic], tasks: [ExerciseTask]) {
+        let units = context.units
+        let lastPage = max(0, pageCount - 1)
+        var topics: [Topic] = []
+        var tasks: [ExerciseTask] = []
+        for (k, task) in detected.enumerated() {
+            let end = k + 1 < detected.count ? detected[k + 1].position : TextPosition(page: Int.max, line: 0)
+            let ids = units.indices.filter { units[$0].position >= task.position && units[$0].position < end }
+            let title = ExerciseStructurer.isTitle(task.rawTitle)
+                ? task.rawTitle
+                : context.topTerms(in: ids, limit: 2).joined(separator: " · ")
+
+            var subtopics: [Topic] = []
+            for (p, part) in task.parts.enumerated() {
+                let partEnd = p + 1 < task.parts.count ? task.parts[p + 1].position : end
+                let partIDs = ids.filter { units[$0].position >= part.position && units[$0].position < partEnd }
+                let (points, _) = context.selectKeyPoints(partIDs)
+                let partLast = partIDs.last.map { units[$0].position.page } ?? part.position.page
+                subtopics.append(Topic(title: "\(part.letter)) " + Self.shortened(part.text, words: 9), level: 1,
+                                       documentID: context.documentID, pageIndex: part.position.page, keyPoints: points,
+                                       subtopics: [], endPageIndex: min(max(partLast, part.position.page), lastPage)))
+            }
+            let ownIDs = task.parts.first.map { first in ids.filter { units[$0].position < first.position } } ?? ids
+            let (points, summary) = context.selectKeyPoints(ownIDs)
+            var keyPoints = points
+            if let summary { keyPoints.insert(summary, at: 0) }
+            let lastUnitPage = ids.last.map { units[$0].position.page } ?? task.position.page
+            let endPage = min(max(lastUnitPage, task.position.page, subtopics.compactMap(\.endPageIndex).max() ?? 0), lastPage)
+            let topicTitle = title.isEmpty ? "Aufgabe \(task.number)" : "Aufgabe \(task.number): \(title)"
+            topics.append(Topic(title: topicTitle, level: 0, documentID: context.documentID, pageIndex: task.position.page,
+                                keyPoints: keyPoints, subtopics: subtopics, endPageIndex: endPage))
+            tasks.append(ExerciseTask(number: task.number, title: title, pageIndex: task.position.page, endPageIndex: endPage,
+                                      parts: task.parts.map(\.letter), points: task.points,
+                                      keywords: context.topTerms(in: ids, limit: 4)))
+        }
+        return (topics, tasks)
+    }
+
+    static func shortened(_ text: String, words: Int) -> String {
+        let parts = text.split(separator: " ")
+        guard parts.count > words else { return text }
+        return parts.prefix(words).joined(separator: " ") + " …"
     }
 
     // MARK: Themenbaum

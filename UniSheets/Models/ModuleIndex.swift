@@ -93,6 +93,17 @@ struct IndexedDocument: Identifiable, Codable, Sendable, Hashable {
     var keywords: [String]
     var topics: [Topic]
     var analyzedAt: Date
+    /// Extrahierter Anzeigetitel (aus Dateiname oder Inhalt) – ersetzt den Dateinamen in der Seitenleiste.
+    var displayTitle: String? = nil
+    var titleSource: TitleSource? = nil
+    /// Vorlesung, Übung, Lösung, Altklausur, …
+    var kind: DocumentKind? = nil
+    /// Nummer der Vorlesung bzw. des Übungsblatts, falls erkennbar.
+    var sequenceNumber: Int? = nil
+    /// Lernnotizen (Überblick, Kernpunkte, Formeln, Begriffe, Aufgaben).
+    var notes: DocumentNotes? = nil
+
+    var resolvedKind: DocumentKind { kind ?? .other }
 }
 
 /// Gruppe in der linken Seitenleiste: entweder eine Vorlesung (strukturiert)
@@ -103,6 +114,8 @@ struct LectureGroup: Identifiable, Codable, Sendable, Hashable {
     var number: Int?
     var title: String
     var documentIDs: [UUID]
+    /// Art des Abschnitts (Vorlesung, Übungen, Altklausuren, …). `nil` = Vorlesung/Themengruppe.
+    var kind: DocumentKind? = nil
 }
 
 /// Klausurtermin eines Moduls.
@@ -122,7 +135,7 @@ struct ExamDate: Codable, Sendable, Hashable {
 /// Vollständiger Analyse-Index eines Moduls. Gespeichert unter
 /// `~/Library/Application Support/UniSheets/Indexes/<moduleNodeID>.json`.
 struct ModuleIndex: Codable, Sendable, Equatable {
-    static let currentSchemaVersion = 1
+    static let currentSchemaVersion = 2
 
     var schemaVersion = ModuleIndex.currentSchemaVersion
     var moduleNodeID: UUID

@@ -11,6 +11,7 @@
 | 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ✅ fertig, auf dem Mac getestet (nach Merge mit Phase 3: 60/60 Tests, 12 Suites) |
 | 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ✅ fertig, auf dem Mac gebaut, 32/32 Tests grün, App installiert |
 | 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ✅ fertig, auf dem Mac gebaut, 72/72 Tests grün, App installiert |
+| 5 | Klausurvorbereitung: Lernnotizen je Datei, Titel-Extraktion, Dateiarten + Aufgaben-Gliederung, Lernzettel je Modul (Schwerpunkte, Formelsammlung, Begriffe, Übungen, Lernkarten, Fortschritt, Export), KI-Feinschliff | 🔧 umgesetzt, Build/Test auf dem Mac siehe Log |
 
 ## Design-Entscheidungen (Moritz, 2026-12-05) – verbindlich für Phase 3
 
@@ -156,6 +157,38 @@ Views/Module/PDFKitView.swift                  PageJump(pageIndex, token) für w
 - Nicht-PDF-Dateien: Quick Look, Seitenangaben in der Karte nur als Text (kein Sprung möglich).
 - Ohne Index (Analyse läuft noch): Dateiliste aus dem Finder als Rückfall, `AnalysisStatusRow` zeigt Fortschritt.
 
+## Phase 5 – Klausurvorbereitung (umgesetzt)
+
+```
+Models/StudyNotes.swift                DocumentKind (lecture/script/exercise/solution/exam/organisational/other), TitleSource,
+                                       FormulaEntry, DefinitionEntry, ExerciseTask, TopicDigest, DocumentNotes (+ aiOverview/aiRefinedAt)
+Models/StudyProgress.swift             TopicStatus (offen/verstanden/wiederholen), CardState (Leitner, Fächer 0–5: 0/1/3/7/16/35 Tage),
+                                       StudyProgress (Schlüssel stabil: „Pfad#normalisierter Titel“), tolerantes Decoding
+Analysis/Notes/DocumentIdentity.swift  DocumentKindClassifier (Dateiname > Ordner > Inhalt), sequenceNumber, DocumentTitleResolver
+                                       (Dateiname bereinigt um VL-/Übungsnummern, Daten, Semester, Versionen, Modulname → sonst Metadaten →
+                                       Aufgabentitel → Titelseite → Themen → Schlüsselbegriffe)
+Analysis/Notes/ExerciseStructurer.swift  „Aufgabe 2 (8 Punkte): Titel“, „A1:“, Teilaufgaben a)/(b), Fortsetzungs-Kopfzeilen ignoriert
+Analysis/Notes/FormulaExtractor.swift  Formeln aus Rohzeilen (Bezeichnung aus „Name: Formel“ oder Vorzeile, Formelzeichen aus „mit U: …“),
+                                       DefinitionExtractor (Begriff + Erklärung)
+Analysis/Notes/NotesBuilder.swift      Überblick, Themen-Kurzfassungen, wichtige Punkte (Merksätze + reihum je Thema), Klausurhinweise, Begriffe
+ModuleViewer/StudyGuide.swift          Lernzettel je Modul (rein): Kapitel, Formelsammlung (dedupliziert), Glossar, Schwerpunkte
+                                       (Begriffe über Vorlesung ×1 / Übung ×2 / Altklausur ×3 + Hinweise), Übungen → passende VL, Lernkarten
+ModuleViewer/StudyGuideExport.swift    Markdown-Export
+Study/StudyController.swift            @MainActor @Observable, `model.study`, Progress/<moduleID>.json, 500 ms gebündelt
+Views/Study/NoteComponents.swift       DocumentNotesView (Karte + Lernzettel), DigestRow, TaskRow, FormulaEntryView, DefinitionEntryView, Status-Schalter
+Views/Study/StudyGuideView.swift       Bereich „Lernzettel“: Gliederung links, Seiten Überblick/Kapitel/Formeln/Begriffe/Übungen/Lernkarten
+```
+
+**Entscheidungen**
+- `ModuleIndex.currentSchemaVersion = 2` → alte Indizes werden beim Laden einmal komplett neu analysiert (Klausurtermin bleibt).
+- Übungen/Lösungen/Altklausuren/Orga bekommen eigene Seitenleisten-Abschnitte (`LectureGroup.kind`), außer sie liegen in einem
+  nummerierten Vorlesungsordner. Lösung steht direkt hinter ihrem Blatt. Übungsartige Dateien werden nach Aufgaben gegliedert (Themen = Aufgaben).
+- Seitenleiste zeigt `IndexedDocument.displayTitle` + Marke („Ü 3“, „Lösung 3“, „Klausur“).
+- KI: `settings.aiNotesEnabled` (Standard an). Nach allen Analysen verfeinert `AnalysisCoordinator` Datei für Datei Themen-Kurzfassungen
+  (`TopicDigest.aiSummary`) und Überblick (`aiOverview`) mit FoundationModels; Analyse hat immer Vorrang. Ohne KI identische Funktion.
+- Modul-Header: Umschalter „Unterlagen | Lernzettel“ (⌘1/⌘2), darunter Fortschritt des KI-Feinschliffs.
+- Moritz' Wahl auf die Karte „Wo soll die Klausurvorbereitung erscheinen“ steht noch aus; umgesetzt ist die Empfehlung „Beides“.
+
 ## Phase 2 – Analyse-Engine (fertig)
 
 ```
@@ -203,4 +236,5 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   Test-Feedback (Haupt-Bubble = Uni-Ordner, Ablegen statt Zurückfedern, Timer oben links) eingearbeitet.
 - **2026-12-05 – Phase 1 verifiziert**: Build + 16 Tests auf dem Mac grün, ohne Warnungen; App in /Applications installiert.
 - **2026-12-05 – Phase 2**: Analyse-Engine, Sortierung, Klausurtermin + Kalender; auf dem Mac nach Merge mit main 60/60 Tests grün, ohne Warnungen.
+- **2026-12-05 – Phase 5**: Klausurvorbereitung (Lernnotizen, Titel, Dateiarten, Aufgaben, Lernzettel, Lernkarten, KI-Feinschliff), 20 neue Tests.
 - **2026-12-05 – Phase 4**: Modul-Viewer (Seitenleiste, PDF-Sprung, Split-Screen-Karte), Klausur-Pill + Editor, Timer-Pill oben rechts; 12 neue Tests. Auf dem Mac 72/72 Tests grün, App installiert.

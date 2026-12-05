@@ -25,11 +25,17 @@ final class AnalysisCoordinator {
     /// Geladene Indizes (Cache). Über `index(for:)` bzw. `loadIndex(for:)` lesen.
     private(set) var indexes: [UUID: ModuleIndex] = [:]
 
+    /// Fortschritt des optionalen KI-Feinschliffs je Modul (erledigte / alle Dateien).
+    private(set) var refinement: [UUID: (done: Int, total: Int)] = [:]
+
     var isWorking: Bool { !phases.values.allSatisfy { if case .failed = $0 { true } else { false } } }
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var queue: [UUID] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// Module, deren Notizen noch mit dem lokalen Sprachmodell verfeinert werden sollen.
+    @ObservationIgnored private var refineModules: [UUID] = []
+    @ObservationIgnored private var failedRefinements: Set<UUID> = []
     @ObservationIgnored private let engine: ModuleAnalysisEngine
     @ObservationIgnored private let exporter = ExamCalendarExporter()
     @ObservationIgnored private let logger = Logger(subsystem: "de.unisheets.app", category: "AnalysisCoordinator")
@@ -81,6 +87,8 @@ final class AnalysisCoordinator {
     /// Modul wurde entfernt: Cache und Warteschlange bereinigen (Index-Datei löscht `AppModel`).
     func forget(_ moduleID: UUID) {
         queue.removeAll { $0 == moduleID }
+        refineModules.removeAll { $0 == moduleID }
+        refinement[moduleID] = nil
         phases[moduleID] = nil
         indexes[moduleID] = nil
     }
@@ -88,8 +96,16 @@ final class AnalysisCoordinator {
     private func startWorkerIfNeeded() {
         guard worker == nil else { return }
         worker = Task { [weak self] in
-            while let self, let next = self.dequeue() {
-                await self.process(next)
+            // Erst alle Analysen, dann (nachrangig) der KI-Feinschliff – Datei für Datei, damit neue
+            // Analysen sofort wieder Vorrang haben.
+            while let self {
+                if let next = self.dequeue() {
+                    await self.process(next)
+                } else if let job = self.nextRefinement() {
+                    await self.refine(moduleID: job.moduleID, documentID: job.documentID)
+                } else {
+                    break
+                }
             }
             self?.worker = nil
         }
@@ -152,6 +168,7 @@ final class AnalysisCoordinator {
                 logger.info("Modul analysiert: \(result.analyzedFiles) Datei(en), \(result.failedFiles.count) Fehler")
             }
             phases[moduleID] = queue.contains(moduleID) ? .queued : nil
+            scheduleRefinement(moduleID)
         } catch is CancellationError {
             phases[moduleID] = nil
         } catch {
@@ -251,6 +268,92 @@ final class AnalysisCoordinator {
         let identifier = try await exporter.export(exam, moduleName: name)
         if identifier != exam.calendarEventIdentifier {
             _ = try await mutateIndex(moduleID) { $0.examDate?.calendarEventIdentifier = identifier }
+        }
+    }
+
+    // MARK: KI-Feinschliff der Lernnotizen (optional)
+
+    private var refinementEnabled: Bool {
+        model?.settings.aiNotesEnabled == true && LocalAIAvailability.isFoundationModelsAvailable
+    }
+
+    private func scheduleRefinement(_ moduleID: UUID) {
+        guard refinementEnabled, !refineModules.contains(moduleID) else { return }
+        refineModules.append(moduleID)
+        startWorkerIfNeeded()
+    }
+
+    /// Nächste Datei ohne KI-Feinschliff (geöffnetes Modul zuerst).
+    private func nextRefinement() -> (moduleID: UUID, documentID: UUID)? {
+        guard refinementEnabled else {
+            refineModules = []
+            refinement = [:]
+            return nil
+        }
+        if let current = model?.currentNodeID, let i = refineModules.firstIndex(of: current), i > 0 {
+            refineModules.swapAt(0, i)
+        }
+        while let moduleID = refineModules.first {
+            let documents = indexes[moduleID]?.documents ?? []
+            let candidates = documents.filter { Self.needsRefinement($0) && !failedRefinements.contains($0.id) }
+            if let next = candidates.first {
+                let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
+                refinement[moduleID] = (done: total - candidates.count, total: total)
+                return (moduleID, next.id)
+            }
+            refineModules.removeFirst()
+            refinement[moduleID] = nil
+        }
+        return nil
+    }
+
+    static func needsRefinement(_ document: IndexedDocument) -> Bool {
+        guard let notes = document.notes, notes.aiRefinedAt == nil else { return false }
+        return !document.topics.isEmpty && !notes.digests.isEmpty
+    }
+
+    /// Formuliert Themen-Kurzfassungen und den Überblick einer Datei mit dem lokalen Sprachmodell.
+    private func refine(moduleID: UUID, documentID: UUID) async {
+        guard let model, let writer = LocalAINoteWriterFactory.make(),
+              let document = indexes[moduleID]?.documents.first(where: { $0.id == documentID }),
+              let notes = document.notes, let moduleURL = model.resolveURL(for: moduleID) else {
+            failedRefinements.insert(documentID)
+            return
+        }
+        let fileURL = moduleURL.appending(path: document.relativePath)
+        let access = SecurityScopedAccess(moduleURL)
+        let title = ModuleOutline.labeledTitle(of: document)
+        let topicsByID = Dictionary(document.topics.flatMap(\.flattened).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let type = document.fileType
+        var digests = notes.digests
+        for i in digests.indices.prefix(16) {
+            guard digests[i].aiSummary == nil, let topic = topicsByID[digests[i].topicID] else { continue }
+            let pages = topic.pageIndex...max(topic.pageIndex, topic.endPageIndex ?? topic.pageIndex)
+            let source = await Task.detached(priority: .utility) {
+                SourceText.load(fileURL, type: type, pages: pages)
+            }.value
+            guard source.count >= 120 else { continue }
+            if let text = try? await writer.summarize(topicTitle: topic.title, documentTitle: title, sourceText: source),
+               text.count >= 20 {
+                digests[i].aiSummary = text
+            }
+            // Analyse hat Vorrang: neue Arbeit in der Warteschlange → später weitermachen.
+            if !queue.isEmpty { break }
+        }
+        withExtendedLifetime(access) {}
+        let summaries = digests.map { "\($0.title): \($0.aiSummary ?? $0.summary)" }
+        let overview = try? await writer.overview(documentTitle: title, topicSummaries: summaries)
+        let finished = queue.isEmpty || digests.allSatisfy { $0.aiSummary != nil }
+        do {
+            _ = try await mutateIndex(moduleID) { index in
+                guard let d = index.documents.firstIndex(where: { $0.id == documentID }),
+                      index.documents[d].fingerprint == document.fingerprint else { return }
+                index.documents[d].notes?.digests = digests
+                if let overview, overview.count >= 40 { index.documents[d].notes?.aiOverview = overview }
+                if finished { index.documents[d].notes?.aiRefinedAt = Date() }
+            }
+        } catch {
+            failedRefinements.insert(documentID)
         }
     }
 
