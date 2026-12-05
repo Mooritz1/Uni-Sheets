@@ -1,0 +1,405 @@
+import AppKit
+import Foundation
+import Observation
+import OSLog
+
+/// Persistierbarer Teil des Zustands, der gemeinsam gespeichert wird.
+struct UserAlert: Identifiable, Equatable {
+    let id = UUID()
+    var title: String
+    var message: String
+}
+
+/// Zentrale Zustandsverwaltung (Main Actor). Views lesen hieraus und rufen nur Methoden auf.
+@MainActor
+@Observable
+final class AppModel {
+    // MARK: Zustand
+
+    private(set) var graph: BubbleGraph
+    private(set) var bookmarks: BookmarkRegistry
+    var settings: AppSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            timer.apply(settings.timer)
+            scheduleSave(.settings)
+            if settings.liveSyncEnabled != oldValue.liveSyncEnabled { restartWatchers() }
+        }
+    }
+
+    /// Aktuell geöffnete Bubble. Die Breadcrumbs ergeben sich aus dem Pfad zur Wurzel.
+    private(set) var currentNodeID: UUID
+    private var history: [UUID] = []
+
+    /// Gerade laufende Auto-Scans (für Fortschrittsanzeige).
+    private(set) var scanningNodeIDs: Set<UUID> = []
+    /// Module, deren Inhalt sich geändert hat und die (neu) analysiert werden müssen.
+    /// Phase 2 (Analyse-Engine) konsumiert diese Menge.
+    private(set) var pendingAnalysis: [UUID: ModuleMode] = [:]
+
+    var alert: UserAlert?
+    let timer: LearningTimer
+
+    // MARK: Infrastruktur
+
+    let paths: AppSupportPaths
+    let files: JSONFileStore
+    let indexStore: ModuleIndexStore
+    private let logger = Logger(subsystem: "de.unisheets.app", category: "AppModel")
+
+    private enum SaveTarget: Hashable { case graph, bookmarks, settings }
+    @ObservationIgnored private var pendingSaves: Set<SaveTarget> = []
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var watchers: [UUID: (watcher: FileWatcher, task: Task<Void, Never>, access: SecurityScopedAccess)] = [:]
+    @ObservationIgnored private var rescanTasks: [UUID: Task<Void, Never>] = [:]
+
+    // MARK: Lebenszyklus
+
+    init(paths: AppSupportPaths = .standard) {
+        self.paths = paths
+        self.files = JSONFileStore()
+        self.indexStore = ModuleIndexStore(paths: paths, files: files)
+        let defaultGraph = BubbleGraph.makeDefault()
+        self.graph = defaultGraph
+        self.bookmarks = BookmarkRegistry()
+        self.settings = AppSettings()
+        self.currentNodeID = defaultGraph.rootID
+        self.timer = LearningTimer(settings: AppSettings().timer)
+    }
+
+    /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
+    func load() async {
+        do { try paths.prepare() } catch {
+            report(error, title: "Datenordner konnte nicht angelegt werden")
+        }
+        if var loaded = await files.load(BubbleGraph.self, from: paths.graphFile) {
+            loaded.repair()
+            graph = loaded
+        } else {
+            scheduleSave(.graph)
+        }
+        if let loaded = await files.load(BookmarkRegistry.self, from: paths.bookmarksFile) {
+            bookmarks = loaded
+        }
+        if let loaded = await files.load(AppSettings.self, from: paths.settingsFile) {
+            settings = loaded
+        }
+        timer.apply(settings.timer)
+        currentNodeID = initialNodeID()
+        restartWatchers()
+    }
+
+    private func initialNodeID() -> UUID {
+        switch settings.startScreen {
+        case .canvas: graph.rootID
+        case .lastOpened: settings.lastOpenedNodeID.flatMap { graph[$0]?.id } ?? graph.rootID
+        case .node(let id): graph[id]?.id ?? graph.rootID
+        }
+    }
+
+    /// Schreibt ausstehende Änderungen sofort (z. B. beim Beenden).
+    func flush() async {
+        saveTask?.cancel()
+        await performPendingSaves()
+    }
+
+    // MARK: Navigation
+
+    var currentNode: BubbleNode { graph[currentNodeID] ?? graph.root }
+    var breadcrumb: [BubbleNode] { graph.path(to: currentNodeID) }
+    var canGoBack: Bool { !history.isEmpty }
+
+    func open(_ id: UUID) {
+        guard id != currentNodeID, graph[id] != nil else { return }
+        history.append(currentNodeID)
+        if history.count > 50 { history.removeFirst(history.count - 50) }
+        currentNodeID = id
+        settings.lastOpenedNodeID = id
+    }
+
+    func goBack() {
+        while let previous = history.popLast() {
+            if graph[previous] != nil {
+                currentNodeID = previous
+                settings.lastOpenedNodeID = previous
+                return
+            }
+        }
+    }
+
+    func goHome() { open(graph.rootID) }
+
+    // MARK: Bubbles bearbeiten
+
+    @discardableResult
+    func createVirtualBubble(named title: String, kind: BubbleKind = .folder, under parentID: UUID) -> UUID? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, graph[parentID] != nil else { return nil }
+        let id = graph.insert(BubbleNode(title: trimmed, kind: kind), under: parentID)
+        scheduleSave(.graph)
+        return id
+    }
+
+    /// Erstellt eine neue Bubble, die mit einem Finder-Ordner oder einer Datei verknüpft ist.
+    @discardableResult
+    func createLinkedBubble(for url: URL, under parentID: UUID, kind: BubbleKind? = nil, autoScan: Bool) async -> UUID? {
+        guard graph[parentID] != nil else { return nil }
+        do {
+            let bookmarkID = try bookmarks.register(url)
+            let isDirectory = bookmarks.records[bookmarkID]?.isDirectory ?? false
+            let resolvedKind = kind ?? Self.suggestedKind(for: url, isDirectory: isDirectory,
+                                                          parentKind: graph[parentID]?.kind)
+            let link = FinderLink(bookmarkID: bookmarkID, target: isDirectory ? .folder : .file)
+            let id = graph.insert(
+                BubbleNode(title: url.lastPathComponent, kind: resolvedKind, link: link, autoSyncEnabled: isDirectory && autoScan),
+                under: parentID)
+            scheduleSave(.graph, .bookmarks)
+            if isDirectory && autoScan { await synchronize(nodeID: id) }
+            restartWatchers()
+            return id
+        } catch {
+            report(error, title: "Verknüpfung fehlgeschlagen")
+            return nil
+        }
+    }
+
+    /// Verknüpft eine bestehende (z. B. virtuelle) Bubble mit einem Finder-Ziel bzw. ändert die Verknüpfung.
+    func link(_ nodeID: UUID, to url: URL, autoScan: Bool) async {
+        do {
+            let bookmarkID = try bookmarks.register(url)
+            let isDirectory = bookmarks.records[bookmarkID]?.isDirectory ?? false
+            try graph.setLink(nodeID, to: FinderLink(bookmarkID: bookmarkID, target: isDirectory ? .folder : .file))
+            try graph.update(nodeID) { $0.autoSyncEnabled = isDirectory && autoScan }
+            scheduleSave(.graph, .bookmarks)
+            if isDirectory && autoScan { await synchronize(nodeID: nodeID) }
+            restartWatchers()
+        } catch {
+            report(error, title: "Verknüpfung fehlgeschlagen")
+        }
+    }
+
+    /// Hebt die Finder-Verknüpfung auf – die Bubble bleibt als virtuelle Bubble erhalten.
+    func unlink(_ nodeID: UUID) {
+        do {
+            try graph.setLink(nodeID, to: nil)
+            try graph.update(nodeID) { $0.autoSyncEnabled = false }
+            pruneUnusedBookmarks()
+            scheduleSave(.graph, .bookmarks)
+            restartWatchers()
+        } catch {
+            report(error, title: "Verknüpfung konnte nicht entfernt werden")
+        }
+    }
+
+    func rename(_ nodeID: UUID, to title: String) {
+        do {
+            try graph.rename(nodeID, to: title)
+            // Manuell umbenannte Bubbles werden vom Auto-Scan nicht mehr überschrieben.
+            try graph.update(nodeID) { $0.isAutoGenerated = false }
+            scheduleSave(.graph)
+        } catch {
+            report(error, title: "Umbenennen fehlgeschlagen")
+        }
+    }
+
+    func setKind(_ nodeID: UUID, to kind: BubbleKind) {
+        guard let node = graph[nodeID], !node.kind.isSystem, !kind.isSystem else { return }
+        try? graph.update(nodeID) { $0.kind = kind }
+        scheduleSave(.graph)
+    }
+
+    func setCanvasPosition(_ nodeID: UUID, to point: CanvasPoint?) {
+        try? graph.update(nodeID) { $0.canvasPosition = point }
+        scheduleSave(.graph)
+    }
+
+    /// Entfernt die Bubble aus der App. Dateien im Finder werden niemals gelöscht.
+    func remove(_ nodeID: UUID) {
+        guard let node = graph[nodeID] else { return }
+        let removedModules = ([node] + graph.descendants(of: nodeID)).filter { $0.kind == .module }.map(\.id)
+        do {
+            if path(contains: nodeID) { currentNodeID = node.parentID ?? graph.rootID }
+            try graph.remove(nodeID)
+            history.removeAll { graph[$0] == nil }
+            for id in removedModules { pendingAnalysis[id] = nil }
+            pruneUnusedBookmarks()
+            scheduleSave(.graph, .bookmarks)
+            restartWatchers()
+            Task { for id in removedModules { try? await indexStore.delete(moduleNodeID: id) } }
+        } catch {
+            report(error, title: "Entfernen fehlgeschlagen")
+        }
+    }
+
+    private func path(contains id: UUID) -> Bool {
+        graph.path(to: currentNodeID).contains { $0.id == id }
+    }
+
+    // MARK: Finder-Zugriff
+
+    /// Löst die Finder-URL einer Bubble auf (oder `nil` bei virtuellen Bubbles).
+    func resolveURL(for nodeID: UUID) -> URL? {
+        guard let link = graph[nodeID]?.link else { return nil }
+        do {
+            let root = try bookmarks.resolve(link.bookmarkID)
+            scheduleSave(.bookmarks)
+            return link.resolve(against: root)
+        } catch {
+            try? graph.update(nodeID) { $0.isMissing = true }
+            scheduleSave(.graph)
+            return nil
+        }
+    }
+
+    func revealInFinder(_ nodeID: UUID) {
+        guard let url = resolveURL(for: nodeID) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func displayPath(for nodeID: UUID) -> String? {
+        guard let link = graph[nodeID]?.link, let root = bookmarks.displayPath(for: link.bookmarkID) else { return nil }
+        return link.relativePath.isEmpty ? root : "\(root)/\(link.relativePath)"
+    }
+
+    // MARK: Auto-Scan & Live-Sync
+
+    /// Scannt den verknüpften Ordner einer Bubble und gleicht die Unter-Bubbles ab.
+    func synchronize(nodeID: UUID) async {
+        guard let node = graph[nodeID], let link = node.link, link.target == .folder,
+              !scanningNodeIDs.contains(nodeID) else { return }
+        guard let url = resolveURL(for: nodeID) else {
+            alert = UserAlert(title: "Ordner nicht gefunden",
+                              message: "„\(node.title)“ ist nicht mehr erreichbar. Verknüpfung über Rechtsklick ändern.")
+            return
+        }
+        scanningNodeIDs.insert(nodeID)
+        defer { scanningNodeIDs.remove(nodeID) }
+        let access = SecurityScopedAccess(url)
+        do {
+            let scan = try await Task.detached(priority: .utility) {
+                try FolderScanner().scan(root: access.url)
+            }.value
+            let report = GraphSynchronizer.merge(scan: scan, into: nodeID, bookmarkID: link.bookmarkID,
+                                                 basePath: link.relativePath, graph: &graph)
+            for (moduleID, mode) in report.modules { pendingAnalysis[moduleID] = mode }
+            if !report.isEmpty || !report.modules.isEmpty { scheduleSave(.graph) }
+            logger.info("Sync \(node.title, privacy: .private): +\(report.added.count) ~\(report.updated.count) -\(report.missing.count)")
+        } catch {
+            self.report(error, title: "Ordner konnte nicht gelesen werden")
+        }
+    }
+
+    func markAnalyzed(moduleID: UUID) {
+        pendingAnalysis[moduleID] = nil
+    }
+
+    /// Startet FSEvents-Watcher für alle Auto-Sync-Wurzeln neu.
+    func restartWatchers() {
+        for entry in watchers.values {
+            entry.task.cancel()
+            entry.watcher.stop()
+        }
+        watchers.removeAll()
+        guard settings.liveSyncEnabled else { return }
+
+        let roots = graph.nodesWithAutoSync()
+        let bookmarkIDs = Set(roots.compactMap { $0.link?.bookmarkID })
+        for bookmarkID in bookmarkIDs {
+            guard let url = try? bookmarks.resolve(bookmarkID) else { continue }
+            let access = SecurityScopedAccess(url)
+            let watcher = FileWatcher(urls: [url])
+            let task = Task { [weak self] in
+                for await batch in watcher.events {
+                    guard let self else { return }
+                    self.handleFileEvents(batch, bookmarkID: bookmarkID)
+                }
+            }
+            watcher.start()
+            watchers[bookmarkID] = (watcher, task, access)
+        }
+    }
+
+    private func handleFileEvents(_ batch: [FileChangeEvent], bookmarkID: UUID) {
+        let relevant = batch.contains { $0.isDirectory || DocumentFileType.from(url: $0.url) != nil }
+        guard relevant else { return }
+        // Module markieren, in deren Ordner sich etwas geändert hat (inkrementelle Analyse in Phase 2).
+        if let rootPath = bookmarks.displayPath(for: bookmarkID) {
+            let modules = graph.nodes(linkedTo: bookmarkID).filter { $0.kind == .module }
+            for event in batch {
+                let path = event.url.path(percentEncoded: false)
+                for module in modules {
+                    guard let rel = module.link?.relativePath else { continue }
+                    let modulePath = rel.isEmpty ? rootPath : "\(rootPath)/\(rel)"
+                    if path.hasPrefix(modulePath + "/") || path == modulePath {
+                        pendingAnalysis[module.id] = pendingAnalysis[module.id] ?? .unstructured
+                    }
+                }
+            }
+        }
+        // Strukturänderungen (neue Ordner/Dateien) → betroffene Wurzeln gebündelt neu scannen.
+        rescanTasks[bookmarkID]?.cancel()
+        rescanTasks[bookmarkID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            for root in self.graph.nodesWithAutoSync() where root.link?.bookmarkID == bookmarkID {
+                await self.synchronize(nodeID: root.id)
+            }
+            self.rescanTasks[bookmarkID] = nil
+        }
+    }
+
+    private func pruneUnusedBookmarks() {
+        let used = Set(graph.allNodes.compactMap { $0.link?.bookmarkID })
+        for id in bookmarks.records.keys where !used.contains(id) {
+            bookmarks.remove(id)
+        }
+    }
+
+    // MARK: Hilfsfunktionen
+
+    static func suggestedKind(for url: URL, isDirectory: Bool, parentKind: BubbleKind?) -> BubbleKind {
+        guard isDirectory else { return .file }
+        let name = url.lastPathComponent
+        if FolderClassifier.isSemester(name) { return .semester }
+        if parentKind == .semester { return .module }
+        return .folder
+    }
+
+    func report(_ error: Error, title: String) {
+        logger.error("\(title, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        alert = UserAlert(title: title, message: error.localizedDescription)
+    }
+
+    // MARK: Speichern (gebündelt)
+
+    private func scheduleSave(_ targets: SaveTarget...) {
+        pendingSaves.formUnion(targets)
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, !Task.isCancelled else { return }
+            await self.performPendingSaves()
+        }
+    }
+
+    private func performPendingSaves() async {
+        let targets = pendingSaves
+        pendingSaves.removeAll()
+        do {
+            if targets.contains(.graph) { try await files.save(graph, to: paths.graphFile) }
+            if targets.contains(.bookmarks) { try await files.save(bookmarks, to: paths.bookmarksFile) }
+            if targets.contains(.settings) { try await files.save(settings, to: paths.settingsFile) }
+        } catch {
+            pendingSaves.formUnion(targets)
+            report(error, title: "Speichern fehlgeschlagen")
+        }
+    }
+}
+
+extension BubbleGraph {
+    var allNodes: [BubbleNode] { [root] + descendants(of: rootID) }
+
+    func nodesWithAutoSync() -> [BubbleNode] {
+        allNodes.filter { $0.autoSyncEnabled && $0.link?.target == .folder }
+    }
+}

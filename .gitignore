@@ -1,0 +1,85 @@
+# ─── Uni-Sheets: niemals Nutzerdaten committen ───────────────────────────────
+# Nutzerdaten liegen ausschließlich unter ~/Library/Application Support/UniSheets/
+UserData/
+UniSheets-UserData/
+*.sqlite
+*.sqlite-*
+*.sqlite3*
+*.db
+*.db-*
+*.store
+*.store-*
+*.realm*
+*.bookmark
+*.bookmarks
+bookmarks.json
+graph.json
+settings.json
+Indexes/
+Cache/
+
+# Persönliche Dokumente & Test-Dateien (keine Uni-Unterlagen ins Repo)
+*.pdf
+*.PDF
+*.pptx
+*.ppt
+*.docx
+*.doc
+*.key
+*.pages
+*.heic
+*.HEIC
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+TestData/
+TestPDFs/
+Fixtures/Private/
+*.local
+*.local.*
+.env
+.env.*
+
+# ─── Xcode / Build ───────────────────────────────────────────────────────────
+build/
+Build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.xcarchive
+*.xcresult
+.swiftpm/
+.build/
+Packages/
+Package.resolved
+
+# Von xcodegen aus project.yml generiert
+UniSheets/UniSheets.entitlements
+
+# ─── macOS ───────────────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+.TemporaryItems
+
+# ─── Editoren ────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*~

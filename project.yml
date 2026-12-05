@@ -1,0 +1,81 @@
+name: UniSheets
+options:
+  bundleIdPrefix: de.unisheets
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+  developmentLanguage: de
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_LANGUAGE: de
+    # Lokaler Build ohne Apple-Developer-Account: Ad-hoc-Signatur.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  UniSheets:
+    type: application
+    platform: macOS
+    sources:
+      - path: UniSheets
+    settings:
+      base:
+        PRODUCT_NAME: Uni-Sheets
+        PRODUCT_BUNDLE_IDENTIFIER: de.unisheets.app
+        PRODUCT_MODULE_NAME: UniSheets
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Uni-Sheets
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.education
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription: "Uni-Sheets trägt deine Klausurtermine in den Apple Kalender ein."
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "Uni-Sheets trägt deine Klausurtermine in den Apple Kalender ein und vermeidet doppelte Einträge."
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_ENTITLEMENTS: UniSheets/UniSheets.entitlements
+        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_APP_SANDBOX: NO
+        COMBINE_HIDPI_IMAGES: YES
+    entitlements:
+      path: UniSheets/UniSheets.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+        com.apple.security.personal-information.calendars: true
+
+  UniSheetsTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: UniSheetsTests
+    dependencies:
+      - target: UniSheets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.unisheets.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Uni-Sheets.app/Contents/MacOS/Uni-Sheets"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  UniSheets:
+    build:
+      targets:
+        UniSheets: all
+        UniSheetsTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - UniSheetsTests
+    archive:
+      config: Release
