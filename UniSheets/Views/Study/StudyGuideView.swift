@@ -150,7 +150,7 @@ private struct OverviewPage: View {
         PageTitle(eyebrow: "Lernzettel", title: guide.moduleName)
 
         HStack(alignment: .center, spacing: Theme.Spacing.l) {
-            ProgressRing(fraction: counts.total == 0 ? 0 : Double(counts.understood) / Double(counts.total))
+            StudyProgressRing(fraction: counts.total == 0 ? 0 : Double(counts.understood) / Double(counts.total))
                 .frame(width: 64, height: 64)
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(counts.understood) von \(counts.total) Themen verstanden")
@@ -768,7 +768,7 @@ private struct EmptyHint: View {
 }
 
 /// Ruhiger Fortschrittsring (Hairline-Spur, Akzentbogen).
-struct ProgressRing: View {
+struct StudyProgressRing: View {
     let fraction: Double
     @Environment(\.themeContext) private var theme
 
