@@ -1,0 +1,348 @@
+import SwiftUI
+
+/// Linke Seitenleiste des Modul-Viewers: Suchfeld, Sortier-Menü, Analysestatus und die
+/// ausklappbaren Vorlesungen/Themengruppen mit ihren Themen.
+struct ModuleSidebar: View {
+    let moduleID: UUID
+    let sections: [OutlineSection]
+    /// Ausgewähltes Dokument und Thema (Thema folgt beim Scrollen der sichtbaren Seite).
+    let selectedDocumentID: UUID?
+    let selectedTopicID: UUID?
+    @Binding var filter: String
+    @Binding var expanded: Set<String>
+    var onSelectDocument: (UUID) -> Void
+    var onSelectRow: (OutlineRow) -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.themeContext) private var theme
+
+    private var isFiltering: Bool { !ModuleOutline.normalize(filter).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Theme.Spacing.xs) {
+                SidebarSearchField(text: $filter)
+                ModuleOptionsMenu(moduleID: moduleID)
+            }
+            .padding(.horizontal, Theme.Spacing.s)
+            .padding(.top, Theme.Spacing.s)
+            .padding(.bottom, Theme.Spacing.xs)
+
+            AnalysisStatusRow(moduleID: moduleID)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(sections) { section in
+                            sectionView(section)
+                        }
+                        if sections.isEmpty, isFiltering {
+                            Text("Keine Treffer für „\(filter)“")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .padding(Theme.Spacing.m)
+                        }
+                    }
+                    .padding(.horizontal, Theme.Spacing.xs)
+                    .padding(.bottom, Theme.Spacing.m)
+                }
+                .scrollIndicators(.automatic)
+                .onChange(of: selectedTopicID) { _, id in
+                    guard let id else { return }
+                    let rowID = "topic-\(id.uuidString)"
+                    withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(rowID)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Abschnitte
+
+    @ViewBuilder
+    private func sectionView(_ section: OutlineSection) -> some View {
+        let key = section.id.uuidString
+        let isOpen = isFiltering || expanded.contains(key)
+        let containsSelection = selectedDocumentID.map { section.documentIDs.contains($0) } ?? false
+        VStack(alignment: .leading, spacing: 1) {
+            SectionHeader(section: section, isOpen: isOpen, containsSelection: containsSelection) {
+                let willOpen = !expanded.contains(key)
+                withAnimation(theme.reduceMotion ? nil : Theme.Motion.hover) {
+                    if willOpen { expanded.insert(key) } else { expanded.remove(key) }
+                }
+                if willOpen, !containsSelection, let first = section.primaryDocumentID { onSelectDocument(first) }
+            }
+            if isOpen {
+                ForEach(section.rows) { row in
+                    OutlineRowView(row: row, depth: 0, selectedDocumentID: selectedDocumentID,
+                                   selectedTopicID: selectedTopicID, forceOpen: isFiltering,
+                                   expanded: $expanded, onSelect: onSelectRow)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.bottom, isOpen ? Theme.Spacing.xs : 0)
+    }
+}
+
+/// Kopf eines Abschnitts: „VL 3“-Marke + Titel, Pfeil zum Auf-/Zuklappen.
+private struct SectionHeader: View {
+    let section: OutlineSection
+    let isOpen: Bool
+    let containsSelection: Bool
+    var action: () -> Void
+    @Environment(\.themeContext) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Spacing.xs) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .frame(width: 12)
+                if let number = section.number {
+                    Text("VL \(number)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .overlay(Capsule().stroke(.primary.opacity(theme.hairline * 1.6), lineWidth: 0.75))
+                }
+                Text(section.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if section.documentIDs.count > 1 {
+                    Text("\(section.documentIDs.count)")
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, Theme.Spacing.xs)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(.primary.opacity(hovering ? 0.05 : (containsSelection && !isOpen ? 0.04 : 0))))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(section.number.map { "Vorlesung \($0): \(section.title)" } ?? section.title)
+        .accessibilityValue(isOpen ? "ausgeklappt" : "eingeklappt")
+    }
+}
+
+/// Eine Zeile (Dokument oder Thema), rekursiv mit Unterthemen.
+private struct OutlineRowView: View {
+    let row: OutlineRow
+    let depth: Int
+    let selectedDocumentID: UUID?
+    let selectedTopicID: UUID?
+    let forceOpen: Bool
+    @Binding var expanded: Set<String>
+    var onSelect: (OutlineRow) -> Void
+    @Environment(\.themeContext) private var theme
+    @State private var hovering = false
+
+    private var isOpen: Bool { forceOpen || expanded.contains(row.id) }
+
+    private var isSelected: Bool {
+        switch row.kind {
+        case .topic(let id): id == selectedTopicID
+        case .document: row.documentID == selectedDocumentID && selectedTopicID == nil
+        }
+    }
+
+    /// Eingeklappte Zeile, in der die Auswahl steckt → leichte Markierung.
+    private var containsSelection: Bool {
+        guard !isOpen else { return false }
+        if case .document = row.kind, row.documentID == selectedDocumentID { return true }
+        guard let selectedTopicID else { return false }
+        func contains(_ rows: [OutlineRow]) -> Bool {
+            rows.contains { $0.topicID == selectedTopicID || contains($0.children) }
+        }
+        return contains(row.children)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                if row.children.isEmpty {
+                    Color.clear.frame(width: 14)
+                } else {
+                    Button {
+                        withAnimation(theme.reduceMotion ? nil : Theme.Motion.hover) {
+                            if expanded.contains(row.id) { expanded.remove(row.id) } else { expanded.insert(row.id) }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(isOpen ? 90 : 0))
+                            .frame(width: 14, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isOpen ? "Einklappen" : "Ausklappen")
+                }
+                Button { onSelect(row) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.xs) {
+                        if case .document = row.kind {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(row.title)
+                            .font(.system(size: depth == 0 ? 12.5 : 12, weight: isSelected ? .medium : .regular))
+                            .foregroundStyle(depth == 0 || isSelected ? .primary : .secondary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let label = row.pageLabel {
+                            Text(label)
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, Theme.Spacing.xs)
+                    .padding(.vertical, 5)
+                    .background(background)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+            }
+            .padding(.leading, CGFloat(depth) * 14 + 6)
+            .id(row.id)
+
+            if isOpen {
+                ForEach(row.children) { child in
+                    OutlineRowView(row: child, depth: depth + 1, selectedDocumentID: selectedDocumentID,
+                                   selectedTopicID: selectedTopicID, forceOpen: forceOpen,
+                                   expanded: $expanded, onSelect: onSelect)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var background: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(isSelected ? 0.08 : (hovering ? 0.045 : (containsSelection ? 0.035 : 0))))
+            if isSelected {
+                Capsule()
+                    .fill(theme.accent.opacity(0.85))
+                    .frame(width: 2.5, height: 14)
+                    .padding(.leading, 1)
+            }
+        }
+    }
+}
+
+/// Suchfeld im Glas-Stil.
+private struct SidebarSearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+            TextField("Themen filtern", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .focused($focused)
+                .onExitCommand { text = ""; focused = false }
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Filter löschen")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .glassSurface(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+/// Menü: Sortierung (automatisch / Vorlesungen / Themen), Neu analysieren, Im Finder zeigen.
+private struct ModuleOptionsMenu: View {
+    let moduleID: UUID
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let index = model.analysis.index(for: moduleID)
+        Menu {
+            Section("Sortierung") {
+                Toggle("Automatisch erkennen", isOn: Binding(
+                    get: { index?.modeIsUserDefined != true },
+                    set: { if $0 { Task { await model.analysis.setMode(nil, for: moduleID) } } }))
+                Toggle("Nach Vorlesungen", isOn: Binding(
+                    get: { index?.modeIsUserDefined == true && index?.mode == .structured },
+                    set: { if $0 { Task { await model.analysis.setMode(.structured, for: moduleID) } } }))
+                Toggle("Nach Themen gruppiert", isOn: Binding(
+                    get: { index?.modeIsUserDefined == true && index?.mode == .unstructured },
+                    set: { if $0 { Task { await model.analysis.setMode(.unstructured, for: moduleID) } } }))
+            }
+            Divider()
+            Button("Modul neu analysieren") { Task { await model.analysis.reanalyzeCompletely(moduleID) } }
+            Button("Im Finder zeigen") { model.revealInFinder(moduleID) }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 12))
+                .frame(width: 26, height: 26)
+                .glassSurface(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sortierung und Analyse")
+    }
+}
+
+/// Analysefortschritt des Moduls (nur sichtbar, solange etwas zu tun ist).
+struct AnalysisStatusRow: View {
+    let moduleID: UUID
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let phase = model.analysis.phases[moduleID] {
+            VStack(alignment: .leading, spacing: 4) {
+                switch phase {
+                case .queued:
+                    Label("Analyse geplant …", systemImage: "clock")
+                case .running(let completed, let total, let file):
+                    if total > 0 {
+                        ProgressView(value: Double(completed), total: Double(total))
+                            .progressViewStyle(.linear)
+                            .controlSize(.small)
+                        Text("Analysiere \(min(completed + 1, total)) von \(total)\(file.map { " · \(($0 as NSString).lastPathComponent)" } ?? "")")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Label("Analysiere …", systemImage: "sparkle.magnifyingglass")
+                    }
+                case .failed(let message):
+                    HStack {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Erneut") { model.analysis.enqueue(moduleID) }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Theme.Spacing.s)
+            .padding(.vertical, Theme.Spacing.xs)
+            .transition(.opacity)
+        }
+    }
+}

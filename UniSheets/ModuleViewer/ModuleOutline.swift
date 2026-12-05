@@ -1,0 +1,151 @@
+import Foundation
+
+/// Zeile der Modul-Seitenleiste: ein Dokument oder ein (Unter-)Thema.
+struct OutlineRow: Identifiable, Hashable, Sendable {
+    enum Kind: Hashable, Sendable {
+        case document
+        case topic(UUID)
+    }
+
+    var id: String
+    var kind: Kind
+    var title: String
+    var documentID: UUID
+    /// 0-basierter Seitenindex (Themen) bzw. `nil` für Dokumente.
+    var pageIndex: Int?
+    var level: Int
+    var children: [OutlineRow]
+
+    var topicID: UUID? {
+        if case .topic(let id) = kind { id } else { nil }
+    }
+
+    /// Anzeige „S. 4“ (1-basiert).
+    var pageLabel: String? { pageIndex.map { "S. \($0 + 1)" } }
+}
+
+/// Abschnitt der Seitenleiste: eine Vorlesung (strukturiert) oder eine Themengruppe (unstrukturiert).
+struct OutlineSection: Identifiable, Hashable, Sendable {
+    var id: UUID
+    /// Vorlesungsnummer, falls bekannt („VL 3“).
+    var number: Int?
+    var title: String
+    var documentIDs: [UUID]
+    var rows: [OutlineRow]
+
+    /// Erstes Dokument – Klick auf den Abschnittstitel öffnet es.
+    var primaryDocumentID: UUID? { documentIDs.first }
+}
+
+/// Baut die Seitenleiste aus einem `ModuleIndex` (reine Funktion, testbar).
+///
+/// Regeln:
+/// - Jede `LectureGroup` wird ein Abschnitt; Dokumente, die in keiner Gruppe stehen, landen in „Weitere Dateien“.
+/// - Abschnitt mit genau einem Dokument: Themen direkt darunter (keine extra Dateiebene).
+///   Hat das Dokument keine Themen, steht es selbst als Zeile da.
+/// - Mehrere Dokumente: Dokument-Zeilen mit ihren Themen als Kinder.
+/// - Filter (Groß-/Kleinschreibung und Akzente egal): Zeilen bleiben, wenn Titel oder ein Stichpunkt passt
+///   oder ein Kind passt; passt ein Abschnittstitel, bleibt der ganze Abschnitt.
+enum ModuleOutline {
+    static let otherFilesSectionID = UUID(uuidString: "00000000-0000-0000-0000-0000000000FF")!
+    static let otherFilesTitle = "Weitere Dateien"
+
+    static func sections(for index: ModuleIndex, filter: String = "") -> [OutlineSection] {
+        let documentsByID = Dictionary(index.documents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var used = Set<UUID>()
+        var sections: [OutlineSection] = []
+
+        for group in index.groups {
+            let docs = group.documentIDs.compactMap { documentsByID[$0] }.filter { used.insert($0.id).inserted }
+            guard !docs.isEmpty else { continue }
+            sections.append(section(id: group.id, number: group.number, title: group.title, documents: docs))
+        }
+        let rest = index.documents.filter { !used.contains($0.id) }
+        if !rest.isEmpty {
+            sections.append(section(id: otherFilesSectionID, number: nil, title: otherFilesTitle, documents: rest))
+        }
+
+        let query = normalize(filter)
+        guard !query.isEmpty else { return sections }
+        let keyPointText = keyPointLookup(index)
+        return sections.compactMap { section in
+            if normalize(section.title).contains(query) { return section }
+            var filtered = section
+            filtered.rows = section.rows.compactMap { prune($0, query: query, keyPointText: keyPointText) }
+            return filtered.rows.isEmpty ? nil : filtered
+        }
+    }
+
+    /// Alle Zeilen (Tiefensuche), z. B. für Tastatur-Navigation.
+    static func flatten(_ sections: [OutlineSection]) -> [OutlineRow] {
+        func walk(_ rows: [OutlineRow]) -> [OutlineRow] { rows.flatMap { [$0] + walk($0.children) } }
+        return sections.flatMap { walk($0.rows) }
+    }
+
+    /// Tiefstes Thema eines Dokuments, das `page` enthält. Bevorzugt `current`, solange es die Seite noch abdeckt
+    /// (damit ein angeklicktes Oberthema nicht sofort von seinem ersten Unterthema verdrängt wird).
+    static func topic(containing page: Int, in document: IndexedDocument, keeping current: UUID? = nil) -> Topic? {
+        let all = document.topics.flatMap(\.flattened)
+        if let current, let topic = all.first(where: { $0.id == current }), covers(topic, page: page, in: document) {
+            return topic
+        }
+        return all.filter { covers($0, page: page, in: document) }
+            .max { ($0.level, $0.pageIndex) < ($1.level, $1.pageIndex) }
+    }
+
+    static func covers(_ topic: Topic, page: Int, in document: IndexedDocument) -> Bool {
+        let end = topic.endPageIndex ?? topic.pageIndex
+        return page >= topic.pageIndex && page <= max(topic.pageIndex, end)
+    }
+
+    // MARK: Intern
+
+    private static func section(id: UUID, number: Int?, title: String, documents: [IndexedDocument]) -> OutlineSection {
+        let rows: [OutlineRow]
+        if documents.count == 1, let only = documents.first, !only.topics.isEmpty {
+            rows = only.topics.map { row(for: $0, documentID: only.id) }
+        } else {
+            rows = documents.map { document in
+                OutlineRow(id: "doc-\(document.id.uuidString)", kind: .document, title: displayTitle(of: document),
+                           documentID: document.id, pageIndex: nil, level: 0,
+                           children: document.topics.map { row(for: $0, documentID: document.id) })
+            }
+        }
+        return OutlineSection(id: id, number: number, title: title, documentIDs: documents.map(\.id), rows: rows)
+    }
+
+    private static func row(for topic: Topic, documentID: UUID) -> OutlineRow {
+        OutlineRow(id: "topic-\(topic.id.uuidString)", kind: .topic(topic.id), title: topic.title,
+                   documentID: documentID, pageIndex: topic.pageIndex, level: topic.level,
+                   children: topic.subtopics.map { row(for: $0, documentID: documentID) })
+    }
+
+    /// Dokumenttitel, sonst Dateiname ohne Endung.
+    static func displayTitle(of document: IndexedDocument) -> String {
+        let trimmed = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return ((document.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+
+    private static func prune(_ row: OutlineRow, query: String, keyPointText: [UUID: String]) -> OutlineRow? {
+        var copy = row
+        copy.children = row.children.compactMap { prune($0, query: query, keyPointText: keyPointText) }
+        let titleMatches = normalize(row.title).contains(query)
+        let pointsMatch = row.topicID.flatMap { keyPointText[$0] }?.contains(query) ?? false
+        if titleMatches || pointsMatch || !copy.children.isEmpty { return copy }
+        return nil
+    }
+
+    private static func keyPointLookup(_ index: ModuleIndex) -> [UUID: String] {
+        var result: [UUID: String] = [:]
+        for topic in index.documents.flatMap({ $0.topics.flatMap(\.flattened) }) {
+            result[topic.id] = normalize(topic.keyPoints.map(\.text).joined(separator: " "))
+        }
+        return result
+    }
+
+    static func normalize(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "de_DE"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
