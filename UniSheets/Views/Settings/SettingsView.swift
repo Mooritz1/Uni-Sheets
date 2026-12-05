@@ -65,7 +65,10 @@ struct SettingsView: View {
 
             Section("Unterlagen & Analyse") {
                 Toggle("Neue Dateien automatisch erkennen und analysieren", isOn: $model.settings.liveSyncEnabled)
-                Toggle("Apple Intelligence (lokal) zur Verfeinerung nutzen", isOn: $model.settings.useLocalAIIfAvailable)
+                Toggle("Zusammenfassungen automatisch mit Apple Intelligence verfeinern", isOn: $model.settings.aiNotesEnabled)
+                    .disabled(!LocalAIAvailability.isFoundationModelsAvailable)
+                    .help("Läuft komplett auf deinem Mac. Ohne Apple Intelligence entstehen die Zusammenfassungen vollständig durch den eingebauten Algorithmus.")
+                Toggle("Erklärungen auf Abruf mit Apple Intelligence", isOn: $model.settings.useLocalAIIfAvailable)
                     .disabled(!LocalAIAvailability.isFoundationModelsAvailable)
                     .help(LocalAIAvailability.isFoundationModelsAvailable
                           ? "Optional. Uni-Sheets funktioniert ohne KI vollständig."

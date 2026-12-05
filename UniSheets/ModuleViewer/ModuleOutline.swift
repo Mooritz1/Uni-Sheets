@@ -15,6 +15,10 @@ struct OutlineRow: Identifiable, Hashable, Sendable {
     var pageIndex: Int?
     var level: Int
     var children: [OutlineRow]
+    /// Kurzmarke vor dem Titel („Ü 3“, „Lösung“), nur bei Dokument-Zeilen.
+    var badge: String? = nil
+    /// Art des Dokuments (Symbol in der Seitenleiste).
+    var documentKind: DocumentKind? = nil
 
     var topicID: UUID? {
         if case .topic(let id) = kind { id } else { nil }
@@ -32,6 +36,8 @@ struct OutlineSection: Identifiable, Hashable, Sendable {
     var title: String
     var documentIDs: [UUID]
     var rows: [OutlineRow]
+    /// Art des Abschnitts (`nil` = Vorlesung/Themengruppe).
+    var kind: DocumentKind? = nil
 
     /// Erstes Dokument – Klick auf den Abschnittstitel öffnet es.
     var primaryDocumentID: UUID? { documentIDs.first }
@@ -58,7 +64,7 @@ enum ModuleOutline {
         for group in index.groups {
             let docs = group.documentIDs.compactMap { documentsByID[$0] }.filter { used.insert($0.id).inserted }
             guard !docs.isEmpty else { continue }
-            sections.append(section(id: group.id, number: group.number, title: group.title, documents: docs))
+            sections.append(section(id: group.id, number: group.number, title: group.title, documents: docs, kind: group.kind))
         }
         let rest = index.documents.filter { !used.contains($0.id) }
         if !rest.isEmpty {
@@ -100,18 +106,44 @@ enum ModuleOutline {
 
     // MARK: Intern
 
-    private static func section(id: UUID, number: Int?, title: String, documents: [IndexedDocument]) -> OutlineSection {
+    private static func section(id: UUID, number: Int?, title: String, documents: [IndexedDocument],
+                                kind: DocumentKind? = nil) -> OutlineSection {
         let rows: [OutlineRow]
-        if documents.count == 1, let only = documents.first, !only.topics.isEmpty {
+        if kind == nil, documents.count == 1, let only = documents.first, !only.topics.isEmpty {
             rows = only.topics.map { row(for: $0, documentID: only.id) }
         } else {
             rows = documents.map { document in
                 OutlineRow(id: "doc-\(document.id.uuidString)", kind: .document, title: displayTitle(of: document),
                            documentID: document.id, pageIndex: nil, level: 0,
-                           children: document.topics.map { row(for: $0, documentID: document.id) })
+                           children: document.topics.map { row(for: $0, documentID: document.id) },
+                           badge: badge(for: document), documentKind: document.kind)
             }
         }
-        return OutlineSection(id: id, number: number, title: title, documentIDs: documents.map(\.id), rows: rows)
+        return OutlineSection(id: id, number: number, title: title, documentIDs: documents.map(\.id), rows: rows, kind: kind)
+    }
+
+    /// „Ü 3“, „Lösung 3“, „Klausur“ – nur für übungsartige Unterlagen.
+    static func badge(for document: IndexedDocument) -> String? {
+        switch document.kind {
+        case .exercise?: return document.sequenceNumber.map { "Ü \($0)" } ?? "Übung"
+        case .solution?: return document.sequenceNumber.map { "Lösung \($0)" } ?? "Lösung"
+        case .exam?: return "Klausur"
+        default: return nil
+        }
+    }
+
+    /// Titel mit Art und Nummer für Stellen ohne Marke („Übung 3: Wärmeleitung“).
+    static func labeledTitle(of document: IndexedDocument) -> String {
+        let title = displayTitle(of: document)
+        switch document.kind {
+        case .exercise?, .solution?:
+            let noun = document.kind == .solution ? "Lösung" : "Übung"
+            return document.sequenceNumber.map { "\(noun) \($0): \(title)" } ?? title
+        case .lecture?:
+            return document.sequenceNumber.map { "VL \($0): \(title)" } ?? title
+        default:
+            return title
+        }
     }
 
     private static func row(for topic: Topic, documentID: UUID) -> OutlineRow {
@@ -122,6 +154,9 @@ enum ModuleOutline {
 
     /// Dokumenttitel, sonst Dateiname ohne Endung.
     static func displayTitle(of document: IndexedDocument) -> String {
+        if let display = document.displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !display.isEmpty {
+            return display
+        }
         let trimmed = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         return ((document.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension

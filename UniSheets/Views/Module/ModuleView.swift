@@ -29,6 +29,8 @@ struct ModuleView: View {
     /// Live-Werte während des Ziehens der Trenner (erst beim Loslassen gespeichert).
     @State private var sidebarWidthDrag: Double?
     @State private var cardFractionDrag: Double?
+    /// Unterlagen (Dateien + PDF) oder Lernzettel (Klausurvorbereitung des ganzen Moduls).
+    @State private var pane: ModulePane = .documents
 
     private var index: ModuleIndex? { model.analysis.index(for: node.id) }
     private var hasAnalyzedDocuments: Bool { !(index?.documents.isEmpty ?? true) }
@@ -46,21 +48,18 @@ struct ModuleView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: sidebarWidth)
-                ResizeHandle(axisLabel: "Seitenleiste") { delta in
-                    sidebarWidthDrag = Self.clampSidebar((sidebarWidthDrag ?? model.settings.moduleSidebarWidth) + delta)
-                } onEnd: {
-                    if let width = sidebarWidthDrag { model.settings.moduleSidebarWidth = width }
-                    sidebarWidthDrag = nil
+            if pane == .studyGuide, let index, hasAnalyzedDocuments {
+                StudyGuideView(moduleID: node.id, moduleTitle: node.title, index: index) { documentID, page, topicID in
+                    openFromStudyGuide(documentID: documentID, page: page, topicID: topicID)
                 }
-                viewerColumn
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, Theme.Spacing.m)
+                .padding(.bottom, Theme.Spacing.m)
+                .transition(.opacity)
+            } else {
+                documentsPane
             }
-            .padding(.horizontal, Theme.Spacing.m)
-            .padding(.bottom, Theme.Spacing.m)
         }
+        .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: pane)
         .overlay(alignment: .topTrailing) {
             TimerPill()
                 .padding(.trailing, Theme.Spacing.l)
@@ -68,6 +67,35 @@ struct ModuleView: View {
         }
         .task(id: node.id) { await load() }
         .onChange(of: index?.documents.map(\.id)) { _, _ in ensureSelection() }
+    }
+
+    private var documentsPane: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: sidebarWidth)
+            ResizeHandle(axisLabel: "Seitenleiste") { delta in
+                sidebarWidthDrag = Self.clampSidebar((sidebarWidthDrag ?? model.settings.moduleSidebarWidth) + delta)
+            } onEnd: {
+                if let width = sidebarWidthDrag { model.settings.moduleSidebarWidth = width }
+                sidebarWidthDrag = nil
+            }
+            viewerColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.horizontal, Theme.Spacing.m)
+        .padding(.bottom, Theme.Spacing.m)
+    }
+
+    /// Sprung aus dem Lernzettel in die Originaldatei.
+    private func openFromStudyGuide(documentID: UUID, page: Int, topicID: UUID?) {
+        guard let index, let document = index.documents.first(where: { $0.id == documentID }) else { return }
+        pane = .documents
+        if let section = ModuleOutline.sections(for: index).first(where: { $0.documentIDs.contains(documentID) }) {
+            expanded.insert(section.id.uuidString)
+            expanded.insert("doc-\(documentID.uuidString)")
+        }
+        let topic = topicID ?? ModuleOutline.topic(containing: page, in: document)?.id
+        select(document: document, topicID: topic, page: page)
     }
 
     private var sidebarWidth: CGFloat { CGFloat(sidebarWidthDrag ?? model.settings.moduleSidebarWidth) }
@@ -91,6 +119,10 @@ struct ModuleView: View {
                     Text(Self.summary(of: index))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: Theme.Spacing.s)
+                if hasAnalyzedDocuments {
+                    PaneSwitch(pane: $pane, refinement: model.analysis.refinement[node.id])
                 }
             }
         }
@@ -350,6 +382,7 @@ struct ModuleView: View {
             return
         }
         moduleURL = url
+        await model.study.load(node.id)
         let loaded = await model.analysis.loadIndex(for: node.id)
         if loaded == nil, model.analysis.phases[node.id] == nil { model.analysis.enqueue(node.id) }
         let access = SecurityScopedAccess(url)
@@ -367,6 +400,59 @@ struct ModuleView: View {
 }
 
 // MARK: - Bausteine
+
+enum ModulePane: Hashable {
+    case documents
+    case studyGuide
+}
+
+/// Umschalter „Unterlagen | Lernzettel“ im Modul-Header (Glas-Kapsel mit gleitender Markierung).
+private struct PaneSwitch: View {
+    @Binding var pane: ModulePane
+    let refinement: (done: Int, total: Int)?
+    @Environment(\.themeContext) private var theme
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 2) {
+            segment(.documents, title: "Unterlagen", systemImage: "doc.on.doc", key: "1")
+            segment(.studyGuide, title: "Lernzettel", systemImage: "list.bullet.rectangle.portrait", key: "2")
+        }
+        .padding(3)
+        .glassCapsule()
+        .overlay(alignment: .bottom) {
+            if let refinement, refinement.total > 0 {
+                Text("Apple Intelligence verfeinert \(refinement.done)/\(refinement.total)")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+                    .offset(y: 16)
+                    .help("Die Zusammenfassungen werden im Hintergrund auf deinem Mac ausformuliert.")
+            }
+        }
+    }
+
+    private func segment(_ value: ModulePane, title: String, systemImage: String, key: KeyEquivalent) -> some View {
+        Button {
+            withAnimation(theme.reduceMotion ? nil : Theme.Motion.hover) { pane = value }
+        } label: {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 12, weight: pane == value ? .semibold : .regular))
+                .foregroundStyle(pane == value ? .primary : .secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background {
+                    if pane == value {
+                        Capsule().fill(.primary.opacity(0.08)).matchedGeometryEffect(id: "pane", in: selection)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(key, modifiers: [.command])
+        .help("\(title) (⌘\(String(key.character)))")
+    }
+}
 
 /// Umschalter für den Split-Screen mit der Stichpunkt-Karte.
 private struct SplitToggle: View {

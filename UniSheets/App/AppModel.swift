@@ -51,6 +51,8 @@ final class AppModel {
     let timer: LearningTimer
     /// Offline-Analyse aller Module (Phase 2). Views lesen Indizes und Status hieraus.
     let analysis: AnalysisCoordinator
+    /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
+    let study: StudyController
 
     // MARK: Infrastruktur
 
@@ -78,6 +80,7 @@ final class AppModel {
         self.currentNodeID = defaultGraph.rootID
         self.timer = LearningTimer(settings: AppSettings().timer)
         self.analysis = AnalysisCoordinator()
+        self.study = StudyController(paths: paths, files: files)
     }
 
     /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
@@ -118,6 +121,7 @@ final class AppModel {
     func flush() async {
         saveTask?.cancel()
         await performPendingSaves()
+        await study.flush()
     }
 
     // MARK: Navigation
@@ -295,6 +299,7 @@ final class AppModel {
             for id in removedModules {
                 pendingAnalysis[id] = nil
                 analysis.forget(id)
+                study.forget(id)
             }
             pruneUnusedBookmarks()
             scheduleSave(.graph, .bookmarks)

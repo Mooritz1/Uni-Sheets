@@ -70,7 +70,8 @@ struct ModuleAnalysisEngine: Sendable {
             let documentID = known[file.relativePath]?.id ?? UUID()
             do {
                 let detailed = try analyzer.analyzeDetailed(fileAt: file.url, relativePath: file.relativePath,
-                                                            fileType: file.type, documentID: documentID)
+                                                            fileType: file.type, documentID: documentID,
+                                                            moduleName: moduleName)
                 documents[file.relativePath] = detailed.document
                 examLines += Self.examRelevantLines(detailed, fileName: file.url.lastPathComponent)
             } catch {

@@ -22,7 +22,8 @@ struct KeyPointCard: View {
                     TopicSummary(moduleID: moduleID, document: document, topic: topic, canJump: canJump,
                                  onJump: onJump, onSelectTopic: onSelectTopic)
                 } else {
-                    DocumentOverview(document: document, canJump: canJump, onSelectTopic: onSelectTopic)
+                    DocumentOverview(moduleID: moduleID, document: document, canJump: canJump, onJump: onJump,
+                                     onSelectTopic: onSelectTopic)
                 }
             }
             .padding(Theme.Spacing.l)
@@ -59,6 +60,13 @@ private struct TopicSummary: View {
 
         CardHeader(eyebrow: ModuleOutline.displayTitle(of: document), title: topic.title,
                    pages: KeyPointCardText.pageRange(for: topic))
+        TopicStatusPicker(moduleID: moduleID, documentPath: document.relativePath, topicTitle: topic.title)
+
+        if let digest = document.notes?.digests.first(where: { $0.topicID == topic.id }), let ai = digest.aiSummary {
+            CardSection(title: "Zusammenfassung") {
+                OverviewText(text: ai, isAI: true)
+            }
+        }
 
         if !summaries.isEmpty {
             CardSection(title: "Kurzfassung") {
@@ -159,57 +167,34 @@ private struct TopicSummary: View {
 // MARK: - Dokument-Überblick
 
 private struct DocumentOverview: View {
+    let moduleID: UUID
     let document: IndexedDocument
     let canJump: Bool
+    var onJump: (Int) -> Void
     var onSelectTopic: (Topic) -> Void
 
     var body: some View {
-        CardHeader(eyebrow: "Dokument", title: ModuleOutline.displayTitle(of: document),
+        CardHeader(eyebrow: document.resolvedKind.label, title: ModuleOutline.labeledTitle(of: document),
                    pages: KeyPointCardText.documentMeta(document))
 
-        if !document.keywords.isEmpty {
-            CardSection(title: "Schlüsselbegriffe") {
-                KeywordChips(keywords: Array(document.keywords.prefix(12)))
-            }
-        }
+        DocumentNotesView(moduleID: moduleID, document: document, canJump: canJump, onJump: onJump,
+                          onSelectTopic: { topicID, _ in
+                              if let topic = document.topics.flatMap(\.flattened).first(where: { $0.id == topicID }) {
+                                  onSelectTopic(topic)
+                              }
+                          })
 
         if document.topics.isEmpty {
             Text("In dieser Datei wurden keine Themen erkannt.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
-        } else {
-            CardSection(title: "Themen") {
-                ForEach(document.topics) { topic in
-                    Button { onSelectTopic(topic) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(topic.title)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(KeyPointCardText.pageRange(for: topic))
-                                    .font(.system(size: 10.5).monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                            if let lead = KeyPointCardText.leadPoint(of: topic) {
-                                Text(lead)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(3)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
         }
     }
 }
 
 // MARK: - Bausteine
 
-private struct CardHeader: View {
+struct CardHeader: View {
     let eyebrow: String
     let title: String
     let pages: String
@@ -233,7 +218,7 @@ private struct CardHeader: View {
     }
 }
 
-private struct CardSection<Content: View>: View {
+struct CardSection<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
     @Environment(\.themeContext) private var theme
@@ -253,7 +238,7 @@ private struct CardSection<Content: View>: View {
     }
 }
 
-private struct PageButton: View {
+struct PageButton: View {
     let pageIndex: Int
     let canJump: Bool
     var onJump: (Int) -> Void
@@ -278,7 +263,7 @@ private struct PageButton: View {
     }
 }
 
-private struct BulletRow: View {
+struct BulletRow: View {
     let point: KeyPoint
     let canJump: Bool
     var onJump: (Int) -> Void
@@ -375,7 +360,7 @@ private struct SubtopicBlock: View {
 }
 
 /// Schlüsselbegriffe als ruhige Hairline-Chips (umbrechend).
-private struct KeywordChips: View {
+struct KeywordChips: View {
     let keywords: [String]
     @Environment(\.themeContext) private var theme
 
@@ -432,5 +417,35 @@ struct FlowLayout: Layout {
             rows[rows.count - 1] = row
         }
         return rows.filter { !$0.indices.isEmpty }
+    }
+}
+
+/// Lernstatus eines Themas als ruhige Segment-Auswahl unter dem Titel.
+private struct TopicStatusPicker: View {
+    let moduleID: UUID
+    let documentPath: String
+    let topicTitle: String
+    @Environment(AppModel.self) private var model
+    @Environment(\.themeContext) private var theme
+
+    var body: some View {
+        let current = model.study.progress(for: moduleID).status(documentPath: documentPath, topicTitle: topicTitle)
+        HStack(spacing: 6) {
+            ForEach(TopicStatus.allCases, id: \.self) { status in
+                Button {
+                    model.study.setStatus(status, documentPath: documentPath, topicTitle: topicTitle, in: moduleID)
+                } label: {
+                    Label(status.label, systemImage: status.systemImage)
+                        .font(.system(size: 11, weight: current == status ? .semibold : .regular))
+                        .foregroundStyle(current == status ? .primary : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(.primary.opacity(current == status ? 0.07 : 0)))
+                        .overlay(Capsule().stroke(.primary.opacity(theme.hairline), lineWidth: 0.75))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@ import Foundation
 ///     ├── bookmarks.json      Security-Scoped Bookmarks (Finder-Verknüpfungen)
 ///     ├── settings.json       App-Einstellungen
 ///     ├── Indexes/<id>.json   Analyse-Index pro Modul
+///     ├── Progress/<id>.json  Lernfortschritt pro Modul (Themen, Lernkarten, Aufgaben)
 ///     └── Cache/              Abgeleitete Daten (Thumbnails, OCR-Text), jederzeit löschbar
 struct AppSupportPaths: Sendable {
     let base: URL
@@ -16,6 +17,11 @@ struct AppSupportPaths: Sendable {
     var settingsFile: URL { base.appending(path: "settings.json") }
     var indexesDirectory: URL { base.appending(path: "Indexes", directoryHint: .isDirectory) }
     var cacheDirectory: URL { base.appending(path: "Cache", directoryHint: .isDirectory) }
+    var progressDirectory: URL { base.appending(path: "Progress", directoryHint: .isDirectory) }
+
+    func progressFile(for moduleNodeID: UUID) -> URL {
+        progressDirectory.appending(path: "\(moduleNodeID.uuidString).json")
+    }
 
     func indexFile(for moduleNodeID: UUID) -> URL {
         indexesDirectory.appending(path: "\(moduleNodeID.uuidString).json")
@@ -32,7 +38,7 @@ struct AppSupportPaths: Sendable {
     /// Legt die Ordnerstruktur an (idempotent).
     func prepare() throws {
         let fm = FileManager.default
-        for dir in [base, indexesDirectory, cacheDirectory] {
+        for dir in [base, indexesDirectory, cacheDirectory, progressDirectory] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }

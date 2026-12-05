@@ -110,6 +110,11 @@ private struct SectionHeader: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .overlay(Capsule().stroke(.primary.opacity(theme.hairline * 1.6), lineWidth: 0.75))
+                } else if let kind = section.kind {
+                    Image(systemName: kind.systemImage)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
                 }
                 Text(section.title)
                     .font(.system(size: 13, weight: .semibold))
@@ -190,9 +195,19 @@ private struct OutlineRowView: View {
                 Button { onSelect(row) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.xs) {
                         if case .document = row.kind {
-                            Image(systemName: "doc.text")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                            if let badge = row.badge {
+                                Text(badge)
+                                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .overlay(Capsule().stroke(.primary.opacity(theme.hairline * 1.6), lineWidth: 0.75))
+                                    .fixedSize()
+                            } else {
+                                Image(systemName: row.documentKind?.systemImage ?? "doc.text")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         Text(row.title)
                             .font(.system(size: depth == 0 ? 12.5 : 12, weight: isSelected ? .medium : .regular))
