@@ -123,6 +123,16 @@ enum PillSize: Sendable {
     }
 
     var iconSize: CGFloat { fontSize * 0.95 }
+
+    /// Durchmesser der runden Glas-Bubbles auf dem Start-Canvas (Feedback Moritz: dort rund).
+    var orbDiameter: CGFloat {
+        switch self {
+        case .large: 138
+        case .regular: 102
+        case .grid: 110
+        case .compact: 84
+        }
+    }
     var horizontalPadding: CGFloat { height * 0.42 }
     var maxWidth: CGFloat {
         switch self {

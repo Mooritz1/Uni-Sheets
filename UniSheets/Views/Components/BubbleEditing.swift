@@ -49,7 +49,7 @@ struct BubbleContextMenu: View {
             Button("Umbenennen…") { editor.request = .rename(nodeID: node.id) }
             if node.kind != .file, model.isInsideDocuments(node.id) {
                 Toggle("Auf dem Start-Canvas zeigen", isOn: Binding(
-                    get: { node.showsOnCanvas == true },
+                    get: { model.isShownOnCanvas(node.id) },
                     set: { model.setShownOnCanvas(node.id, $0) }))
             }
             Menu(node.isVirtual ? "Mit Finder verknüpfen" : "Verknüpfung ändern") {
