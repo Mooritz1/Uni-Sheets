@@ -36,8 +36,22 @@ struct BubbleContextMenu: View {
             }
         }
 
+        if node.kind == .documents {
+            // Haupt-Bubble: umbenennbar und direkt mit dem Uni-Ordner verknüpfbar.
+            Button("Umbenennen…") { editor.request = .rename(nodeID: node.id) }
+            Button(node.isVirtual ? "Uni-Ordner verknüpfen…" : "Anderen Uni-Ordner wählen…") { relink(.folder) }
+            if !node.isVirtual {
+                Button("Verknüpfung entfernen") { model.unlink(node.id) }
+            }
+        }
+
         if !node.kind.isSystem {
             Button("Umbenennen…") { editor.request = .rename(nodeID: node.id) }
+            if node.kind != .file, model.isInsideDocuments(node.id) {
+                Toggle("Auf dem Start-Canvas zeigen", isOn: Binding(
+                    get: { node.showsOnCanvas == true },
+                    set: { model.setShownOnCanvas(node.id, $0) }))
+            }
             Menu(node.isVirtual ? "Mit Finder verknüpfen" : "Verknüpfung ändern") {
                 Button("Ordner wählen…") { relink(.folder) }
                 Button("Datei wählen…") { relink(.file) }

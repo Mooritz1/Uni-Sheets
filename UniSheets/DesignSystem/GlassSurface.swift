@@ -58,20 +58,32 @@ extension View {
     }
 }
 
-/// Sanfter Ambient-Glow, z. B. um den App-Titel.
-struct AmbientGlow: ViewModifier {
+/// Dezenter Schatten-Halo (Design-Entscheidung 4): gilt für Titel und Bubbles und skaliert mit der
+/// Glow-Intensität aus den Einstellungen (0 = aus). Im Hellmodus ein weicher Schatten, im Dunkelmodus
+/// ein sehr leiser heller Schein.
+struct SoftHalo: ViewModifier {
+    var style: HaloStyle
     @Environment(\.themeContext) private var theme
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let base = colorScheme == .dark ? Color.white : Color.black
-        let intensity = theme.glowIntensity
+        let dark = colorScheme == .dark
+        let base = dark ? Color.white : Color.black
+        // Im Dunkelmodus wirkt ein heller Schein stärker – daher abgeschwächt.
+        let intensity = theme.glowIntensity * (dark ? 0.55 : 1)
         content
-            .shadow(color: base.opacity(0.10 * intensity), radius: 18 * intensity)
-            .shadow(color: base.opacity(0.06 * intensity), radius: 42 * intensity)
+            .shadow(color: base.opacity(style.innerOpacity * intensity),
+                    radius: style.innerRadius * max(0.4, intensity),
+                    y: dark ? 0 : style.yOffset * intensity)
+            .shadow(color: base.opacity(style.outerOpacity * intensity),
+                    radius: style.outerRadius * max(0.4, intensity),
+                    y: dark ? 0 : style.yOffset * 1.6 * intensity)
     }
 }
 
 extension View {
-    func ambientGlow() -> some View { modifier(AmbientGlow()) }
+    func softHalo(_ style: HaloStyle = Theme.Halo.bubble) -> some View { modifier(SoftHalo(style: style)) }
+
+    /// Halo um Überschriften wie den App-Titel *Uni-Sheets*.
+    func ambientGlow() -> some View { modifier(SoftHalo(style: Theme.Halo.title)) }
 }
