@@ -183,7 +183,7 @@ struct ModuleViewerTests {
 
     // MARK: Einstellungen
 
-    @Test func moduleViewerSettingsDecodeTolerantly() throws {
+    @Test @MainActor func moduleViewerSettingsDecodeTolerantly() throws {
         let old = #"{"schemaVersion":1,"appearance":"light"}"#.data(using: .utf8)!
         let settings = try JSONDecoder().decode(AppSettings.self, from: old)
         #expect(settings.moduleShowsKeyPointCard == false)
