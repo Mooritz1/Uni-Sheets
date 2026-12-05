@@ -105,7 +105,7 @@ struct DocumentIdentityTests {
         #expect(analyzed.sequenceNumber == 1)
         #expect(analyzed.topics.map(\.title) == ["Aufgabe 1: Ohmsches Gesetz", "Aufgabe 2: Wirkungsgrad"])
         #expect(analyzed.topics[0].subtopics.count == 2)
-        let notes = try? #require(analyzed.notes)
+        let notes = analyzed.notes
         #expect(notes?.tasks.count == 2)
         #expect(notes?.overview.contains("Übungsblatt mit 2 Aufgaben (insgesamt 16 Punkte)") == true, "\(notes?.overview ?? "")")
         #expect(analyzed.displayTitle == "Grundlagen" || analyzed.displayTitle == "Ohmsches Gesetz · Wirkungsgrad",
@@ -152,7 +152,7 @@ struct NotesExtractionTests {
         let document = DocumentAnalyzer().build(from: StructureTests.slideDeck, fileName: "VL1_Sensoren.pdf",
                                                 relativePath: "VL1_Sensoren.pdf", fileType: .pdf,
                                                 fingerprint: FileFingerprint(size: 1, modifiedAt: .distantPast))
-        let notes = try? #require(document.notes)
+        let notes = document.notes
         #expect(document.kind == .lecture)
         #expect(document.displayTitle == "Sensoren")
         #expect(notes?.overview.isEmpty == false)
@@ -202,9 +202,10 @@ struct StudyGuideTests {
     }
 
     @Test func groupingSeparatesPracticeAndExams() {
-        let groups = ModuleGrouper.groups(for: sampleDocuments, mode: .structured)
+        let documents = sampleDocuments
+        let groups = ModuleGrouper.groups(for: documents, mode: .structured)
         #expect(groups.map(\.title) == ["Grundlagen", "Batterie", ModuleGrouper.exercisesTitle, ModuleGrouper.examsTitle])
-        let byID = Dictionary(sampleDocuments.map { ($0.id, $0.relativePath) }, uniquingKeysWith: { a, _ in a })
+        let byID = Dictionary(documents.map { ($0.id, $0.relativePath) }, uniquingKeysWith: { a, _ in a })
         #expect(groups[2].documentIDs.compactMap { byID[$0] }
                 == ["Übungen/Blatt_1.pdf", "Übungen/Blatt_1_Loesung.pdf", "Übungen/Blatt_2.pdf"])
         #expect(groups[2].kind == .exercise)
@@ -215,7 +216,7 @@ struct StudyGuideTests {
         index.documents = sampleDocuments
         index.groups = ModuleGrouper.groups(for: index.documents, mode: .structured)
         let sections = ModuleOutline.sections(for: index)
-        let practice = try? #require(sections.first { $0.kind == .exercise })
+        let practice = sections.first { $0.kind == .exercise }
         #expect(practice?.rows.map(\.badge) == ["Ü 1", "Lösung 1", "Ü 2"])
         #expect(practice?.rows.map(\.title) == ["Ohm", "Ohm", "Batteriezellen"])
     }

@@ -95,7 +95,7 @@ enum FormulaExtractor {
         guard (1...7).contains(words), text.filter(\.isLetter).count >= 4 else { return nil }
         if text.hasSuffix(".") || text.hasSuffix("?") || text.hasSuffix(",") { return nil }
         let cleaned = DocumentStructurer.stripBullet(text)
-            .replacingOccurrences(of: #"[:\s]+$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[\s:]+$"#, with: "", options: .regularExpression)
         guard let first = cleaned.first, first.isUppercase || first.isNumber else { return nil }
         return cleaned
     }
@@ -134,13 +134,13 @@ enum FormulaExtractor {
 enum DefinitionExtractor {
     static func entry(from text: String) -> (term: String, explanation: String)? {
         // „Definition 2.1: Die Kapazität ist …“ → Präfix entfernen und den eigentlichen Satz auswerten.
-        if let prefix = ICURegex.firstMatch(#"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*[:\-–.]\s*(.{8,})$"#, in: text),
+        if let prefix = ICURegex.firstMatch(#"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*[\-–.:]\s*(.{8,})$"#, in: text),
            let rest = prefix[1], let inner = entry(from: rest) {
             return (inner.term, text)
         }
         let patterns: [String] = [
-            #"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*\(([^)]{2,50})\)\s*[:\-–.]?\s*(.+)$"#,
-            #"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*[:\-–.]\s*([^:]{2,40}?)\s*[:\-–]\s+(.+)$"#,
+            #"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*\(([^)]{2,50})\)\s*[\-–.:]?\s*(.+)$"#,
+            #"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*[\-–.:]\s*([^:]{2,40}?)\s*[\-–:]\s+(.+)$"#,
             #"(?i)^unter\s+(?:einem|einer|einen|dem|der|den|die|das)?\s*(.{2,50}?)\s+(?:versteht|verstehen)\s+(?:man|wir)\s+(.+)$"#,
             #"(?i)^als\s+(.{2,50}?)\s+(?:bezeichnet|versteht|definiert)\s+man\s+(.+)$"#,
             #"(?i)^(.{2,60}?)\s+(?:wird|werden)\s+als\s+(.{2,50}?)\s+(?:bezeichnet|definiert)"#,

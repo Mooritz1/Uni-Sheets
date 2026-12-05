@@ -20,7 +20,7 @@ enum ExerciseStructurer {
 
     static let taskPattern = #"(?i)^(?:aufgabe|aufg\.|übungsaufgabe|exercise|problem|task|frage|question)\s*(?:nr\.?\s*)?(\d{1,2}(?:\.\d{1,2})?)(?!\d)\s*(.*)$"#
     static let numberFirstPattern = #"(?i)^(\d{1,2})\.?\s+(?:aufgabe|exercise|problem)\b\s*(.*)$"#
-    static let shortTaskPattern = #"^A\s?(\d{1,2})(?:\s*[:.)]\s*|\s+)(.*)$"#
+    static let shortTaskPattern = #"^A\s?(\d{1,2})(?:\s*[.):]\s*|\s+)(.*)$"#
     static let partPattern = #"^\(?([a-hA-H])\)\s+(\S.*)$|^([a-h])[.)]\s+(\S.*)$"#
     static let pointsPattern = #"(?i)[\(\[]\s*(\d{1,3}(?:[.,]\d)?)\s*(?:punkte|pkt\.?|p\.?|points?|pts\.?|bonuspunkte|p\.)\s*[\)\]]|(\d{1,3}(?:[.,]\d)?)\s*(?:punkte|points)\b"#
 
