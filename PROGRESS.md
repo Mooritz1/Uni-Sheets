@@ -83,7 +83,7 @@ UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merg
 - [ ] **Phase 3**: Design-Antworten von Moritz einarbeiten (siehe Thread), `StartCanvasView` final, Bubble-Animationen.
 - [ ] **Phase 4**: `ModuleView` auf `ModuleIndex` umstellen (Seitenleiste Vorlesungen/Themen, Sprung via `PDFKitView.pageIndex`,
       Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown).
-- [ ] App-Icon (AppIcon.appiconset ist leer angelegt).
+- [x] App-Icon: offenes Buch als schwarze Outline auf Weiß, minimaler Glow (Quelle `Design/AppIcon.svg`, PNGs 16–1024 px im AppIcon.appiconset).
 
 ## Log
 
