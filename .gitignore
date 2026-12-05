@@ -64,6 +64,9 @@ xcuserdata/
 Packages/
 Package.resolved
 
+# Von xcodegen aus project.yml generiert
+UniSheets/UniSheets.entitlements
+
 # ─── macOS ───────────────────────────────────────────────────────────────────
 .DS_Store
 .AppleDouble

@@ -7,7 +7,7 @@
 
 | Phase | Inhalt | Status |
 |---|---|---|
-| 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ Code fertig, **Build auf dem Mac noch ungeprüft** |
+| 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ fertig, auf dem Mac gebaut (Xcode 27.2, macOS 27.2), 16/16 Tests grün |
 | 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ⏳ offen |
 | 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ⏳ wartet auf Design-Antworten |
 | 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ⏳ offen |
@@ -71,8 +71,9 @@ UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merg
 
 ## Offene Punkte / Übergaben
 
-- [ ] **Phase 1 – Build-Verifikation auf dem Mac**: `./scripts/install_local.sh --test` (xcodegen + Xcode 16/26 nötig).
-      Ohne Xcode 26 SDK wird automatisch der Material-Fallback statt `glassEffect` kompiliert.
+- [x] **Phase 1 – Build-Verifikation**: `./scripts/install_local.sh --test` grün (Xcode 27.2). Auf Moritz' Mac zeigt
+      `xcode-select` auf die CommandLineTools → Skript setzt `DEVELOPER_DIR` automatisch auf Xcode.app.
+      `UniSheets.entitlements` wird von xcodegen generiert und ist in `.gitignore`.
 - [ ] **Phase 2** konsumiert `AppModel.pendingAnalysis` (`[moduleID: ModuleMode]`) → `DocumentAnalyzing` implementieren,
       Ergebnis via `ModuleIndexStore.save`, danach `AppModel.markAnalyzed(moduleID:)`. Inkrementell über `FileFingerprint`.
       `handleFileEvents` setzt bei Änderungen bisher `.unstructured` als Platzhalter-Modus, falls noch keiner bekannt ist →
@@ -87,3 +88,4 @@ UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merg
 ## Log
 
 - **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
+- **2026-12-05 – Phase 1 verifiziert**: Build + 16 Tests auf dem Mac grün, ohne Warnungen; App in /Applications installiert.

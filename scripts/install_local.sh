@@ -26,6 +26,14 @@ DERIVED="$ROOT/build/DerivedData"
 
 step() { printf "\n\033[1m▸ %s\033[0m\n" "$1"; }
 
+# Zeigt xcode-select nur auf die CommandLineTools, schlägt xcodebuild fehl → Xcode.app direkt nutzen.
+if [[ -z "${DEVELOPER_DIR:-}" ]] && [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
+  XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
+  if [[ -n "$XCODE_APP" ]]; then
+    export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+    echo "Hinweis: nutze $DEVELOPER_DIR (xcode-select zeigt auf CommandLineTools)."
+  fi
+fi
 command -v xcodebuild >/dev/null || { echo "xcodebuild fehlt – bitte Xcode installieren." >&2; exit 1; }
 if ! command -v xcodegen >/dev/null; then
   if command -v brew >/dev/null; then
