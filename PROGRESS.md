@@ -10,7 +10,7 @@
 | 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ fertig, auf dem Mac gebaut (Xcode 27.2, macOS 27.2), 16/16 Tests grün |
 | 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ✅ fertig, auf dem Mac getestet (nach Merge mit Phase 3: 60/60 Tests, 12 Suites) |
 | 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ✅ fertig, auf dem Mac gebaut, 32/32 Tests grün, App installiert |
-| 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ⏳ offen |
+| 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | 🔧 umgesetzt, Mac-Build ausstehend |
 
 ## Design-Entscheidungen (Moritz, 2026-12-05) – verbindlich für Phase 3
 
@@ -121,10 +121,40 @@ DesignSystem/                            PillSize, HaloStyle/Theme.Halo, SoftHal
 - [x] **Phase 2**: Analyse-Engine, duale Sortierung, inkrementelle Analyse, Klausurtermin + EventKit (siehe Abschnitt Phase 2).
 - [x] **Phase 3**: umgesetzt (siehe „Phase 3 – Dateien & Architektur“).
 - [ ] **Phase 3 – Feinschliff nach Moritz' nächstem Test** (Abstände, Federhärte in `SpringParameters`, Pillengrößen in `PillSize`).
-- [ ] **Phase 4**: `ModuleView` auf `ModuleIndex` umstellen (Seitenleiste Vorlesungen/Themen, Sprung via `PDFKitView.pageIndex`,
-      Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown). API dafür: siehe „Phase 2 – Schnittstellen für die UI“.
-      Der alte Hinweis „Analyse ausstehend“ in `ModuleView` (liest `pendingAnalysis`) durch `model.analysis.phases[id]` ersetzen.
+- [x] **Phase 4**: Modul-Viewer auf `ModuleIndex` umgestellt (siehe „Phase 4 – Modul-Viewer“).
+- [ ] **Phase 4 – Feinschliff nach Moritz' Test** (Design-Vorschläge 1–5 im Abschnitt Phase 4 hat er noch nicht bestätigt).
 - [x] App-Icon: offenes Buch als schwarze Outline auf Weiß, minimaler Glow (Quelle `Design/AppIcon.svg`, PNGs 16–1024 px im AppIcon.appiconset).
+
+## Phase 4 – Modul-Viewer (umgesetzt)
+
+```
+UniSheets/ModuleViewer/ModuleOutline.swift     Reine Logik Seitenleiste: OutlineSection/OutlineRow aus ModuleIndex, Filter
+                                               (Titel + Stichpunkte, case-/akzent-insensitiv), topic(containing:page) für Scroll-Folgen
+UniSheets/ModuleViewer/ExamCountdown.swift     „in 15 Tagen“/„morgen“/„in 30 min“, Dringlichkeit (calm/soon/imminent/past), Datumstext
+UniSheets/ModuleViewer/KeyPointCardText.swift  Seitenbereich, Schlüsselbegriffe je Thema, Lead-Stichpunkt, Vorschau-Stichpunkte
+Views/Module/ModuleView.swift                  Header (Titel + ExamDatePill + Zusammenfassung), Timer-Pill oben rechts (Breadcrumb-Höhe),
+                                               Seitenleiste | Trenner | Viewer-Header + PDF | Trenner | Stichpunkt-Karte; Rückfall-Dateiliste
+Views/Module/ModuleSidebar.swift               Suchfeld, Sortier-Menü (auto/Vorlesungen/Themen, neu analysieren), AnalysisStatusRow, Abschnitte/Zeilen
+Views/Module/KeyPointCard.swift                Kurzfassung, Definitionen (Akzentstrich), Formeln, Stichpunkte mit „S. n“-Sprung, Unterthemen,
+                                               Schlüsselbegriff-Chips (FlowLayout), optional KI-Erklärung; ohne Thema: Dokument-Überblick
+Views/Module/ExamDateHeader.swift              ExamDatePill (Live-Countdown, Drop einer Prüfungsplan-Datei) + ExamDateEditor (Popover)
+Views/Module/PDFKitView.swift                  PageJump(pageIndex, token) für wiederholte Sprünge, onPageChange beim Scrollen
+```
+
+**Design-Vorschläge (Moritz am 2026-12-05 geschickt, gebaut, Bestätigung offen)**
+1. Seitenleiste: Vorlesungen/Gruppen ausklappbar; eine Datei → Themen direkt, mehrere → Datei-Zeilen mit Themen; Suchfeld oben.
+2. Split-Screen: Karte rechts, Standard 40 %, Trenner verschiebbar (25–65 %), Umschalter „Stichpunkte“ im Viewer-Header (⌘K).
+3. Karte: Titel + Seitenbereich, Definitionen hervorgehoben, Stichpunkte springen per Klick zur Seite, Schlüsselbegriffe als Chips.
+4. Klausur-Pill unter dem Modulnamen; Popover mit Datum/Uhrzeit/Dauer/Raum, „Aus Prüfungsplan erkennen…“, Kalender, Entfernen.
+5. Timer-Pill oben rechts in der freien Fläche (Höhe der Breadcrumbs); Rechtsklick: Zurücksetzen, Timer-Optionen.
+
+**Entscheidungen**
+- Auswahl folgt beim Scrollen der sichtbaren Seite (tiefstes Thema; ein angeklicktes Oberthema bleibt, solange es die Seite abdeckt).
+  Das Seitenereignis des eigenen Sprungs wird ignoriert (`pendingJumpPage`), damit der Dokument-Überblick nicht sofort verschwindet.
+- Neue Settings (tolerant dekodiert): `moduleShowsKeyPointCard` (Standard aus), `moduleCardFraction` 0,4, `moduleSidebarWidth` 290.
+  Trenner speichern erst beim Loslassen.
+- Nicht-PDF-Dateien: Quick Look, Seitenangaben in der Karte nur als Text (kein Sprung möglich).
+- Ohne Index (Analyse läuft noch): Dateiliste aus dem Finder als Rückfall, `AnalysisStatusRow` zeigt Fortschritt.
 
 ## Phase 2 – Analyse-Engine (fertig)
 
@@ -173,3 +203,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   Test-Feedback (Haupt-Bubble = Uni-Ordner, Ablegen statt Zurückfedern, Timer oben links) eingearbeitet.
 - **2026-12-05 – Phase 1 verifiziert**: Build + 16 Tests auf dem Mac grün, ohne Warnungen; App in /Applications installiert.
 - **2026-12-05 – Phase 2**: Analyse-Engine, Sortierung, Klausurtermin + Kalender; auf dem Mac nach Merge mit main 60/60 Tests grün, ohne Warnungen.
+- **2026-12-05 – Phase 4**: Modul-Viewer (Seitenleiste, PDF-Sprung, Split-Screen-Karte), Klausur-Pill + Editor, Timer-Pill oben rechts; 12 neue Tests.

@@ -40,6 +40,12 @@ struct TimerPill: View {
             guard let signal, signal.showsVisual else { return }
             pulse()
         }
+        .contextMenu {
+            Button("Zurücksetzen") { timer.reset() }
+            if let timerNode = model.graph.systemNode(.timer) {
+                Button("Timer-Optionen …") { model.open(timerNode.id) }
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Learning Timer, \(timer.phase.label), \(timer.formattedRemaining) verbleibend")
     }

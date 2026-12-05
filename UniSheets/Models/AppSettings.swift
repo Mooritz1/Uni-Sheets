@@ -104,6 +104,12 @@ struct AppSettings: Codable, Sendable, Equatable {
     var liveSyncEnabled: Bool = true
     /// Optionalen lokalen KI-Hook (FoundationModels) nutzen, falls verfügbar.
     var useLocalAIIfAvailable: Bool = false
+    /// Modul-Viewer: Stichpunkt-Karte im Split-Screen neben dem Dokument zeigen.
+    var moduleShowsKeyPointCard: Bool = false
+    /// Modul-Viewer: Breitenanteil der Stichpunkt-Karte (0,25…0,65).
+    var moduleCardFraction: Double = 0.4
+    /// Modul-Viewer: Breite der linken Seitenleiste in pt.
+    var moduleSidebarWidth: Double = 290
 
     init() {}
 
@@ -125,5 +131,8 @@ struct AppSettings: Codable, Sendable, Equatable {
         timer = try c.decodeIfPresent(TimerSettings.self, forKey: .timer) ?? d.timer
         liveSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveSyncEnabled) ?? d.liveSyncEnabled
         useLocalAIIfAvailable = try c.decodeIfPresent(Bool.self, forKey: .useLocalAIIfAvailable) ?? d.useLocalAIIfAvailable
+        moduleShowsKeyPointCard = try c.decodeIfPresent(Bool.self, forKey: .moduleShowsKeyPointCard) ?? d.moduleShowsKeyPointCard
+        moduleCardFraction = try c.decodeIfPresent(Double.self, forKey: .moduleCardFraction) ?? d.moduleCardFraction
+        moduleSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .moduleSidebarWidth) ?? d.moduleSidebarWidth
     }
 }
