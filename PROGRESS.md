@@ -9,7 +9,7 @@
 |---|---|---|
 | 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ fertig, auf dem Mac gebaut (Xcode 27.2, macOS 27.2), 16/16 Tests grün |
 | 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ✅ fertig, auf dem Mac getestet (43 Tests, 9 Suites) |
-| 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ⏳ bereit, Design-Entscheidungen siehe unten |
+| 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ✅ fertig, auf dem Mac gebaut, 32/32 Tests grün, App installiert |
 | 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ⏳ offen |
 
 ## Design-Entscheidungen (Moritz, 2026-12-05) – verbindlich für Phase 3
@@ -19,10 +19,14 @@
    (z. B. Feder-/Kurvenlinien statt starrer Geraden) → Gesamteindruck „leicht lebendig“.
 3. **Öffnen:** **Zoom in die Bubble hinein**, danach öffnet sich die Zielansicht (kein bloßes Überblenden).
 4. **Glow:** vorerst **dezenter Schatten-Halo**, gilt für **Titel und Bubbles**.
-5. **Start-Canvas:** nur **ausgewählte Ordner** als Unter-Bubbles, **keine Dateien**. Lose Dateien bekommen
-   eine **eigene Bubble** (Interpretation: eine Sammel-Bubble „Dateien“; bei Bedarf mit Moritz bestätigen).
-6. **Physik:** Bubbles per **Klicken + Halten ziehbar**, fallen danach **langsam an ihre Position zurück**
-   (Feder), können **sanft miteinander kollidieren**; Bewegungen leicht, weich, gedämpft.
+5. **Start-Canvas (aktualisiert nach Test):** Ordner direkt im Uni-Ordner (Inhalt, Praxissemester …) sind
+   **standardmäßig sichtbar**, per Rechtsklick ausblendbar; tiefere Ordner manuell dazuholbar. **Keine Dateien**.
+   Auf dem Canvas sind die Bubbles **rund** (`GlassOrb`), in den Ebenen-Ansichten Pillen (`GlassPill`).
+   Lose Dateien direkt im Uni-Ordner → **Sammel-Bubble „Dateien“** (Popover-Liste, abschaltbar).
+   **Haupt-Bubble = verknüpfter Uni-Ordner selbst** (z. B. „Köln Studium“), größer als die Unter-Bubbles, umbenennbar.
+6. **Physik (nach Moritz' Test geändert):** Bubbles per Klicken + Halten **frei verschiebbar und bleiben, wo man sie
+   ablegt** (gespeichert). Ziehen der Eltern-Bubble **zieht die Unter-Bubbles federnd mit**. Sanfte Kollisionen,
+   Bewegungen leicht, weich, gedämpft. Timer-Bubble **klein, oben links auf Titelhöhe**; Netzwerk **mittig**.
 7. **Timer-Signal visuell:** das **ganze Fenster hellt kurz auf**, nicht penetrant (zusätzlich zur Pill).
 
 ## Architektur-Entscheidungen
@@ -82,15 +86,41 @@ UniSheets/
 UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merge (Referenzstruktur), Timer, Settings
 ```
 
+## Phase 3 – Dateien & Architektur
+
+```
+UniSheets/Canvas/BubblePhysics.swift     Generische Feder-Physik (Wertetyp, testbar): Anker-Federn, Eltern-relative Anker
+                                         (Kinder folgen), Drag (unendliche Masse, auf bounds begrenzt, Ablage = neuer Anker),
+                                         weiche AABB-Kollisionen, schwingende Kanten-Kontrollpunkte, capsuleBoundary()
+UniSheets/Canvas/CanvasScene.swift       CanvasKey (.node/.looseFiles), CanvasScene.make(graph:…) = Auswahl-Regeln,
+                                         CanvasLayout.targets() = Standard-Layout + gespeicherte Positionen
+UniSheets/Canvas/CanvasSimulation.swift  @MainActor-Treiber: 60 Hz in Bewegung, 30 Hz beim Schweben, pausiert in Ruhe
+Views/Canvas/StartCanvasView.swift       Canvas-UI, Drag/Tap, ConnectionLayer (Kurven), TimerStartButton, LooseFilesList,
+                                         CanvasSelectionMenu, LinkFolderPrompt (verknüpft die Haupt-Bubble selbst)
+Views/Components/BubbleView.swift        GlassPill (visuell) + BubbleView (Button, Zoom-Ursprung via onGeometryChange)
+Views/RootView.swift                     Zoom-Übergang (ZoomEffect), displayedNodeID 1 Runloop verzögert, WindowSignalGlow
+DesignSystem/                            PillSize, HaloStyle/Theme.Halo, SoftHalo (`softHalo()`, `ambientGlow()`)
+```
+
+- **Positionen**: `BubbleNode.canvasPosition` = ohne Eltern normalisiert (0…1), mit Eltern Versatz in pt zur Eltern-Bubble.
+  „Dateien“-Bubble: `AppSettings.canvasLooseFilesOffset`. Zurücksetzen per Rechtsklick oder Einstellungen.
+- **Auswahl**: `BubbleNode.showsOnCanvas: Bool?` – `nil` = Standard (`CanvasScene.isShown`: Ordner/Semester direkt im
+  Uni-Ordner sichtbar), `true`/`false` = manuell. Tiefer gewählte Ordner hängen am nächsten sichtbaren Vorfahren.
+- **Runde Bubbles**: Physik nutzt Kreis-Kollision, wenn beide Halbgrößen quadratisch sind (sonst AABB).
+- **Migration**: `BubbleGraph.adoptSoleLinkedRootIntoDocuments()` beim Laden: ein einzeln unter „Unterlagen“
+  verknüpfter Wurzelordner wird zur Haupt-Bubble (IDs/Pfade bleiben). `AppModel.link` auf `.documents` übernimmt den Ordnernamen.
+- **Navigation**: `AppModel.open(_:from:)` + `lastTransition` (Richtung über Vorfahren-Prüfung, Ursprung je Bubble gemerkt).
+- **Raster**: Reihen zu 5, jede Reihe zentriert; Ordner/Semester/Module vor Dateien (natürlich sortiert).
+- **Neue Settings**: `canvasIdleMotion`, `canvasShowsLooseFiles`, `canvasLooseFilesOffset` (tolerantes Decoding).
+
 ## Offene Punkte / Übergaben
 
 - [x] **Phase 1 – Build-Verifikation**: `./scripts/install_local.sh --test` grün (Xcode 27.2). Auf Moritz' Mac zeigt
       `xcode-select` auf die CommandLineTools → Skript setzt `DEVELOPER_DIR` automatisch auf Xcode.app.
       `UniSheets.entitlements` wird von xcodegen generiert und ist in `.gitignore`.
 - [x] **Phase 2**: Analyse-Engine, duale Sortierung, inkrementelle Analyse, Klausurtermin + EventKit (siehe Abschnitt Phase 2).
-- [ ] **Phase 3**: Design-Entscheidungen oben umsetzen: `BubbleView` → Pille, `StartCanvasView` mit Feder-Physik
-      (Drag, Rückfederung, Kollision, schwingende Verbindungen), Zoom-Übergang in `RootView`, Halo in `AmbientGlow`,
-      Fenster-Aufhellung bei `LearningTimer.lastSignal`. Ausgewählte Ordner für den Canvas über `BubbleNode` markieren.
+- [x] **Phase 3**: umgesetzt (siehe „Phase 3 – Dateien & Architektur“).
+- [ ] **Phase 3 – Feinschliff nach Moritz' nächstem Test** (Abstände, Federhärte in `SpringParameters`, Pillengrößen in `PillSize`).
 - [ ] **Phase 4**: `ModuleView` auf `ModuleIndex` umstellen (Seitenleiste Vorlesungen/Themen, Sprung via `PDFKitView.pageIndex`,
       Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown). API dafür: siehe „Phase 2 – Schnittstellen für die UI“.
       Der alte Hinweis „Analyse ausstehend“ in `ModuleView` (liest `pendingAnalysis`) durch `model.analysis.phases[id]` ersetzen.
@@ -139,5 +169,7 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 - **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
 - **2026-12-05 – Design-Antworten** für Phase 3 eingetragen.
+- **2026-12-05 – Phase 3**: Glas-Pillen, Halo, Canvas-Physik, Zoom-Navigation, Raster, Fenster-Aufhellung; Moritz' erstes
+  Test-Feedback (Haupt-Bubble = Uni-Ordner, Ablegen statt Zurückfedern, Timer oben links) eingearbeitet.
 - **2026-12-05 – Phase 1 verifiziert**: Build + 16 Tests auf dem Mac grün, ohne Warnungen; App in /Applications installiert.
 - **2026-12-05 – Phase 2**: Analyse-Engine, Sortierung, Klausurtermin + Kalender; auf dem Mac 43 Tests (1 PPTX-Fix nachgezogen).

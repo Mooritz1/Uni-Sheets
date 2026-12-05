@@ -10,6 +10,13 @@ struct UserAlert: Identifiable, Equatable {
     var message: String
 }
 
+/// Richtung und Ursprung eines Ebenenwechsels.
+struct NavigationTransition: Equatable, Sendable {
+    var zoomingIn: Bool
+    /// Normalisierter Fensterpunkt (0…1), um den gezoomt wird.
+    var anchor: CanvasPoint
+}
+
 /// Zentrale Zustandsverwaltung (Main Actor). Views lesen hieraus und rufen nur Methoden auf.
 @MainActor
 @Observable
@@ -30,6 +37,9 @@ final class AppModel {
     /// Aktuell geöffnete Bubble. Die Breadcrumbs ergeben sich aus dem Pfad zur Wurzel.
     private(set) var currentNodeID: UUID
     private var history: [UUID] = []
+    /// Art des letzten Ebenenwechsels (für den Zoom-Übergang in `RootView`).
+    private(set) var lastTransition = NavigationTransition(zoomingIn: true, anchor: CanvasPoint(x: 0.5, y: 0.5))
+    @ObservationIgnored private var zoomOrigins: [UUID: CanvasPoint] = [:]
 
     /// Gerade laufende Auto-Scans (für Fortschrittsanzeige).
     private(set) var scanningNodeIDs: Set<UUID> = []
@@ -77,6 +87,7 @@ final class AppModel {
         }
         if var loaded = await files.load(BubbleGraph.self, from: paths.graphFile) {
             loaded.repair()
+            if loaded.adoptSoleLinkedRootIntoDocuments() { scheduleSave(.graph) }
             graph = loaded
         } else {
             scheduleSave(.graph)
@@ -115,8 +126,11 @@ final class AppModel {
     var breadcrumb: [BubbleNode] { graph.path(to: currentNodeID) }
     var canGoBack: Bool { !history.isEmpty }
 
-    func open(_ id: UUID) {
+    /// Öffnet eine Ebene. `origin` ist der normalisierte Fensterpunkt (0…1) der angeklickten Bubble,
+    /// in den die Ansicht hineinzoomt.
+    func open(_ id: UUID, from origin: CanvasPoint? = nil) {
         guard id != currentNodeID, graph[id] != nil else { return }
+        prepareTransition(to: id, origin: origin)
         history.append(currentNodeID)
         if history.count > 50 { history.removeFirst(history.count - 50) }
         currentNodeID = id
@@ -126,10 +140,29 @@ final class AppModel {
     func goBack() {
         while let previous = history.popLast() {
             if graph[previous] != nil {
+                prepareTransition(to: previous, origin: nil)
                 currentNodeID = previous
                 settings.lastOpenedNodeID = previous
                 return
             }
+        }
+    }
+
+    /// Zoom-Richtung und -Ursprung für den nächsten Ebenenwechsel (Design-Entscheidung 3).
+    /// Hinein: Zoom in die angeklickte Bubble. Heraus (zu einem Vorfahren): Zoom zurück auf die Stelle,
+    /// aus der man zuvor hineingezoomt ist.
+    private func prepareTransition(to target: UUID, origin: CanvasPoint?) {
+        let center = CanvasPoint(x: 0.5, y: 0.5)
+        if graph.isAncestor(target, of: currentNodeID) {
+            let path = graph.path(to: currentNodeID)
+            var anchor = center
+            if let index = path.firstIndex(where: { $0.id == target }), index + 1 < path.count {
+                anchor = zoomOrigins[path[index + 1].id] ?? center
+            }
+            lastTransition = NavigationTransition(zoomingIn: false, anchor: anchor)
+        } else {
+            if let origin { zoomOrigins[target] = origin }
+            lastTransition = NavigationTransition(zoomingIn: true, anchor: origin ?? center)
         }
     }
 
@@ -175,7 +208,11 @@ final class AppModel {
             let bookmarkID = try bookmarks.register(url)
             let isDirectory = bookmarks.records[bookmarkID]?.isDirectory ?? false
             try graph.setLink(nodeID, to: FinderLink(bookmarkID: bookmarkID, target: isDirectory ? .folder : .file))
-            try graph.update(nodeID) { $0.autoSyncEnabled = isDirectory && autoScan }
+            try graph.update(nodeID) { node in
+                node.autoSyncEnabled = isDirectory && autoScan
+                // Die Haupt-Bubble trägt den Namen des verknüpften Uni-Ordners (z. B. „Köln Studium“).
+                if node.kind == .documents && isDirectory { node.title = url.lastPathComponent }
+            }
             scheduleSave(.graph, .bookmarks)
             if isDirectory && autoScan { await synchronize(nodeID: nodeID) }
             restartWatchers()
@@ -211,6 +248,34 @@ final class AppModel {
     func setKind(_ nodeID: UUID, to kind: BubbleKind) {
         guard let node = graph[nodeID], !node.kind.isSystem, !kind.isSystem else { return }
         try? graph.update(nodeID) { $0.kind = kind }
+        scheduleSave(.graph)
+    }
+
+    /// Blendet eine Bubble auf dem Start-Canvas ein oder aus (Rechtsklick „Auf Start-Canvas zeigen“).
+    func setShownOnCanvas(_ nodeID: UUID, _ shown: Bool) {
+        guard let node = graph[nodeID], !node.kind.isSystem else { return }
+        try? graph.update(nodeID) { $0.showsOnCanvas = shown }
+        scheduleSave(.graph)
+    }
+
+    /// Ob die Bubble aktuell auf dem Start-Canvas erscheint (inkl. Standard für Ordner direkt im Uni-Ordner).
+    func isShownOnCanvas(_ nodeID: UUID) -> Bool {
+        guard let node = graph[nodeID], let documents = graph.systemNode(.documents) else { return false }
+        return CanvasScene.isShown(node, isDirectChildOfMain: node.parentID == documents.id)
+    }
+
+    /// `true`, wenn die Bubble unterhalb der Haupt-Bubble („Unterlagen“/Uni-Ordner) liegt.
+    func isInsideDocuments(_ nodeID: UUID) -> Bool {
+        guard let documents = graph.systemNode(.documents) else { return false }
+        return graph.isAncestor(documents.id, of: nodeID)
+    }
+
+    /// Setzt alle auf dem Start-Canvas abgelegten Positionen auf das automatische Layout zurück.
+    func resetCanvasLayout() {
+        for node in graph.allNodes where node.canvasPosition != nil {
+            try? graph.update(node.id) { $0.canvasPosition = nil }
+        }
+        settings.canvasLooseFilesOffset = nil
         scheduleSave(.graph)
     }
 

@@ -19,17 +19,30 @@ enum Theme {
         static let control: CGFloat = 12
     }
 
+    /// Glas-Pillen: Höhe fest je Größe, Breite folgt der Titellänge (bis `maxWidth`).
     enum Bubble {
-        static let systemDiameter: CGFloat = 150
-        static let childDiameter: CGFloat = 118
-        static let gridDiameter: CGFloat = 132
         static let columns = 5
+        static let gridSpacing: CGFloat = 18
+        static let gridCellWidth: CGFloat = 164
     }
 
     enum Motion {
         static let arrange = Animation.spring(response: 0.7, dampingFraction: 0.82)
-        static let hover = Animation.easeOut(duration: 0.18)
+        static let hover = Animation.spring(response: 0.28, dampingFraction: 0.78)
         static let signal = Animation.easeInOut(duration: 0.6)
+        /// Zoom in eine Bubble hinein bzw. zurück heraus.
+        static let zoom = Animation.spring(response: 0.52, dampingFraction: 0.9)
+        static let gridAppear = Animation.spring(response: 0.5, dampingFraction: 0.86)
+    }
+
+    /// Halo-Schatten (dezent, skaliert mit der Glow-Intensität aus den Einstellungen).
+    enum Halo {
+        /// Bubbles: enger, weicher Schatten.
+        static let bubble = HaloStyle(innerOpacity: 0.07, innerRadius: 8, outerOpacity: 0.05, outerRadius: 22, yOffset: 4)
+        /// Hervorgehobene Bubble (Hover/Drag).
+        static let lifted = HaloStyle(innerOpacity: 0.10, innerRadius: 12, outerOpacity: 0.07, outerRadius: 34, yOffset: 8)
+        /// Titel: breiter, sehr weicher Halo.
+        static let title = HaloStyle(innerOpacity: 0.10, innerRadius: 14, outerOpacity: 0.06, outerRadius: 40, yOffset: 2)
     }
 
     static func accentColor(_ choice: AccentChoice) -> Color {
@@ -71,12 +84,74 @@ enum Theme {
     }
 }
 
+/// Parameter eines zweilagigen Schatten-Halos.
+struct HaloStyle: Equatable, Sendable {
+    var innerOpacity: Double
+    var innerRadius: CGFloat
+    var outerOpacity: Double
+    var outerRadius: CGFloat
+    var yOffset: CGFloat
+}
+
+/// Größen der Glas-Pillen.
+enum PillSize: Sendable {
+    /// System-Bubbles auf dem Start-Canvas („Timer Optionen“, „Unterlagen“).
+    case large
+    /// Unter-Bubbles auf dem Canvas.
+    case regular
+    /// Raster der Ebenen-Ansichten.
+    case grid
+    /// „App-Einstellungen“ unten links.
+    case compact
+
+    var height: CGFloat {
+        switch self {
+        case .large: 54
+        case .regular: 40
+        case .grid: 46
+        case .compact: 36
+        }
+    }
+
+    var fontSize: CGFloat {
+        switch self {
+        case .large: 16
+        case .regular: 13
+        case .grid: 14
+        case .compact: 12.5
+        }
+    }
+
+    var iconSize: CGFloat { fontSize * 0.95 }
+
+    /// Durchmesser der runden Glas-Bubbles auf dem Start-Canvas (Feedback Moritz: dort rund).
+    var orbDiameter: CGFloat {
+        switch self {
+        case .large: 138
+        case .regular: 102
+        case .grid: 110
+        case .compact: 84
+        }
+    }
+    var horizontalPadding: CGFloat { height * 0.42 }
+    var maxWidth: CGFloat {
+        switch self {
+        case .large: 300
+        case .regular: 240
+        case .grid: Theme.Bubble.gridCellWidth
+        case .compact: 220
+        }
+    }
+}
+
 /// Theme-Werte, die über die Umgebung an alle Views weitergegeben werden.
 struct ThemeContext: Equatable {
     var accent: Color = .primary
     var contrast: ContrastLevel = .standard
     var glowIntensity: Double = 0.6
     var reduceMotion = false
+    /// Bubbles auf dem Start-Canvas schweben im Ruhezustand ganz leicht.
+    var idleMotion = true
 
     var hairline: Double { Theme.hairlineOpacity(contrast) }
 }
