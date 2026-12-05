@@ -1,0 +1,89 @@
+# PROGRESS – Uni-Sheets
+
+> Externes Gedächtnis für alle Arbeits-Threads. **Zuerst lesen**, nach jedem abgeschlossenen
+> Schritt kompakt ergänzen. Ziel: Folge-Threads arbeiten weiter, ohne die Codebasis neu einzulesen.
+
+## Gesamtplan (4 Phasen)
+
+| Phase | Inhalt | Status |
+|---|---|---|
+| 1 | Projekt-Setup, GitHub, Datenmodelle, Persistenz, Ordner-Sync (Bookmarks, Auto-Scan, FSEvents), Timer-Engine, Navigations-Grundgerüst | ✅ Code fertig, **Build auf dem Mac noch ungeprüft** |
+| 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ⏳ offen |
+| 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ⏳ wartet auf Design-Antworten |
+| 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ⏳ offen |
+
+## Architektur-Entscheidungen
+
+- **Keine App-Sandbox** (lokale Installation, Ad-hoc-Signatur `-`): Nur so landen Nutzerdaten wirklich unter
+  `~/Library/Application Support/UniSheets/` (Sandbox → Container-Pfad). Bookmarks werden trotzdem erzeugt;
+  `BookmarkRegistry` nutzt `.withSecurityScope` automatisch, falls die App doch sandboxed läuft.
+- **Persistenz = JSON-Dateien** (kein SwiftData/CoreData): transparent, diff-bar, Swift-6-freundlich.
+  `JSONFileStore` (actor, atomare Writes, beschädigte Dateien → `*.corrupt-<ts>.json`). Saves werden in
+  `AppModel` 600 ms gebündelt; `flush()` beim Beenden.
+- **Einstellungen nicht in UserDefaults**, sondern `settings.json` (alle Nutzerdaten an einem Ort).
+- **Ein Bookmark pro Verknüpfungs-Wurzel** + `FinderLink.relativePath` für alle auto-gescannten Unterordner.
+- **Graph als Wertetyp** (`BubbleGraph`, Dictionary `UUID → BubbleNode` + geordnete `childIDs`).
+  Strukturänderungen nur über `insert/move/remove`; `update` darf parent/children nicht ändern.
+- **Auto-Scan-Regeln** (`GraphSynchronizer`): Wiedererkennung über (bookmarkID, relativePath) → IDs stabil;
+  manuelle/umbenannte Bubbles werden nie überschrieben; verschwundene Auto-Bubbles → `isMissing` (nicht löschen);
+  **Module werden nicht in Bubbles aufgelöst** (Inhalt gehört dem Modul-Viewer).
+- **Klassifizierung** (`FolderClassifier`): Semester per Regex („1. Semester“, „Semester 3“, „WS 23/24“);
+  Modul = Ordner direkt im Semester oder ≥3 Dokumente ohne Semester-Unterordner;
+  Modulmodus `structured`, wenn ≥50 % (mind. 2) der Einträge eine Vorlesungsnummer tragen
+  (`VL1`, `Vorlesung 2`, `Lecture_03`, `Kapitel 4`, `07 - …`, `L08`).
+- **Live-Sync**: `FileWatcher` (FSEvents, FileEvents-Flag, 1,5 s Latenz) pro Bookmark-Wurzel mit `autoSyncEnabled`;
+  Änderungen → betroffene Module in `AppModel.pendingAnalysis` + gebündelter Re-Scan (2 s Debounce).
+- **Timer** rechnet über Ziel-Zeitpunkt (`endDate`) → kein Drift; Uhr + Sound injizierbar (Tests).
+  Visuelles Signal = `LearningTimer.lastSignal` (UI pulsiert), akustisch = `NSSound(named:)`.
+- **Liquid Glass**: `glassSurface(_:)` nutzt `glassEffect` ab macOS 26 (`#if compiler(>=6.2)`), sonst
+  `.ultraThinMaterial` + Hairline. Alle Tokens in `DesignSystem/Theme.swift`.
+- **KI optional**: `LocalAIAvailability.isFoundationModelsAvailable` (macOS 26, `SystemLanguageModel.default`).
+
+## Dateien (Phase 1)
+
+```
+project.yml                     xcodegen: App + Unit-Tests, Swift 6 strict, macOS 15, keine Sandbox
+.gitignore                      streng: *.sqlite*, *.store*, UserData/, PDFs/Office/Bilder, build/, DerivedData/, *.xcodeproj
+scripts/install_local.sh        xcodegen → xcodebuild → /Applications/Uni-Sheets.app  (--debug, --test, --no-open)
+UniSheets/
+  App/UniSheetsApp.swift        @main, Fenster, Menübefehle (⌘[ zurück, ⌥⌘T Timer), Settings-Scene, Flush beim Beenden
+  App/AppModel.swift            @MainActor @Observable: Graph, Bookmarks, Settings, Navigation, Bubble-CRUD,
+                                Verknüpfen/Entknüpfen, synchronize(nodeID:), Watcher, pendingAnalysis, gebündeltes Speichern
+  Models/BubbleNode.swift       BubbleKind (root/timer/documents/settings/folder/semester/module/file), FinderLink, CanvasPoint
+  Models/BubbleGraph.swift      Graph-Operationen, natürliche Sortierung, path(to:) für Breadcrumbs, repair()
+  Models/ModuleIndex.swift      DocumentFileType, ModuleMode, FileFingerprint, KeyPoint, Topic, IndexedDocument,
+                                LectureGroup, ExamDate, ModuleIndex  ← Phase 2 füllt diese Strukturen
+  Models/AppSettings.swift      Appearance, Accent, Contrast, Glow, StartScreen, TimerSettings, tolerantes Decoding
+  Persistence/                  AppSupportPaths, JSONFileStore (actor), ModuleIndexStore (Indexes/<moduleID>.json)
+  Sync/                         BookmarkRegistry (+SecurityScopedAccess), FolderScanner + FolderClassifier,
+                                GraphSynchronizer, FileWatcher (FSEvents → AsyncStream)
+  Analysis/AnalysisContracts.swift  Protokolle DocumentAnalyzing, LocalAISummarizer; LocalAIAvailability
+  Timer/LearningTimer.swift     Fokus/Pause/lange Pause, start/pause/resume/skip/reset, Signale
+  DesignSystem/                 Theme (Tokens), GlassSurface (Liquid Glass + Fallback), AmbientGlow
+  Views/RootView.swift          Hintergrund, Breadcrumbs, Routing nach BubbleKind, Alerts, Bubble-Dialoge
+  Views/Components/             BreadcrumbBar, BubbleView, BubbleContextMenu + Dialoge, FinderPicker, TimerPill
+  Views/Canvas/                 StartCanvasView (vorläufiges Layout), TimerOptionsView
+  Views/Semester/BubbleGridView 5er-Raster alphabetisch, Settings-Bubble unten links, Leerzustand mit „Ordner verknüpfen“
+  Views/Module/                 ModuleView (Phase-1: Dateiliste + PDFView/QuickLook), PDFKitView, DocumentPreviewView
+  Views/Settings/SettingsView   Alle Einstellungen inkl. Startbildschirm, Live-Sync, KI-Hook-Schalter
+UniSheetsTests/                 Swift Testing: Graph, Klassifizierung, Scan+Merge (Referenzstruktur), Timer, Settings
+```
+
+## Offene Punkte / Übergaben
+
+- [ ] **Phase 1 – Build-Verifikation auf dem Mac**: `./scripts/install_local.sh --test` (xcodegen + Xcode 16/26 nötig).
+      Ohne Xcode 26 SDK wird automatisch der Material-Fallback statt `glassEffect` kompiliert.
+- [ ] **Phase 2** konsumiert `AppModel.pendingAnalysis` (`[moduleID: ModuleMode]`) → `DocumentAnalyzing` implementieren,
+      Ergebnis via `ModuleIndexStore.save`, danach `AppModel.markAnalyzed(moduleID:)`. Inkrementell über `FileFingerprint`.
+      `handleFileEvents` setzt bei Änderungen bisher `.unstructured` als Platzhalter-Modus, falls noch keiner bekannt ist →
+      Analyse soll Modus selbst per `FolderClassifier.detectMode` bestimmen (außer `modeIsUserDefined`).
+- [ ] **Phase 2**: Klausurtermin-Extraktion (Datum/Uhrzeit-Regex + `NSDataDetector` auf PDF-Text/OCR) + EventKit-Export
+      (Info.plist-Texte für Kalender sind schon in `project.yml`).
+- [ ] **Phase 3**: Design-Antworten von Moritz einarbeiten (siehe Thread), `StartCanvasView` final, Bubble-Animationen.
+- [ ] **Phase 4**: `ModuleView` auf `ModuleIndex` umstellen (Seitenleiste Vorlesungen/Themen, Sprung via `PDFKitView.pageIndex`,
+      Split-Screen-Stichpunkt-Karte, Klausur-Header mit Countdown).
+- [ ] App-Icon (AppIcon.appiconset ist leer angelegt).
+
+## Log
+
+- **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
