@@ -19,8 +19,9 @@
    (z. B. Feder-/Kurvenlinien statt starrer Geraden) → Gesamteindruck „leicht lebendig“.
 3. **Öffnen:** **Zoom in die Bubble hinein**, danach öffnet sich die Zielansicht (kein bloßes Überblenden).
 4. **Glow:** vorerst **dezenter Schatten-Halo**, gilt für **Titel und Bubbles**.
-5. **Start-Canvas (bestätigt):** Canvas startet nur mit der Haupt-Bubble; Ordner werden **manuell** per Rechtsklick
-   gewählt („Auf dem Start-Canvas zeigen“ bzw. Menü „Auf dem Canvas zeigen“ der Haupt-Bubble), **keine Dateien**.
+5. **Start-Canvas (aktualisiert nach Test):** Ordner direkt im Uni-Ordner (Inhalt, Praxissemester …) sind
+   **standardmäßig sichtbar**, per Rechtsklick ausblendbar; tiefere Ordner manuell dazuholbar. **Keine Dateien**.
+   Auf dem Canvas sind die Bubbles **rund** (`GlassOrb`), in den Ebenen-Ansichten Pillen (`GlassPill`).
    Lose Dateien direkt im Uni-Ordner → **Sammel-Bubble „Dateien“** (Popover-Liste, abschaltbar).
    **Haupt-Bubble = verknüpfter Uni-Ordner selbst** (z. B. „Köln Studium“), größer als die Unter-Bubbles, umbenennbar.
 6. **Physik (nach Moritz' Test geändert):** Bubbles per Klicken + Halten **frei verschiebbar und bleiben, wo man sie
@@ -103,8 +104,9 @@ DesignSystem/                            PillSize, HaloStyle/Theme.Halo, SoftHal
 
 - **Positionen**: `BubbleNode.canvasPosition` = ohne Eltern normalisiert (0…1), mit Eltern Versatz in pt zur Eltern-Bubble.
   „Dateien“-Bubble: `AppSettings.canvasLooseFilesOffset`. Zurücksetzen per Rechtsklick oder Einstellungen.
-- **Auswahl**: `BubbleNode.showsOnCanvas: Bool?` (optional → alte graph.json lädt). Tiefer gewählte Ordner hängen am
-  nächsten sichtbaren Vorfahren.
+- **Auswahl**: `BubbleNode.showsOnCanvas: Bool?` – `nil` = Standard (`CanvasScene.isShown`: Ordner/Semester direkt im
+  Uni-Ordner sichtbar), `true`/`false` = manuell. Tiefer gewählte Ordner hängen am nächsten sichtbaren Vorfahren.
+- **Runde Bubbles**: Physik nutzt Kreis-Kollision, wenn beide Halbgrößen quadratisch sind (sonst AABB).
 - **Migration**: `BubbleGraph.adoptSoleLinkedRootIntoDocuments()` beim Laden: ein einzeln unter „Unterlagen“
   verknüpfter Wurzelordner wird zur Haupt-Bubble (IDs/Pfade bleiben). `AppModel.link` auf `.documents` übernimmt den Ordnernamen.
 - **Navigation**: `AppModel.open(_:from:)` + `lastTransition` (Richtung über Vorfahren-Prüfung, Ursprung je Bubble gemerkt).

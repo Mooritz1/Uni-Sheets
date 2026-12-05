@@ -248,8 +248,14 @@ final class AppModel {
     /// Blendet eine Bubble auf dem Start-Canvas ein oder aus (Rechtsklick „Auf Start-Canvas zeigen“).
     func setShownOnCanvas(_ nodeID: UUID, _ shown: Bool) {
         guard let node = graph[nodeID], !node.kind.isSystem else { return }
-        try? graph.update(nodeID) { $0.showsOnCanvas = shown ? true : nil }
+        try? graph.update(nodeID) { $0.showsOnCanvas = shown }
         scheduleSave(.graph)
+    }
+
+    /// Ob die Bubble aktuell auf dem Start-Canvas erscheint (inkl. Standard für Ordner direkt im Uni-Ordner).
+    func isShownOnCanvas(_ nodeID: UUID) -> Bool {
+        guard let node = graph[nodeID], let documents = graph.systemNode(.documents) else { return false }
+        return CanvasScene.isShown(node, isDirectChildOfMain: node.parentID == documents.id)
     }
 
     /// `true`, wenn die Bubble unterhalb der Haupt-Bubble („Unterlagen“/Uni-Ordner) liegt.

@@ -71,6 +71,66 @@ struct GlassPill: View {
     }
 }
 
+/// Runde Glas-Bubble für den Start-Canvas: Symbol über Titel (bis zu zwei Zeilen), Halo, Anheben bei Hover/Drag.
+struct GlassOrb: View {
+    var title: String
+    var symbol: String
+    var size: PillSize
+    var badge: GlassPill.Badge = .none
+    var isDimmed = false
+    var isLifted = false
+
+    @Environment(\.themeContext) private var theme
+    @State private var isHovering = false
+
+    var body: some View {
+        let lifted = isLifted || isHovering
+        let d = size.orbDiameter
+        VStack(spacing: d * 0.05) {
+            Image(systemName: symbol)
+                .font(.system(size: d * 0.17, weight: .light))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.system(size: max(11, d * (size == .large ? 0.12 : 0.115)),
+                              weight: size == .large ? .semibold : .medium))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, d * 0.13)
+            badgeView
+        }
+        .frame(width: d, height: d)
+        .glassSurface(Circle(), interactive: true)
+        .softHalo(lifted ? Theme.Halo.lifted : Theme.Halo.bubble)
+        .opacity(isDimmed ? 0.45 : 1)
+        .scaleEffect(lifted && !theme.reduceMotion ? (isLifted ? 1.06 : 1.03) : 1)
+        .animation(Theme.Motion.hover, value: lifted)
+        .contentShape(Circle())
+        .onHover { isHovering = $0 }
+    }
+
+    @ViewBuilder
+    private var badgeView: some View {
+        switch badge {
+        case .scanning:
+            ProgressView().controlSize(.mini)
+        case .missing:
+            Image(systemName: "exclamationmark.circle")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+        case .count(let value):
+            Text("\(value)")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(.primary.opacity(0.06)))
+        case .none, .linked:
+            EmptyView()
+        }
+    }
+}
+
 /// Glas-Pille für eine Bubble des Graphen. Ein Klick zoomt in die Bubble hinein (Design-Entscheidung 3).
 struct BubbleView: View {
     let node: BubbleNode

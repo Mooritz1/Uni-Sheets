@@ -276,6 +276,14 @@ struct BubblePhysics<Key: Hashable & Sendable>: Sendable {
     static func contact(_ a: Body, _ b: Body, padding: CGFloat) -> Contact? {
         let dx = b.position.x - a.position.x
         let dy = b.position.y - a.position.y
+        // Runde Bubbles (quadratische Halbgröße): echte Kreis-Kollision entlang der Verbindungslinie.
+        if abs(a.halfSize.width - a.halfSize.height) < 0.5, abs(b.halfSize.width - b.halfSize.height) < 0.5 {
+            let distance = (dx * dx + dy * dy).squareRoot()
+            let depth = a.halfSize.width + b.halfSize.width + padding - distance
+            guard depth > 0 else { return nil }
+            let normal = distance > 0.001 ? CGVector(dx: dx / distance, dy: dy / distance) : CGVector(dx: 0, dy: 1)
+            return Contact(normal: normal, depth: depth)
+        }
         let overlapX = a.halfSize.width + b.halfSize.width + padding - abs(dx)
         let overlapY = a.halfSize.height + b.halfSize.height + padding - abs(dy)
         guard overlapX > 0, overlapY > 0 else { return nil }

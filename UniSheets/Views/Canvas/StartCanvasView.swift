@@ -76,17 +76,19 @@ struct StartCanvasView: View {
         switch item.role {
         case .timer:
             if let node = item.nodeID.flatMap({ model.graph[$0] }) {
-                HStack(spacing: Theme.Spacing.xs) {
-                    GlassPill(title: node.title, symbol: node.symbol, size: item.pillSize, isLifted: lifted)
-                        .onTapGesture { open(node.id, key: item.key, canvasSize: canvasSize) }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { open(node.id, key: item.key, canvasSize: canvasSize) }
-                    TimerStartButton(height: item.pillSize.height)
-                }
+                GlassOrb(title: node.title, symbol: node.symbol, size: item.pillSize, isLifted: lifted)
+                    .onTapGesture { open(node.id, key: item.key, canvasSize: canvasSize) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { open(node.id, key: item.key, canvasSize: canvasSize) }
+                    // Start-Symbol ▷ direkt an der Timer-Bubble.
+                    .overlay(alignment: .bottomTrailing) {
+                        TimerStartButton(height: 34)
+                            .offset(x: 14, y: 4)
+                    }
                 .contextMenu { canvasMenu(for: item) }
             }
         case .looseFiles:
-            GlassPill(title: item.title, symbol: "doc.on.doc", size: item.pillSize,
+            GlassOrb(title: item.title, symbol: "doc.on.doc", size: item.pillSize,
                       badge: .count(scene.looseFileIDs.count), isLifted: lifted)
                 .onTapGesture { showsFiles = true }
                 .accessibilityAddTraits(.isButton)
@@ -101,7 +103,7 @@ struct StartCanvasView: View {
                 .contextMenu { canvasMenu(for: item) }
         case .main, .child, .settings:
             if let node = item.nodeID.flatMap({ model.graph[$0] }) {
-                GlassPill(title: node.title, symbol: node.symbol, size: item.pillSize,
+                GlassOrb(title: node.title, symbol: node.symbol, size: item.pillSize,
                           badge: badge(for: node), isDimmed: node.isMissing, isLifted: lifted)
                     .onTapGesture { open(node.id, key: item.key, canvasSize: canvasSize) }
                     .help(node.helpText)
@@ -252,7 +254,7 @@ private struct ConnectionLayer: View {
 
 // MARK: - Bausteine
 
-/// Runder Start-/Pause-Knopf neben „Timer Optionen“; zeigt bei laufendem Timer die Restzeit.
+/// Runder Start-/Pause-Knopf an „Timer Optionen“; zeigt bei laufendem Timer die Restzeit.
 private struct TimerStartButton: View {
     var height: CGFloat
     @Environment(AppModel.self) private var model
@@ -351,7 +353,7 @@ struct CanvasSelectionMenu: View {
             }
             ForEach(children) { child in
                 Toggle(child.title, isOn: Binding(
-                    get: { child.showsOnCanvas == true },
+                    get: { model.isShownOnCanvas(child.id) },
                     set: { model.setShownOnCanvas(child.id, $0) }))
             }
             Divider()

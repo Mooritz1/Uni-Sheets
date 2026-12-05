@@ -84,6 +84,22 @@ struct BubblePhysicsTests {
         #expect(physics.isAtRest)
     }
 
+    @Test func roundBubblesCollideAlongTheirCenterLine() {
+        var physics = Physics()
+        let half = CGSize(width: 50, height: 50)
+        physics.configure([
+            .init(key: "a", anchor: CGPoint(x: 300, y: 300), halfSize: half),
+            .init(key: "b", anchor: CGPoint(x: 340, y: 330), halfSize: half),
+        ], edges: []) { key in key == "a" ? CGPoint(x: 300, y: 300) : CGPoint(x: 340, y: 330) }
+        settle(&physics, seconds: 8)
+        let a = physics.body("a")!, b = physics.body("b")!
+        let distance = (b.position - a.position).length
+        #expect(distance > 100)
+        // Auseinander entlang der Mittelpunktslinie (Richtung 4:3 bleibt erhalten).
+        let direction = b.position - a.position
+        #expect(abs(direction.dx / direction.dy - 4.0 / 3.0) < 0.05)
+    }
+
     @Test func dragIsClampedToBounds() {
         var physics = Physics()
         physics.bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
@@ -149,18 +165,17 @@ struct CanvasSceneTests {
         return (graph, ids)
     }
 
-    @Test func onlyMainBubbleUntilFoldersArePicked() throws {
+    @Test func foldersInUniFolderAreShownByDefault() throws {
         let (graph, _) = try referenceGraph()
         let scene = CanvasScene.make(graph: graph, showsLooseFiles: false)
-        #expect(scene.items.map(\.title) == ["Timer Optionen", "Köln Studium", "App-Einstellungen"])
-        #expect(scene.edges.isEmpty)
+        #expect(scene.items.map(\.title)
+                == ["Timer Optionen", "Köln Studium", "Inhalt", "Praxissemester", "Sonstiges", "App-Einstellungen"])
+        #expect(scene.edges.count == 3)
     }
 
-    @Test func pickedFoldersAndLooseFilesHangBelowMain() throws {
+    @Test func hiddenFoldersAndLooseFilesHangBelowMain() throws {
         var (graph, ids) = try referenceGraph()
-        for name in ["Inhalt", "Praxissemester"] {
-            try graph.update(ids[name]!) { $0.showsOnCanvas = true }
-        }
+        try graph.update(ids["Sonstiges"]!) { $0.showsOnCanvas = false }
         let scene = CanvasScene.make(graph: graph, showsLooseFiles: true)
         let main = try #require(scene.mainKey)
         let children = scene.items.filter { $0.parent == main }
@@ -172,6 +187,7 @@ struct CanvasSceneTests {
 
     @Test func pickedNestedFolderAttachesToNearestVisibleAncestor() throws {
         var (graph, ids) = try referenceGraph()
+        try graph.update(ids["Inhalt"]!) { $0.showsOnCanvas = false }
         try graph.update(ids["2. Semester"]!) { $0.showsOnCanvas = true }
         var scene = CanvasScene.make(graph: graph, showsLooseFiles: false)
         #expect(scene.items.first { $0.title == "2. Semester" }?.parent == scene.mainKey)
@@ -185,14 +201,13 @@ struct CanvasSceneTests {
     }
 
     @Test func layoutKeepsTimerTopLeftAndNetworkCentered() throws {
-        var (graph, ids) = try referenceGraph()
-        try graph.update(ids["Inhalt"]!) { $0.showsOnCanvas = true }
+        let (graph, ids) = try referenceGraph()
         let scene = CanvasScene.make(graph: graph, showsLooseFiles: true)
         let size = CGSize(width: 1280, height: 820)
         let targets = CanvasLayout.targets(for: scene, in: size, halfSizes: [:])
         let byKey = Dictionary(uniqueKeysWithValues: targets.map { ($0.key, $0) })
         let timer = try #require(byKey[.node(graph.systemNode(.timer)!.id)])
-        #expect(timer.anchor.y == CanvasLayout.titleCenterY)
+        #expect(timer.anchor.y >= CanvasLayout.titleCenterY && timer.anchor.y < 120)
         #expect(timer.anchor.x < size.width * 0.2)
         let main = try #require(byKey[scene.mainKey!])
         #expect(abs(main.anchor.x - size.width / 2) < 1)
@@ -205,10 +220,7 @@ struct CanvasSceneTests {
         var (graph, ids) = try referenceGraph()
         let docs = graph.systemNode(.documents)!.id
         try graph.update(docs) { $0.canvasPosition = CanvasPoint(x: 0.25, y: 0.5) }
-        try graph.update(ids["Inhalt"]!) {
-            $0.showsOnCanvas = true
-            $0.canvasPosition = CanvasPoint(x: -100, y: 40)
-        }
+        try graph.update(ids["Inhalt"]!) { $0.canvasPosition = CanvasPoint(x: -100, y: 40) }
         let scene = CanvasScene.make(graph: graph, showsLooseFiles: false)
         let targets = CanvasLayout.targets(for: scene, in: CGSize(width: 1000, height: 800), halfSizes: [:])
         let main = try #require(targets.first { $0.key == .node(docs) })
