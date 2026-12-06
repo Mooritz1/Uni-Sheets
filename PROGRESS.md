@@ -11,7 +11,7 @@
 | 2 | Offline-Analyse-Engine (PDFKit-Hierarchie, Vision-OCR, NaturalLanguage + TF-IDF/TextRank, Clustering), `LocalAISummarizer`-Hook, Klausurtermin-Extraktion + EventKit | ✅ fertig, auf dem Mac getestet (nach Merge mit Phase 3: 60/60 Tests, 12 Suites) |
 | 3 | Design-Abstimmung & S/W-Liquid-Glass-UI (Start-Canvas, Bubbles, Animationen, Glow, Semester-Raster) | ✅ fertig, auf dem Mac gebaut, 32/32 Tests grün, App installiert |
 | 4 | Modul-Viewer (Themen-Seitenleiste, PDF-Sprung, Split-Screen Stichpunkt-Karte), Klausur-Header, Timer-Pill-Feinschliff, Installation | ✅ fertig, auf dem Mac gebaut, 72/72 Tests grün, App installiert |
-| 5 | Klausurvorbereitung: Lernnotizen je Datei, Titel-Extraktion, Dateiarten + Aufgaben-Gliederung, Lernzettel je Modul (Schwerpunkte, Formelsammlung, Begriffe, Übungen, Lernkarten, Fortschritt, Export), KI-Feinschliff | 🔧 umgesetzt, Build/Test auf dem Mac siehe Log |
+| 5 | Klausurvorbereitung: Lernnotizen je Datei, Titel-Extraktion, Dateiarten + Aufgaben-Gliederung, Lernzettel je Modul (Schwerpunkte, Formelsammlung, Begriffe, Übungen, Lernkarten, Fortschritt, Export), KI-Feinschliff | ✅ fertig, auf dem Mac gebaut, 99/99 Tests grün, App installiert |
 
 ## Design-Entscheidungen (Moritz, 2026-12-05) – verbindlich für Phase 3
 
@@ -238,3 +238,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 - **2026-12-05 – Phase 2**: Analyse-Engine, Sortierung, Klausurtermin + Kalender; auf dem Mac nach Merge mit main 60/60 Tests grün, ohne Warnungen.
 - **2026-12-05 – Phase 5**: Klausurvorbereitung (Lernnotizen, Titel, Dateiarten, Aufgaben, Lernzettel, Lernkarten, KI-Feinschliff), 20 neue Tests.
 - **2026-12-05 – Phase 4**: Modul-Viewer (Seitenleiste, PDF-Sprung, Split-Screen-Karte), Klausur-Pill + Editor, Timer-Pill oben rechts; 12 neue Tests. Auf dem Mac 72/72 Tests grün, App installiert.
+- **2026-12-06 – Branch-Abgleich**: Alle 6 Thread-Branches (il1sgn, dr97el, m72u85, 2yojld, c3nixs, mmphix) haben 0 Commits vor main; PR #1–#9 gemergt, keine offenen PRs. Lokaler Mac-Checkout = origin/main, sauber. main ist der vollständige Stand.
