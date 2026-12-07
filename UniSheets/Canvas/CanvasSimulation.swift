@@ -1,18 +1,20 @@
+import AppKit
 import CoreGraphics
 import Foundation
+import QuartzCore
 import Observation
 
-/// Treibt `BubblePhysics` auf dem Main Actor an (≈60 Hz in Bewegung, ≈30 Hz beim leichten Schweben,
-/// angehalten, wenn alles ruht und das Schweben aus ist).
+/// Treibt `BubblePhysics` auf dem Main Actor an: bildschirmsynchron (CADisplayLink) solange sich etwas bewegt,
+/// angehalten, sobald alles ruht. Das leichte Schweben ist davon getrennt (`IdleFloat`, rein zeitabhängig).
 @MainActor
 @Observable
 final class CanvasSimulation {
     private(set) var physics = BubblePhysics<CanvasKey>()
+    /// Leichtes Schweben (rein zeitabhängig, wird von der Ansicht pro Bildschirmbild berechnet).
+    private(set) var idleEnabled = true
 
-    @ObservationIgnored private var loop: Task<Void, Never>?
-    @ObservationIgnored private var time: Double = 0
-    @ObservationIgnored private var idleEnabled = true
-    @ObservationIgnored private var phases: [CanvasKey: Double] = [:]
+    @ObservationIgnored private var clock: DisplayClock?
+    @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
 
     /// Weiche, langsame Federn; bei „Animationen reduzieren“ kritisch gedämpft und schnell.
     func setMotion(reduced: Bool, idle: Bool) {
@@ -25,7 +27,6 @@ final class CanvasSimulation {
         }
         physics.parameters = parameters
         idleEnabled = idle && !reduced
-        if !idleEnabled { physics.idleOffset = [:] }
         wake()
     }
 
@@ -52,52 +53,75 @@ final class CanvasSimulation {
         return physics.endDrag(key)
     }
 
-    /// Startet die Simulationsschleife, falls sie ruht.
+    /// Startet den bildschirmsynchronen Takt, falls die Simulation ruht.
     func wake() {
-        guard loop == nil else { return }
-        loop = Task { [weak self] in
-            await self?.run()
+        guard clock == nil else { return }
+        lastTimestamp = 0
+        let newClock = DisplayClock { [weak self] timestamp in self?.tick(timestamp) }
+        clock = newClock
+        newClock.start()
+    }
+
+    func stop() {
+        clock?.stop()
+        clock = nil
+    }
+
+    private func tick(_ timestamp: CFTimeInterval) {
+        let dt = lastTimestamp == 0 ? 1.0 / 60.0 : timestamp - lastTimestamp
+        lastTimestamp = timestamp
+        physics.step(CGFloat(dt))
+        if physics.isAtRest { stop() }
+    }
+}
+
+/// Bildschirmsynchroner Takt (CADisplayLink, folgt der Bildwiederholrate inkl. ProMotion).
+/// Rückfall ohne Bildschirm: Timer mit 60 Hz.
+@MainActor
+final class DisplayClock: NSObject {
+    private var link: CADisplayLink?
+    private var timer: Timer?
+    private let handler: (CFTimeInterval) -> Void
+
+    init(handler: @escaping (CFTimeInterval) -> Void) {
+        self.handler = handler
+        super.init()
+    }
+
+    func start() {
+        if let screen = NSScreen.main {
+            let newLink = screen.displayLink(target: self, selector: #selector(fire(_:)))
+            newLink.add(to: .main, forMode: .common)
+            link = newLink
+        } else {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handler(CACurrentMediaTime()) }
+            }
         }
     }
 
     func stop() {
-        loop?.cancel()
-        loop = nil
+        link?.invalidate()
+        link = nil
+        timer?.invalidate()
+        timer = nil
     }
 
-    private func run() async {
-        let clock = ContinuousClock()
-        var last = clock.now
-        while !Task.isCancelled {
-            let now = clock.now
-            let elapsed = last.duration(to: now)
-            last = now
-            let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
-            time += dt
-            if idleEnabled { updateIdleOffsets() }
-            physics.step(CGFloat(dt))
-            let resting = physics.isAtRest
-            if resting && !idleEnabled { break }
-            try? await Task.sleep(for: .milliseconds(resting ? 33 : 16))
-        }
-        // Eine per `stop()` abgebrochene Schleife darf eine neu gestartete nicht austragen.
-        if !Task.isCancelled { loop = nil }
+    @objc private func fire(_ sender: CADisplayLink) {
+        handler(sender.timestamp)
+    }
+}
+
+/// Sanftes Schweben als reine Funktion der Zeit: zwei langsame, verschieden schnelle Sinuswellen je Bubble.
+/// Kein Zustand, keine Physik-Feder → gleichmäßig bei jeder Bildrate.
+enum IdleFloat {
+    static func offset(phase: Double, time: Double) -> CGVector {
+        CGVector(dx: sin(time * 0.52 + phase) * 3.4 + sin(time * 0.21 + phase * 2.3) * 1.6,
+                 dy: cos(time * 0.43 + phase * 1.7) * 3.0 + cos(time * 0.27 + phase * 0.6) * 1.4)
     }
 
-    /// Ganz leichtes Schweben (±2–3 pt, Perioden 12–18 s), je Bubble phasenversetzt.
-    private func updateIdleOffsets() {
-        var offsets: [CanvasKey: CGVector] = [:]
-        for key in physics.order {
-            let phase: Double
-            if let known = phases[key] {
-                phase = known
-            } else {
-                phase = Double.random(in: 0..<(2 * .pi))
-                phases[key] = phase
-            }
-            offsets[key] = CGVector(dx: sin(time * 0.42 + phase) * 2.6,
-                                    dy: cos(time * 0.35 + phase * 1.7) * 2.2)
-        }
-        physics.idleOffset = offsets
+    /// Stabile Phase je Schlüssel (innerhalb eines Programmlaufs).
+    static func phase<Key: Hashable>(for key: Key) -> Double {
+        Double(abs(key.hashValue % 6283)) / 1000.0
     }
 }

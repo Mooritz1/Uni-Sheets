@@ -32,8 +32,16 @@ struct ModuleSidebar: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(sections) { section in
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            if index > 0 {
+                                // Feine Trennlinie zwischen Abschnitten → klare Gliederung.
+                                Rectangle()
+                                    .fill(.primary.opacity(theme.hairline * 0.9))
+                                    .frame(height: 0.5)
+                                    .padding(.horizontal, Theme.Spacing.xs)
+                                    .padding(.vertical, 3)
+                            }
                             sectionView(section)
                         }
                         if sections.isEmpty, isFiltering {
@@ -103,20 +111,13 @@ private struct SectionHeader: View {
                     .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                     .frame(width: 12)
-                if let number = section.number {
-                    Text("VL \(number)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .overlay(Capsule().stroke(.primary.opacity(theme.hairline * 1.6), lineWidth: 0.75))
-                } else if let kind = section.kind {
+                if section.number == nil, let kind = section.kind {
                     Image(systemName: kind.systemImage)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
                 }
-                Text(section.title)
+                Text(section.numberedTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,6 +219,8 @@ private struct OutlineRowView: View {
                             Text(label)
                                 .font(.system(size: 10.5).monospacedDigit())
                                 .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                     .padding(.horizontal, Theme.Spacing.xs)

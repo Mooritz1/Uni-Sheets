@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Ebenen-Ansicht für Haupt-Ordner, Ordner und Semester:
-/// Überschrift mit Halo oben, darunter Glas-Pillen symmetrisch in Reihen zu 5 (Ordner/Module
+/// Überschrift mit Halo oben, darunter runde Glas-Bubbles (Größe nach Titel, voll lesbar, Reihen zentriert; Ordner/Module
 /// natürlich-alphabetisch, danach Dateien), unten links „App-Einstellungen“.
 struct BubbleGridView: View {
     let node: BubbleNode
@@ -18,25 +18,19 @@ struct BubbleGridView: View {
                     if children.isEmpty {
                         emptyState
                     } else {
-                        // Reihen zu 5, jede Reihe zentriert → auch eine unvollständige letzte Reihe steht symmetrisch.
-                        VStack(spacing: Theme.Bubble.gridSpacing + 4) {
-                            ForEach(Array(Self.rows(children).enumerated()), id: \.offset) { rowIndex, row in
-                                HStack(spacing: Theme.Bubble.gridSpacing) {
-                                    ForEach(Array(row.enumerated()), id: \.element.id) { column, child in
-                                        let index = rowIndex * Theme.Bubble.columns + column
-                                        BubbleView(node: child, size: .grid,
-                                                   isScanning: model.scanningNodeIDs.contains(child.id))
-                                            .contextMenu { BubbleContextMenu(node: child) }
-                                            .frame(width: Theme.Bubble.gridCellWidth)
-                                            .opacity(appeared ? 1 : 0)
-                                            .offset(y: appeared ? 0 : 10)
-                                            .animation(theme.reduceMotion ? nil
-                                                       : Theme.Motion.gridAppear.delay(Double(min(index, 20)) * 0.025),
-                                                       value: appeared)
-                                    }
-                                }
+                        // Runde Bubbles, Größe folgt dem Titel (voll lesbar), jede Reihe zentriert.
+                        OrbWrapLayout(spacing: Theme.Bubble.gridSpacing + 6) {
+                            ForEach(Array(children.enumerated()), id: \.element.id) { index, child in
+                                GridOrb(node: child, isScanning: model.scanningNodeIDs.contains(child.id))
+                                    .contextMenu { BubbleContextMenu(node: child) }
+                                    .opacity(appeared ? 1 : 0)
+                                    .offset(y: appeared ? 0 : 10)
+                                    .animation(theme.reduceMotion ? nil
+                                               : Theme.Motion.gridAppear.delay(Double(min(index, 20)) * 0.025),
+                                               value: appeared)
                             }
                         }
+                        .frame(maxWidth: 980)
                     }
                 }
                 .padding(.top, 84)

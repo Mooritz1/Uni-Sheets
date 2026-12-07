@@ -239,3 +239,16 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 - **2026-12-05 – Phase 5**: Klausurvorbereitung (Lernnotizen, Titel, Dateiarten, Aufgaben, Lernzettel, Lernkarten, KI-Feinschliff), 20 neue Tests.
 - **2026-12-05 – Phase 4**: Modul-Viewer (Seitenleiste, PDF-Sprung, Split-Screen-Karte), Klausur-Pill + Editor, Timer-Pill oben rechts; 12 neue Tests. Auf dem Mac 72/72 Tests grün, App installiert.
 - **2026-12-06 – Branch-Abgleich**: Alle 6 Thread-Branches (il1sgn, dr97el, m72u85, 2yojld, c3nixs, mmphix) haben 0 Commits vor main; PR #1–#9 gemergt, keine offenen PRs. Lokaler Mac-Checkout = origin/main, sauber. main ist der vollständige Stand.
+- **2026-12-07 – Branch `xd0l5t` verifiziert** (Commit 8823219: „Alle Dateien analysieren“, nummerierte Vorlesungstitel,
+  Inhaltsverzeichnis + Formel-/Inhaltsexport): auf dem Mac ohne Fixes gebaut, 101/101 Tests grün, 0 Warnungen, App aus diesem
+  Stand nach /Applications installiert. Noch nicht in main. Sichtprüfung in der laufenden App steht aus.
+- **2026-12-07 – Analyse-Button, Nummerierung, Sammlung**: Einstellungen › „Alle Dateien analysieren“ (`AnalysisCoordinator.analyzeEverything`, `overallProgress`); Abschnitte/Vorlesungsdateien mit erkannter Nummer als „3. Titel“ (`ModuleOutline.numbered`); Lernzettel-Seite „Inhaltsverzeichnis“ (`StudyGuide.contents`) + Export „Formeln & Inhalte“ (`StudyGuideExport.collectionMarkdown`). Formelsammlung existierte schon. 101/101 Tests grün. Offen: Moritz' Rückmeldung, ob die Sammlung zusätzlich als Datei im Modulordner angelegt werden soll.
+- **2026-12-07 – Bubble-Feinschliff (Thread „Bubble-Design und Modulansicht überarbeiten“)**: Ebenen-Ansichten (ab Inhalt/Semester)
+  zeigen jetzt **runde Glas-Bubbles** (`Views/Components/GridOrb.swift`: `GridOrbSizing` wählt Durchmesser nach Titel, Titel mehrzeilig und
+  ungekürzt; `OrbWrapLayout` zentriert Reihen). Moritz wählte „Raster, ruhig“: **kein Schweben** im Raster, nur Hover-Anheben.
+  **Abgehacktes Schweben auf dem Start-Canvas behoben**: Physik läuft über `DisplayClock` (CADisplayLink, bildschirmsynchron) statt
+  `Task.sleep`-Schleife; das Schweben ist `IdleFloat` (reine Funktion der Zeit) und wird in einer `TimelineView(.animation)` auf Position
+  und Verbindungslinien addiert (nicht mehr als wandernder Feder-Anker). `BubblePhysics.idleOffset` bleibt, wird aber nicht mehr genutzt.
+  Modul-Seitenleiste: Trennlinien zwischen Abschnitten, Seitenzahlen nicht umbrechend.
+  Mit PR #11 zusammengeführt (die „VL n“-Marke entfällt zugunsten nummerierter Titel). Offen: Notizen, weitere Termine/Vorleistungen.
+- **2026-12-07 – Bubble-Stand auf dem Mac verifiziert**: nach Merge mit main (#11) 101/101 Tests grün, 0 Warnungen, App installiert. Per Squash direkt nach main (ohne PR: kein `gh` auf dem Mac, Browser nicht bei GitHub angemeldet). Sichtprüfung in der laufenden App steht aus.

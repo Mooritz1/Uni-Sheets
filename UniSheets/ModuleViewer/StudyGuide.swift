@@ -99,6 +99,34 @@ struct StudyGuide: Sendable {
 
     var isEmpty: Bool { chapters.isEmpty }
 
+    /// Eintrag im automatischen Inhaltsverzeichnis (Kapitel → Datei → Themen mit Seite).
+    struct ContentEntry: Identifiable, Sendable {
+        var id: UUID
+        var title: String
+        var documentID: UUID
+        var pageIndex: Int?
+        var topics: [Topic]
+    }
+
+    struct ContentChapter: Identifiable, Sendable {
+        var id: UUID
+        var title: String
+        var kind: DocumentKind?
+        var entries: [ContentEntry]
+    }
+
+    /// Inhaltsverzeichnis des ganzen Moduls: nummerierte Kapitel, je Datei die Themen oberster Ebene.
+    var contents: [ContentChapter] {
+        chapters.map { chapter in
+            ContentChapter(
+                id: chapter.id, title: ModuleOutline.numbered(chapter.title, number: chapter.number), kind: chapter.kind,
+                entries: chapter.documents.map { document in
+                    ContentEntry(id: document.ref.id, title: document.ref.title, documentID: document.ref.id,
+                                 pageIndex: nil, topics: document.topics)
+                })
+        }
+    }
+
     // MARK: Aufbau
 
     static func make(from index: ModuleIndex, moduleName: String) -> StudyGuide {
