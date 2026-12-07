@@ -5,14 +5,18 @@ export function sanitize(input: string, extraSecrets: string[] = []): string {
   let s = String(input ?? "");
   for (const secret of extraSecrets) if (secret && secret.length >= 3) s = s.split(secret).join("<entfernt>");
   s = s
-    .replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n\s]*/g, "<pfad>")           // Windows-Pfade
-    .replace(/\\\\[^\s\\]+\\[^\s]*/g, "<pfad>")                                                      // UNC
-    .replace(/\/(?:Users|home|Volumes|var|private|tmp|mnt)\/[^\s:'")\]]+/g, "<pfad>")               // macOS/Linux
-    .replace(/file:\/\/\/?[^\s'")\]]+/g, "<pfad>")
+    // Pfade bis zum Zeilenende bzw. Anführungszeichen/Klammer/Doppelpunkt entfernen: Ordnernamen dürfen Leerzeichen
+    // enthalten, lieber etwas zu viel schwärzen als zu wenig.
+    .replace(/[A-Za-z]:[\\/][^\r\n'"“”:*?<>|)\]]*/g, "<pfad>")                                           // Windows-Pfade
+    .replace(/\\\\[^\r\n'"“”:*?<>|)\]]+/g, "<pfad>")                                                         // UNC
+    .replace(/file:\/\/[^\r\n'"“”)\]]*/g, "<pfad>")
+    .replace(/\/(?:Users|home|Volumes|var|private|tmp|mnt)\/[^\r\n'"“”:)\]]*/g, "<pfad>")                     // macOS/Linux
+    .replace(/„[^“”"\r\n]*[“”"]/g, "„<name>“")                                                              // Namen in Anführungszeichen
+    .replace(/“[^”\r\n]*”/g, "“<name>”")
     .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "<e-mail>")
     .replace(/\b[\w\- äöüÄÖÜß().]+\.(?:pdf|pptx?|docx?|png|jpe?g|heic|tiff?|webp|gif|bmp|txt|json)\b/gi, "<datei>")
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<id>")
-    .replace(/(?:token|password|passwort|secret|key)\s*[=:]\s*\S+/gi, "$1=<entfernt>");
+    .replace(/(token|password|passwort|secret|key)\s*[=:]\s*\S+/gi, "$1=<entfernt>");
   return s;
 }
 

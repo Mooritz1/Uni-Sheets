@@ -124,6 +124,15 @@ describe("Timer", () => {
 
 import { buildReport, issueURL, sanitize, LogBuffer } from "../src/core/bugreport";
 describe("Anonyme Fehlerberichte", () => {
+  it("lässt bei Pfaden mit Leerzeichen und Namen in Anführungszeichen nichts durch", () => {
+    for (const raw of [
+      "Ordner /Users/beispiel/Uni Ordner/5. Semester/Analysis Skripte",
+      "ENOENT: C:\\Users\\beispiel\\Uni Ordner\\Analysis Skripte",
+      "Die Datei „Analysis Skripte“ konnte nicht geöffnet werden.",
+      "The folder “Analysis Skripte” doesn’t exist.",
+    ]) expect(sanitize(raw)).not.toMatch(/Analysis|Skripte|Ordner\//);
+    expect(sanitize("token=abc123")).toBe("token=<entfernt>");
+  });
   it("entfernt Pfade, Dateinamen, E-Mails, IDs und Namen", () => {
     const raw = `Fehler in C:\\Users\\Moritz Mustermann\\Uni\\Köln Studium\\Skript_Mathe.pdf und /Users/moritz/Documents/x.pptx von mail@beispiel.de id 123e4567-e89b-12d3-a456-426614174000 Modul Regelungstechnik`;
     const s = sanitize(raw, ["Regelungstechnik", "moritz"]);

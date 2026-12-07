@@ -63,6 +63,10 @@ xcuserdata/
 .build/
 Packages/
 Package.resolved
+# Ausnahme: Icon der Windows-App (sonst von „build/“ verschluckt)
+!windows/build/
+windows/build/*
+!windows/build/icon.png
 
 # Von xcodegen aus project.yml generiert
 UniSheets/UniSheets.entitlements

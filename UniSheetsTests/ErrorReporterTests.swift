@@ -13,6 +13,18 @@ struct ErrorReporterTests {
         #expect(clean.contains("<pfad>"))
     }
 
+    @Test(arguments: [
+        "Ordner /Users/beispiel/Uni Ordner/5. Semester/Analysis Skripte",
+        "Die Datei „Analysis Skripte“ konnte nicht geöffnet werden.",
+        "The folder “Analysis Skripte” doesn’t exist.",
+    ])
+    func sanitizerHidesNamesWithSpaces(_ raw: String) {
+        let clean = ReportSanitizer.sanitize(raw)
+        for forbidden in ["Analysis", "Skripte", "Ordner/"] {
+            #expect(!clean.contains(forbidden), "\(forbidden) darf nicht im Bericht stehen")
+        }
+    }
+
     @Test func reportIsAnonymousAndUrlIsShort() throws {
         let logs = (0..<60).map { "ERROR Datei /Users/jemand/Doc\($0).pdf fehlt" }
         let report = BugReport.make(title: "Boom in /Users/geheim/a.pdf", message: String(repeating: "x", count: 20_000), logs: logs,

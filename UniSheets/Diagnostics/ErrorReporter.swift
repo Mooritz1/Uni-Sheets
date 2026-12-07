@@ -10,10 +10,13 @@ enum ReportSanitizer {
             text = text.replacingOccurrences(of: secret, with: "<entfernt>")
         }
         let rules: [(String, String)] = [
-            (#"[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n\s]*"#, "<pfad>"),
-            (#"\\\\[^\s\\]+\\[^\s]*"#, "<pfad>"),
-            (#"/(?:Users|home|Volumes|var|private|tmp|mnt)/[^\s:'")\]]+"#, "<pfad>"),
-            (#"file://[^\s'")\]]+"#, "<pfad>"),
+            // Pfade bis Zeilenende/Anführungszeichen/Klammer/Doppelpunkt: Ordnernamen dürfen Leerzeichen enthalten.
+            (#"[A-Za-z]:[\\/][^\r\n'"“”:*?<>|)\]]*"#, "<pfad>"),
+            (#"\\\\[^\r\n'"“”:*?<>|)\]]+"#, "<pfad>"),
+            (#"file://[^\r\n'"“”)\]]*"#, "<pfad>"),
+            (#"/(?:Users|home|Volumes|var|private|tmp|mnt)/[^\r\n'"“”:)\]]*"#, "<pfad>"),
+            (#"„[^“”"\r\n]*[“”"]"#, "„<name>“"),
+            (#"“[^”\r\n]*”"#, "“<name>”"),
             (#"[\w.+-]+@[\w-]+\.[\w.-]+"#, "<e-mail>"),
             (#"(?i)\b[\w\- äöüÄÖÜß().]+\.(?:pdf|pptx?|docx?|png|jpe?g|heic|tiff?|webp|gif|bmp|txt|json)\b"#, "<datei>"),
             (#"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"#, "<id>"),

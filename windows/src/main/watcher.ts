@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 
 /** Live-Überwachung (Ersatz für FSEvents): fs.watch rekursiv, gebündelt mit Debounce. */
 export class FolderWatcher {
@@ -14,6 +15,8 @@ export class FolderWatcher {
       try {
         const w = fs.watch(r, { recursive: true }, (_ev, name) => {
           if (name && /(^|[\\/])(\.|~\$)/.test(String(name))) return;
+          // macOS meldet kurz nach dem Start noch das Anlegen des überwachten Ordners selbst – keine Änderung darin.
+          if (name && String(name) === path.basename(r) && !fs.existsSync(path.join(r, String(name)))) return;
           const set = this.pending.get(r) ?? new Set<string>();
           if (name) set.add(String(name));
           this.pending.set(r, set);

@@ -145,7 +145,7 @@ export function CanvasView() {
         return (
           <div key={i.key} ref={(el) => { if (el) els.current.set(i.key, el); else els.current.delete(i.key); }}
             className={`bubble ${i.main ? "main" : ""} ${i.missing ? "missing" : ""} ${drag.current?.key === i.key ? "dragging" : ""}`}
-            style={{ width: i.r * 2, height: i.r * 2, fontSize: i.main ? 18 : i.r < 45 ? 12 : 14 }}
+            style={{ width: i.r * 2, height: i.r * 2, fontSize: i.main ? 18 : i.kind === "settings" ? 10.5 : i.r < 45 ? 12 : 14, padding: i.kind === "settings" ? 4 : undefined }}
             onPointerDown={(e) => onDown(e, i)} onPointerMove={onMove} onPointerUp={(e) => onUp(e, i)}
             onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id) })); }}>
             <div className="label">{i.kind === "timer" ? "⏱ Timer" : i.kind === "settings" ? "⚙ Einstellungen" : i.title}</div>
