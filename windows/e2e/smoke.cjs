@@ -1,0 +1,65 @@
+// End-to-End-Rauchtest: startet die echte Electron-App (Xvfb), liest einen generierten Uni-Ordner ein und macht Screenshots.
+const { _electron: electron } = require("playwright");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const { makePDF } = require("./pdf-helper.cjs");
+const { BubbleGraph } = require("../dist/core/graph.js");
+
+(async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "us-e2e-"));
+  const uni = path.join(tmp, "Köln Studium"), data = path.join(tmp, "data"), shots = process.env.SHOTS || path.join(tmp, "shots");
+  fs.mkdirSync(shots, { recursive: true });
+  const mod = path.join(uni, "Inhalt", "1. Semester", "Regelungstechnik");
+  fs.mkdirSync(mod, { recursive: true }); fs.mkdirSync(path.join(uni, "Sonstiges"), { recursive: true });
+  const slide = (t, b) => [{ text: t, size: 28, bold: true }, ...b.map((x) => ({ text: "• " + x, size: 16 }))];
+  for (let n = 1; n <= 3; n++) fs.writeFileSync(path.join(mod, `VL${n}_Thema.pdf`), makePDF([
+    slide(`Vorlesung ${n}`, ["Prof. Beispiel"]),
+    slide("Regelkreis", ["Ein Regelkreis ist ein geschlossener Wirkungskreis aus Strecke und Regler.", "Die Regelabweichung ergibt sich aus Sollwert und Istwert des Systems.", "Der Regler bestimmt die Stellgroesse aus der Regelabweichung."]),
+    slide("PID-Regler", ["Der PID-Regler kombiniert Proportional-, Integral- und Differentialanteil.", "u = Kp * e", "Der Integralanteil beseitigt bleibende Regelabweichungen vollstaendig."]),
+  ], true));
+  fs.writeFileSync(path.join(mod, "Uebung1.pdf"), makePDF([[{ text: "Uebungsblatt 1", size: 20, bold: true }, { text: "Aufgabe 1 (5 Punkte): Regelkreis", size: 13 }, { text: "a) Skizzieren Sie den Regelkreis.", size: 12 }, { text: "Aufgabe 2 (8 Punkte): PID", size: 13 }, { text: "Pruefungsplan: Klausur Regelungstechnik am 12.02.2027 um 10:00 Uhr, Raum A101", size: 12 }]]));
+  fs.writeFileSync(path.join(uni, "Sonstiges", "x.pdf"), makePDF([[{ text: "Sonstiges", size: 12 }]]));
+  fs.writeFileSync(path.join(uni, "Bescheinigung.pdf"), makePDF([[{ text: "Bescheinigung", size: 12 }]]));
+  const g = BubbleGraph.createDefault();
+  const docs = g.documentsNode; docs.link = { rootPath: uni, relativePath: "", target: "folder" }; docs.autoSyncEnabled = true; docs.title = "Köln Studium";
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "graph.json"), JSON.stringify(g.toJSON()));
+
+  const app = await electron.launch({ executablePath: require(path.join(__dirname, "..", "node_modules", "electron")), args: ["--no-sandbox", path.join(__dirname, "..")], env: { ...process.env, UNISHEETS_DATA_DIR: data } });
+  const win = await app.firstWindow();
+  const errors = [];
+  win.on("pageerror", (e) => errors.push(String(e)));
+  win.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await win.setViewportSize({ width: 1280, height: 820 });
+  await win.waitForTimeout(3000); await win.screenshot({ path: path.join(shots, "0-start.png") }); console.log("DOM:", (await win.content()).slice(0, 600), errors.join("\n"));
+  await win.waitForSelector(".bubble");
+  await win.waitForTimeout(500);
+  // Auto-Sync wird beim ersten Start nicht ausgelöst → über Rechtsklick-Sync-API
+  await win.evaluate(async () => { const s = await window.unisheets.call("getState"); const d = Object.values(s.graph.nodes).find((n) => n.kind === "documents"); await window.unisheets.call("syncNode", d.id); });
+  await win.waitForTimeout(2500);
+  await win.screenshot({ path: path.join(shots, "1-canvas.png") });
+  const titles = await win.$$eval(".bubble .label", (els) => els.map((e) => e.textContent));
+  console.log("Bubbles:", titles.join(" | "));
+  // Hauptbubble → Grid → Inhalt → 1. Semester → Modul
+  const click = async (text) => { await win.locator(`.bubble:has-text("${text}"), .orb:has-text("${text}")`).first().click(); await win.waitForTimeout(700); };
+  await click("Köln Studium"); await win.screenshot({ path: path.join(shots, "2-grid.png") });
+  await click("Inhalt"); await click("1. Semester"); await click("Regelungstechnik");
+  await win.waitForSelector(".sidebar .row-item, .sec-title", { timeout: 60000 });
+  await win.waitForTimeout(1500);
+  await win.screenshot({ path: path.join(shots, "3-module.png") });
+  const rows = await win.$$eval(".sidebar .row-item, .sidebar .sec-title", (els) => els.map((e) => e.textContent.trim()));
+  console.log("Seitenleiste:", rows.join(" | "));
+  await win.locator(".row-item", { hasText: "PID" }).first().click();
+  await win.waitForTimeout(1500);
+  await win.getByRole("button", { name: "Stichpunkte" }).click();
+  await win.waitForTimeout(800);
+  await win.screenshot({ path: path.join(shots, "4-split.png") });
+  console.log("Klausur-Pill:", await win.locator(".exam-pill").innerText());
+  await win.getByRole("button", { name: "Lernzettel" }).click(); await win.waitForTimeout(1200);
+  await win.screenshot({ path: path.join(shots, "5-lernzettel.png") });
+  await win.getByRole("button", { name: "Planung" }).click(); await win.waitForTimeout(600);
+  await win.getByRole("button", { name: "Vorleistung" }).click(); await win.waitForTimeout(600);
+  await win.screenshot({ path: path.join(shots, "6-planung.png") });
+  console.log("Fehler:", errors.length ? errors.join("\n") : "keine");
+  await app.close();
+  console.log("Screenshots:", shots);
+})().catch((e) => { console.error(e); process.exit(1); });

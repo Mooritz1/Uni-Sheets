@@ -1,0 +1,237 @@
+import fs from "node:fs";
+import path from "node:path";
+import JSZip from "jszip";
+import type { ExtractedDocument, ExtractedPage, TextLine } from "../core/analysis/extracted";
+import type { DocumentFileType } from "../core/types";
+
+// pdfjs-dist 4.x ist ESM: nativer dynamischer Import (Node16-Modulmodus erhält `import()` in CommonJS).
+const dynamicImport = (s: string): Promise<any> => import(s);
+let pdfjsPromise: Promise<any> | null = null;
+export function resolveModuleDir(name: string): string {
+  let dir = path.dirname(require.resolve(`${name}/package.json`));
+  return dir.replace("app.asar" + path.sep, "app.asar.unpacked" + path.sep).replace("app.asar/", "app.asar.unpacked/");
+}
+async function pdfjs() {
+  pdfjsPromise ??= dynamicImport("file://" + path.join(resolveModuleDir("pdfjs-dist"), "legacy/build/pdf.mjs").replace(/\\/g, "/"));
+  return pdfjsPromise;
+}
+
+const MIN_CHARS_FOR_TEXT = 25;
+
+export interface ExtractOptions { ocr: boolean }
+
+export async function extract(filePath: string, type: DocumentFileType, opts: ExtractOptions = { ocr: true }): Promise<ExtractedDocument> {
+  switch (type) {
+    case "pdf": return extractPDF(filePath, opts);
+    case "docx": return extractDOCX(filePath);
+    case "pptx": return extractPPTX(filePath);
+    case "image": return extractImage(filePath, opts);
+  }
+}
+
+// ---------- PDF ----------
+interface Item { str: string; x: number; y: number; size: number; bold: boolean; width: number }
+
+export function groupItemsIntoLines(items: Item[]): TextLine[] {
+  const sorted = [...items].filter((i) => i.str.trim() !== "" || i.str === " ").sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows: Item[][] = [];
+  for (const it of sorted) {
+    const row = rows.find((r) => Math.abs(r[0].y - it.y) <= Math.max(2, it.size * 0.35));
+    if (row) row.push(it); else rows.push([it]);
+  }
+  rows.sort((a, b) => b[0].y - a[0].y);
+  const lines: TextLine[] = [];
+  for (const row of rows) {
+    row.sort((a, b) => a.x - b.x);
+    let text = "";
+    let prevEnd = -1;
+    for (const it of row) {
+      if (prevEnd >= 0 && it.x - prevEnd > it.size * 0.2 && !text.endsWith(" ") && !it.str.startsWith(" ")) text += " ";
+      text += it.str;
+      prevEnd = it.x + it.width;
+    }
+    text = text.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const weight = new Map<number, number>();
+    let boldChars = 0, chars = 0;
+    for (const it of row) { const k = Math.round(it.size * 2) / 2; weight.set(k, (weight.get(k) ?? 0) + it.str.length); chars += it.str.length; if (it.bold) boldChars += it.str.length; }
+    const size = [...weight].sort((a, b) => b[1] - a[1])[0][0];
+    lines.push({ text, fontSize: size, isBold: chars > 0 && boldChars / chars >= 0.6 });
+  }
+  return lines;
+}
+
+async function extractPDF(filePath: string, opts: ExtractOptions): Promise<ExtractedDocument> {
+  const lib = await pdfjs();
+  const data = new Uint8Array(fs.readFileSync(filePath));
+  const doc = await lib.getDocument({
+    data, useSystemFonts: true, disableFontFace: true, isEvalSupported: false,
+    standardFontDataUrl: path.join(resolveModuleDir("pdfjs-dist"), "standard_fonts") + path.sep,
+    cMapUrl: path.join(resolveModuleDir("pdfjs-dist"), "cmaps") + path.sep, cMapPacked: true,
+  }).promise;
+  const pages: ExtractedPage[] = [];
+  let metadataTitle: string | null = null;
+  try { const meta = await doc.getMetadata(); metadataTitle = meta?.info?.Title ?? null; } catch { /* ignore */ }
+  for (let n = 1; n <= doc.numPages; n++) {
+    const page = await doc.getPage(n);
+    const viewport = page.getViewport({ scale: 1 });
+    try { await page.getOperatorList(); } catch { /* Schriftinfos optional */ }
+    const content = await page.getTextContent();
+    const fontCache = new Map<string, string>();
+    const realFontName = (id: string): string => {
+      let n = fontCache.get(id);
+      if (n === undefined) {
+        try { const f = page.commonObjs.get(id); n = `${f?.name ?? ""} ${f?.bold ? "bold" : ""}`; } catch { n = ""; }
+        fontCache.set(id, n);
+      }
+      return n;
+    };
+    const styles = content.styles ?? {};
+    const items: Item[] = [];
+    for (const it of content.items) {
+      if (!("str" in it)) continue;
+      const t = it.transform as number[];
+      const size = Math.hypot(t[0], t[1]) || it.height || 12;
+      const fam: string = styles[it.fontName]?.fontFamily ?? "";
+      const name: string = realFontName(it.fontName ?? "") + " " + fam;
+      items.push({ str: it.str, x: t[4], y: t[5], size, width: it.width ?? 0, bold: /bold|black|heavy|semibold|demi/i.test(name) });
+    }
+    let lines = groupItemsIntoLines(items);
+    let usedOCR = false;
+    const chars = lines.reduce((s, l) => s + l.text.length, 0);
+    if (chars < MIN_CHARS_FOR_TEXT && opts.ocr) {
+      const ocr = await ocrPDFPage(page).catch(() => null);
+      if (ocr?.length) { lines = ocr; usedOCR = true; }
+    }
+    pages.push({ index: n - 1, lines, usedOCR, isLandscape: viewport.width > viewport.height });
+    page.cleanup();
+  }
+  try { await markOutline(doc, pages); } catch { /* optional */ }
+  await doc.destroy();
+  return { pages, metadataTitle };
+}
+
+async function markOutline(doc: any, pages: ExtractedPage[]) {
+  const outline = await doc.getOutline();
+  if (!outline) return;
+  const visit = async (nodes: any[], depth: number) => {
+    for (const node of nodes) {
+      try {
+        let dest = node.dest;
+        if (typeof dest === "string") dest = await doc.getDestination(dest);
+        if (Array.isArray(dest) && dest[0]) {
+          const pi = await doc.getPageIndex(dest[0]);
+          const title = String(node.title ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+          const line = pages[pi]?.lines.find((l) => l.text.toLowerCase() === title);
+          if (line && title) line.outlineLevel = Math.min(2, depth);
+        }
+      } catch { /* ignore broken destination */ }
+      if (node.items?.length) await visit(node.items, depth + 1);
+    }
+  };
+  await visit(outline, 0);
+}
+
+// ---------- OCR ----------
+let workerPromise: Promise<any> | null = null;
+let ocrLangDir = path.join(require("node:os").tmpdir(), "unisheets-ocr");
+export function setOcrLangDir(dir: string) { ocrLangDir = dir; }
+function prepareLangDir(): string {
+  fs.mkdirSync(ocrLangDir, { recursive: true });
+  for (const lang of ["deu", "eng"]) {
+    const target = path.join(ocrLangDir, `${lang}.traineddata.gz`);
+    if (!fs.existsSync(target)) fs.copyFileSync(path.join(resolveModuleDir(`@tesseract.js-data/${lang === "eng" ? "eng" : "deu"}`), "4.0.0_best_int", `${lang}.traineddata.gz`), target);
+  }
+  return ocrLangDir;
+}
+async function ocrWorker() {
+  workerPromise ??= (async () => {
+    const { createWorker } = await import("tesseract.js");
+    // Sprachdaten liegen lokal im Paket (offline); gemeinsames Verzeichnis für deu + eng.
+    return createWorker(["deu", "eng"], 1, { langPath: prepareLangDir(), gzip: true, cacheMethod: "none" } as any);
+  })();
+  return workerPromise;
+}
+export async function shutdownOCR() { if (workerPromise) { const w = await workerPromise.catch(() => null); await w?.terminate(); workerPromise = null; } }
+
+async function recognize(png: Buffer, width: number, height: number): Promise<TextLine[]> {
+  const worker = await ocrWorker();
+  const { data } = await worker.recognize(png, {}, { blocks: true });
+  const lines: TextLine[] = [];
+  for (const block of data.blocks ?? []) for (const para of block.paragraphs ?? []) for (const line of para.lines ?? []) {
+    const text = String(line.text ?? "").replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const h = (line.bbox?.y1 ?? 0) - (line.bbox?.y0 ?? 0);
+    lines.push({ text, fontSize: Math.max(6, h * (792 / Math.max(height, 1)) * 0.75), isBold: false });
+  }
+  void width;
+  return lines;
+}
+
+async function ocrPDFPage(page: any): Promise<TextLine[]> {
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const viewport = page.getViewport({ scale: 2 });
+  const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+  const ctx = canvas.getContext("2d");
+  await page.render({ canvasContext: ctx as any, viewport, canvas: canvas as any }).promise;
+  return recognize(canvas.toBuffer("image/png"), canvas.width, canvas.height);
+}
+
+async function extractImage(filePath: string, opts: ExtractOptions): Promise<ExtractedDocument> {
+  if (!opts.ocr) return { pages: [{ index: 0, lines: [], usedOCR: false, isLandscape: true }] };
+  const buf = fs.readFileSync(filePath);
+  const { loadImage } = await import("@napi-rs/canvas");
+  const img = await loadImage(buf);
+  const lines = await recognize(buf, img.width, img.height);
+  return { pages: [{ index: 0, lines, usedOCR: true, isLandscape: img.width >= img.height }] };
+}
+
+// ---------- Office ----------
+const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+
+async function extractDOCX(filePath: string): Promise<ExtractedDocument> {
+  const zip = await JSZip.loadAsync(fs.readFileSync(filePath));
+  const xml = await zip.file("word/document.xml")?.async("string");
+  if (!xml) throw new Error("DOCX ohne Inhalt");
+  const stylesXml = (await zip.file("word/styles.xml")?.async("string")) ?? "";
+  const headingStyles = new Map<string, number>();
+  for (const m of stylesXml.matchAll(/<w:style [^>]*w:styleId="([^"]+)"[^>]*>[\s\S]*?<w:name w:val="([^"]+)"/g)) {
+    const h = /^(?:heading|überschrift)\s*(\d)$/i.exec(m[2]); if (h) headingStyles.set(m[1], parseInt(h[1], 10) - 1);
+  }
+  const lines: TextLine[] = [];
+  for (const p of xml.matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)) {
+    const para = p[0];
+    const text = decode([...para.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((t) => t[1]).join("")).trim();
+    if (!text) continue;
+    const style = /<w:pStyle w:val="([^"]+)"/.exec(para)?.[1];
+    const level = style !== undefined ? headingStyles.get(style) ?? (/^(title|titel)$/i.test(style) ? 0 : undefined) : undefined;
+    const sz = /<w:sz w:val="(\d+)"/.exec(para);
+    const size = level !== undefined ? 20 - level * 2 : sz ? parseInt(sz[1], 10) / 2 : 11;
+    lines.push({ text, fontSize: size, isBold: /<w:b\/>|<w:b w:val="1"/.test(para), outlineLevel: level, isMarkedTitle: style !== undefined && /^(title|titel)$/i.test(style) });
+  }
+  // Seiten à 45 Zeilen (DOCX hat keine festen Seiten).
+  const pages: ExtractedPage[] = [];
+  for (let i = 0; i < lines.length; i += 45) pages.push({ index: pages.length, lines: lines.slice(i, i + 45), usedOCR: false, isLandscape: false });
+  return { pages: pages.length ? pages : [{ index: 0, lines: [], usedOCR: false, isLandscape: false }], metadataTitle: null };
+}
+
+async function extractPPTX(filePath: string): Promise<ExtractedDocument> {
+  const zip = await JSZip.loadAsync(fs.readFileSync(filePath));
+  const slideFiles = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f))
+    .sort((a, b) => parseInt(a.match(/(\d+)/)![1], 10) - parseInt(b.match(/(\d+)/)![1], 10));
+  const pages: ExtractedPage[] = [];
+  for (const f of slideFiles) {
+    const xml = await zip.file(f)!.async("string");
+    const lines: TextLine[] = [];
+    for (const sp of xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)) {
+      const isTitle = /<p:ph[^>]*type="(title|ctrTitle)"/.test(sp[0]);
+      for (const para of sp[0].matchAll(/<a:p>[\s\S]*?<\/a:p>/g)) {
+        const text = decode([...para[0].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => t[1]).join("")).trim();
+        if (!text) continue;
+        lines.push({ text, fontSize: isTitle ? 28 : 16, isBold: isTitle, isMarkedTitle: isTitle });
+      }
+    }
+    pages.push({ index: pages.length, lines, usedOCR: false, isLandscape: true });
+  }
+  return { pages: pages.length ? pages : [{ index: 0, lines: [], usedOCR: false, isLandscape: true }], metadataTitle: null };
+}

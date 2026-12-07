@@ -1,0 +1,72 @@
+import type { AnalysisPhase, AppSettings, BubbleNode, ExamDate, ModuleEvent, ModuleIndex, ModulePlan, StudyProgress } from "../core/types";
+import type { StudyGuide } from "../core/studyguide";
+
+export interface AppState {
+  graph: { nodes: Record<string, BubbleNode>; rootID: string };
+  settings: AppSettings;
+  phases: Record<string, AnalysisPhase>;
+  scanning: string[];
+  version: string;
+  platform: string;
+  overall: { running: boolean; completed: number; total: number };
+}
+
+export interface ExamCandidateDTO { exam: ExamDate; confidence: number; context: string }
+export interface MoveResult { moved: number; undoToken: string }
+
+/** Alle Aufrufe des Renderers an den Hauptprozess. */
+export interface Api {
+  getState(): Promise<AppState>;
+  // Graph
+  addBubble(parentID: string, title: string, kind?: BubbleNode["kind"]): Promise<string | null>;
+  renameBubble(id: string, title: string): Promise<void>;
+  setBubbleKind(id: string, kind: BubbleNode["kind"]): Promise<void>;
+  removeBubble(id: string): Promise<void>;
+  setCanvasPosition(id: string, pos: { x: number; y: number } | null): Promise<void>;
+  setShowsOnCanvas(id: string, shows: boolean | null): Promise<void>;
+  linkFolder(id: string, autoScan: boolean): Promise<boolean>;
+  linkFile(id: string): Promise<boolean>;
+  unlink(id: string): Promise<void>;
+  syncNode(id: string): Promise<void>;
+  revealNode(id: string): Promise<void>;
+  addLinkedChild(parentID: string, kind: "folder" | "file"): Promise<string | null>;
+  // Einstellungen
+  updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  // Analyse / Modul
+  getIndex(moduleID: string): Promise<ModuleIndex | null>;
+  analyze(moduleID: string, full: boolean): Promise<void>;
+  analyzeEverything(): Promise<void>;
+  setMode(moduleID: string, mode: "structured" | "unstructured" | null): Promise<void>;
+  setExamDate(moduleID: string, exam: ExamDate | null): Promise<void>;
+  examCandidatesFromFile(moduleID: string, path?: string): Promise<ExamCandidateDTO[] | null>;
+  exportExam(moduleID: string): Promise<boolean>;
+  fileURL(moduleID: string, relativePath: string): Promise<string>;
+  openFile(moduleID: string, relativePath: string): Promise<void>;
+  getStudyGuide(moduleID: string): Promise<StudyGuide | null>;
+  exportGuide(moduleID: string, kind: "guide" | "collection"): Promise<boolean>;
+  // Planung
+  getPlan(moduleID: string): Promise<ModulePlan>;
+  savePlan(plan: ModulePlan): Promise<void>;
+  ensureEventFolder(moduleID: string, eventID: string): Promise<string | null>;
+  addFilesToEvent(moduleID: string, eventID: string, paths?: string[]): Promise<MoveResult | null>;
+  undoMove(token: string): Promise<void>;
+  openEventFolder(moduleID: string, eventID: string): Promise<void>;
+  exportEvent(moduleID: string, eventID: string): Promise<boolean>;
+  // Lernfortschritt
+  getProgress(moduleID: string): Promise<StudyProgress>;
+  saveProgress(p: StudyProgress): Promise<void>;
+  // Berichte
+  reportProblem(title: string, message: string, stack?: string): Promise<void>;
+  openExternal(url: string): Promise<void>;
+}
+
+export type AppEvent =
+  | { type: "graph"; graph: AppState["graph"] }
+  | { type: "settings"; settings: AppSettings }
+  | { type: "phase"; moduleID: string; phase: AnalysisPhase | null; overall: AppState["overall"] }
+  | { type: "index"; moduleID: string }
+  | { type: "scanning"; ids: string[] }
+  | { type: "alert"; title: string; message: string };
+
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
+export type _Unused = ModuleEvent;
