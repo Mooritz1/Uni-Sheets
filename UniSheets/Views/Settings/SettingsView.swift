@@ -73,6 +73,7 @@ struct SettingsView: View {
                     .help(LocalAIAvailability.isFoundationModelsAvailable
                           ? "Optional. Uni-Sheets funktioniert ohne KI vollständig."
                           : "Auf diesem Mac nicht verfügbar. Die Analyse läuft vollständig offline ohne KI.")
+                AnalyzeAllRow()
                 LabeledContent("Datenordner") {
                     Button("Im Finder zeigen") {
                         NSWorkspace.shared.activateFileViewerSelecting([model.paths.base])
@@ -89,5 +90,30 @@ struct SettingsView: View {
         model.graph.allNodes
             .filter { $0.kind == .semester || $0.kind == .module }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+}
+
+/// Button „Alle Dateien analysieren“ mit Fortschritt. Läuft vollständig lokal (kein Netz, keine KI nötig).
+private struct AnalyzeAllRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let progress = model.analysis.overallProgress
+        let busy = progress.pendingModules > 0
+        LabeledContent {
+            Button(busy ? "Analyse läuft …" : "Alle Dateien analysieren") {
+                Task { await model.analysis.analyzeEverything() }
+            }
+            .disabled(busy)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Gesamte Analyse")
+                Text(busy
+                     ? "\(progress.pendingModules) Modul(e) offen" + (progress.total > 0 ? " · \(progress.completed)/\(progress.total) Dateien im aktuellen Lauf" : "")
+                     : "Liest alle Dateien aller verknüpften Module neu ein – nur auf diesem Mac, ohne Internet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }

@@ -41,6 +41,9 @@ struct OutlineSection: Identifiable, Hashable, Sendable {
 
     /// Erstes Dokument – Klick auf den Abschnittstitel öffnet es.
     var primaryDocumentID: UUID? { documentIDs.first }
+
+    /// Titel mit Nummer („3. Sensorik“), sofern eine Nummer erkannt wurde.
+    var numberedTitle: String { ModuleOutline.numbered(title, number: number) }
 }
 
 /// Baut die Seitenleiste aus einem `ModuleIndex` (reine Funktion, testbar).
@@ -104,6 +107,16 @@ enum ModuleOutline {
         return page >= topic.pageIndex && page <= max(topic.pageIndex, end)
     }
 
+    /// „3. Sensorik“ – ohne Nummer unverändert; beginnt der Titel schon mit der Nummer, wird sie nicht verdoppelt.
+    static func numbered(_ title: String, number: Int?) -> String {
+        guard let number else { return title }
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        for prefix in ["\(number).", "\(number) ", "\(number)-", "\(number)–"] where trimmed.hasPrefix(prefix) {
+            return trimmed
+        }
+        return "\(number). \(trimmed)"
+    }
+
     // MARK: Intern
 
     private static func section(id: UUID, number: Int?, title: String, documents: [IndexedDocument],
@@ -113,13 +126,21 @@ enum ModuleOutline {
             rows = only.topics.map { row(for: $0, documentID: only.id) }
         } else {
             rows = documents.map { document in
-                OutlineRow(id: "doc-\(document.id.uuidString)", kind: .document, title: displayTitle(of: document),
+                OutlineRow(id: "doc-\(document.id.uuidString)", kind: .document, title: numberedRowTitle(of: document, sectionNumber: number),
                            documentID: document.id, pageIndex: nil, level: 0,
                            children: document.topics.map { row(for: $0, documentID: document.id) },
                            badge: badge(for: document), documentKind: document.kind)
             }
         }
         return OutlineSection(id: id, number: number, title: title, documentIDs: documents.map(\.id), rows: rows, kind: kind)
+    }
+
+    /// Vorlesungsunterlagen ohne nummerierten Abschnitt bekommen ihre erkannte Nummer vor den Titel.
+    static func numberedRowTitle(of document: IndexedDocument, sectionNumber: Int?) -> String {
+        let title = displayTitle(of: document)
+        guard sectionNumber == nil, let number = document.sequenceNumber,
+              document.kind == .lecture || document.kind == .script else { return title }
+        return numbered(title, number: number)
     }
 
     /// „Ü 3“, „Lösung 3“, „Klausur“ – nur für übungsartige Unterlagen.

@@ -84,6 +84,26 @@ final class AnalysisCoordinator {
         enqueue(moduleID)
     }
 
+    /// Analysiert alle verknüpften Module vollständig neu (nur lokal, ohne Netz/KI). Für den Button in den Einstellungen.
+    func analyzeEverything() async {
+        guard let model else { return }
+        let ids = model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }.map(\.id)
+        for id in ids { await reanalyzeCompletely(id) }
+    }
+
+    /// Gesamtfortschritt über alle Module in der Warteschlange: (fertige Dateien, alle Dateien, offene Module).
+    var overallProgress: (completed: Int, total: Int, pendingModules: Int) {
+        var done = 0, total = 0, pending = 0
+        for phase in phases.values {
+            switch phase {
+            case .queued: pending += 1
+            case .running(let c, let t, _): pending += 1; done += c; total += t
+            case .failed: break
+            }
+        }
+        return (done, total, pending)
+    }
+
     /// Modul wurde entfernt: Cache und Warteschlange bereinigen (Index-Datei löscht `AppModel`).
     func forget(_ moduleID: UUID) {
         queue.removeAll { $0 == moduleID }

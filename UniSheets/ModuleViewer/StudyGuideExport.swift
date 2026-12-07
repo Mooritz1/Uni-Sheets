@@ -83,6 +83,39 @@ enum StudyGuideExport {
         return out.joined(separator: "\n")
     }
 
+    /// Kompakte Sammlung: Inhaltsverzeichnis (Kapitel → Themen mit Seite) plus Formelsammlung.
+    static func collectionMarkdown(_ guide: StudyGuide) -> String {
+        var out: [String] = ["# \(guide.moduleName) – Formeln & Inhalte", ""]
+        out.append("## Inhalt")
+        out.append("")
+        for chapter in guide.contents {
+            out.append("### \(chapter.title)")
+            for entry in chapter.entries {
+                out.append("- **\(entry.title)**")
+                for topic in entry.topics {
+                    out.append("  - \(topic.title) (S. \(topic.pageIndex + 1))")
+                }
+            }
+            out.append("")
+        }
+        out.append("## Formelsammlung")
+        out.append("")
+        if guide.formulas.isEmpty { out.append("_Noch keine Formeln erkannt._") }
+        var lastChapter: String?
+        for item in guide.formulas {
+            if item.chapterTitle != lastChapter {
+                out.append("")
+                out.append("### \(item.chapterTitle.isEmpty ? "Weitere" : item.chapterTitle)")
+                lastChapter = item.chapterTitle
+            }
+            let label = item.formula.label.map { "**\($0):** " } ?? ""
+            out.append("- \(label)`\(item.formula.expression)` (S. \(item.formula.pageIndex + 1))")
+            for symbol in item.formula.symbols { out.append("  - \(symbol)") }
+        }
+        out.append("")
+        return out.joined(separator: "\n")
+    }
+
     static func focusDescription(_ topic: StudyGuide.FocusTopic) -> String {
         var parts: [String] = []
         if topic.lectureCount > 0 { parts.append(topic.lectureCount == 1 ? "1 Vorlesung" : "\(topic.lectureCount) Vorlesungen") }
