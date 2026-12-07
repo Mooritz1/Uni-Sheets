@@ -15,6 +15,7 @@ struct StudyGuideView: View {
     enum Page: Hashable {
         case overview
         case chapter(UUID)
+        case contents
         case formulas
         case glossary
         case practice
@@ -57,6 +58,9 @@ struct StudyGuideView: View {
                                isSelected: page == .chapter(chapter.id)) { page = .chapter(chapter.id) }
                     }
                     NavHeader(title: "Lernen")
+                    NavRow(title: "Inhaltsverzeichnis", systemImage: "list.number",
+                           count: guide.contents.reduce(0) { $0 + $1.entries.count },
+                           isSelected: page == .contents) { page = .contents }
                     NavRow(title: "Formelsammlung", systemImage: "function", count: guide.formulas.count,
                            isSelected: page == .formulas) { page = .formulas }
                     NavRow(title: "Begriffe", systemImage: "character.book.closed", count: guide.glossary.count,
@@ -82,6 +86,16 @@ struct StudyGuideView: View {
             }
             .buttonStyle(.plain)
             .help("Lernzettel als Markdown-Datei speichern (z. B. zum Ausdrucken oder für Notizen-Apps)")
+            Button { exportCollection(guide) } label: {
+                Label("Formeln & Inhalte exportieren …", systemImage: "function")
+                    .font(.system(size: 12))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.Spacing.s)
+                    .padding(.bottom, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Inhaltsverzeichnis und Formelsammlung als kompakte Markdown-Datei speichern")
         }
     }
 
@@ -98,6 +112,8 @@ struct StudyGuideView: View {
             } else {
                 pageScroll { OverviewPage(moduleID: moduleID, guide: guide, onOpen: onOpen, onShowChapter: { page = .chapter($0) }) }
             }
+        case .contents:
+            ContentsPage(guide: guide, onOpen: onOpen)
         case .formulas:
             FormulaCollectionPage(guide: guide, onOpen: onOpen)
         case .glossary:
@@ -118,6 +134,19 @@ struct StudyGuideView: View {
                 .textSelection(.enabled)
         }
         .id(page)
+    }
+
+    private func exportCollection(_ guide: StudyGuide) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = "\(moduleTitle) – Formeln & Inhalte.md"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try StudyGuideExport.collectionMarkdown(guide).write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            model.report(error, title: "Sammlung konnte nicht gespeichert werden")
+        }
     }
 
     private func export(_ guide: StudyGuide) {
@@ -296,6 +325,57 @@ private struct ChapterPage: View {
                 }
                 .padding(.bottom, Theme.Spacing.m)
             }
+        }
+    }
+}
+
+// MARK: - Inhaltsverzeichnis
+
+/// Automatisches Inhaltsverzeichnis: nummerierte Kapitel, je Datei die Themen mit Seite (Klick öffnet die Stelle).
+private struct ContentsPage: View {
+    let guide: StudyGuide
+    var onOpen: (UUID, Int, UUID?) -> Void
+
+    var body: some View {
+        let chapters = guide.contents
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.Spacing.m) {
+                PageTitle(eyebrow: "Sammlung", title: "Inhaltsverzeichnis")
+                if chapters.isEmpty {
+                    EmptyHint(text: "Sobald Dateien analysiert sind, entsteht das Inhaltsverzeichnis automatisch.")
+                }
+                ForEach(chapters) { chapter in
+                    CardSection(title: chapter.title) {
+                        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                            ForEach(chapter.entries) { entry in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Button { onOpen(entry.documentID, 0, nil) } label: {
+                                        Text(entry.title).font(.system(size: 13, weight: .semibold))
+                                    }
+                                    .buttonStyle(.plain)
+                                    ForEach(entry.topics) { topic in
+                                        Button { onOpen(entry.documentID, topic.pageIndex, topic.id) } label: {
+                                            HStack {
+                                                Text(topic.title).font(.system(size: 12.5))
+                                                Spacer()
+                                                Text("S. \(topic.pageIndex + 1)")
+                                                    .font(.system(size: 11).monospacedDigit())
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(.leading, Theme.Spacing.s)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(Theme.Spacing.l)
+            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 }

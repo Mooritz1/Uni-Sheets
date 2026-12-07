@@ -103,20 +103,13 @@ private struct SectionHeader: View {
                     .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                     .frame(width: 12)
-                if let number = section.number {
-                    Text("VL \(number)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .overlay(Capsule().stroke(.primary.opacity(theme.hairline * 1.6), lineWidth: 0.75))
-                } else if let kind = section.kind {
+                if section.number == nil, let kind = section.kind {
                     Image(systemName: kind.systemImage)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
                 }
-                Text(section.title)
+                Text(section.numberedTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
