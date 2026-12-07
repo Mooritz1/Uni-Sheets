@@ -8,6 +8,8 @@ struct UserAlert: Identifiable, Equatable {
     let id = UUID()
     var title: String
     var message: String
+    /// Gesetzt, wenn zu diesem Fehler ein anonymer Bericht angeboten werden darf (Einstellung „Bei Fehlern nachfragen“).
+    var reportable: String? = nil
 }
 
 /// Richtung und Ursprung eines Ebenenwechsels.
@@ -455,7 +457,17 @@ final class AppModel {
 
     func report(_ error: Error, title: String) {
         logger.error("\(title, privacy: .public): \(error.localizedDescription, privacy: .public)")
-        alert = UserAlert(title: title, message: error.localizedDescription)
+        ErrorReporter.shared.log("ERROR", "\(title): \(error.localizedDescription)")
+        alert = UserAlert(title: title, message: error.localizedDescription,
+                          reportable: settings.askToReportErrors ? error.localizedDescription : nil)
+    }
+
+    /// Bietet nach dem Hinweisfenster (nur auf Nachfrage) einen anonymen Fehlerbericht an.
+    func offerErrorReport(for alert: UserAlert) {
+        guard settings.askToReportErrors, let detail = alert.reportable else { return }
+        // Namen, die nicht in den Bericht gehören: Benutzername, Modul-/Ordnernamen.
+        let secrets = [NSUserName(), NSFullUserName()] + graph.allNodes.map(\.title).filter { $0.count >= 4 }
+        ErrorReporter.shared.offerReport(title: alert.title, message: detail, secrets: secrets)
     }
 
     // MARK: Speichern (gebündelt)

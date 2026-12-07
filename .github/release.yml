@@ -1,0 +1,16 @@
+# Vorlage für die automatisch erzeugten Release Notes (GitHub „Generate release notes“).
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: "Neue Funktionen"
+      labels: [enhancement, feature]
+    - title: "Fehlerbehebungen"
+      labels: [bug, fix]
+    - title: "Windows"
+      labels: [windows]
+    - title: "macOS"
+      labels: [macos]
+    - title: "Sonstiges"
+      labels: ["*"]

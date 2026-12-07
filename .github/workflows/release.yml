@@ -1,0 +1,101 @@
+name: Release
+
+# Läuft, sobald ein Release veröffentlicht wird (oder manuell mit Tag), baut die macOS- und die
+# Windows-App (unsigniert), hängt sie an das Release und ergänzt automatisch Release Notes.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release-Tag, an das die Downloads gehängt werden (z. B. v1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  windows:
+    name: Windows-Installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - run: npm ci
+      - name: Version aus dem Tag übernehmen
+        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
+      - run: npm test
+      - name: Installer bauen (unsigniert)
+        run: npm run dist:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: An das Release hängen
+        run: gh release upload "$TAG" release/*-setup.exe release/*-portable.exe --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  macos:
+    name: macOS-App
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: xcodegen installieren
+        run: brew install xcodegen
+      - name: Projekt erzeugen und bauen (ad-hoc signiert)
+        run: |
+          VERSION="${TAG#v}"
+          xcodegen generate
+          xcodebuild -project UniSheets.xcodeproj -scheme UniSheets -configuration Release \
+            -derivedDataPath build/DerivedData -destination 'platform=macOS' \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build
+      - name: Archive erstellen (zip + dmg)
+        run: |
+          VERSION="${TAG#v}"
+          APP="build/DerivedData/Build/Products/Release/Uni-Sheets.app"
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" "dist/Uni-Sheets-macOS-${VERSION}.zip"
+          mkdir -p dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "Uni-Sheets" -srcfolder dmg -ov -format UDZO "dist/Uni-Sheets-macOS-${VERSION}.dmg"
+      - name: An das Release hängen
+        run: gh release upload "$TAG" dist/*.zip dist/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  notes:
+    name: Release Notes
+    runs-on: ubuntu-latest
+    needs: [windows, macos]
+    if: ${{ always() && (needs.windows.result == 'success' || needs.macos.result == 'success') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Notes erzeugen und Download-Hinweis ergänzen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          CURRENT="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.body // ""')"
+          if [ -z "$(echo "$CURRENT" | tr -d '[:space:]')" ]; then
+            GENERATED="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq '.body')"
+          else
+            GENERATED="$CURRENT"
+          fi
+          if echo "$GENERATED" | grep -q "<!-- downloads -->"; then
+            BODY="$GENERATED"
+          else
+            BODY="$(printf '<!-- downloads -->\n## Downloads\n\n| System | Datei |\n|---|---|\n| macOS 15+ | `Uni-Sheets-macOS-%s.dmg` / `.zip` |\n| Windows 10/11 (64 Bit) | `Uni-Sheets-Windows-%s-setup.exe` (Installer) oder `-portable.exe` |\n\n> Die Apps sind nicht signiert. macOS: Rechtsklick → Öffnen. Windows: SmartScreen → „Weitere Informationen“ → „Trotzdem ausführen“.\n\n%s\n' "$VERSION" "$VERSION" "$GENERATED")"
+          fi
+          RID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RID" -f body="$BODY" >/dev/null

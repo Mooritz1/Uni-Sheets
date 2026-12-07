@@ -80,6 +80,14 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            Section("Datenschutz & Fehlerberichte") {
+                Toggle("Bei Fehlern nach einem anonymen Bericht fragen", isOn: $model.settings.askToReportErrors)
+                    .help("Es wird nie automatisch etwas gesendet. Berichte enthalten keine Pfade, Dateinamen oder Modulnamen.")
+                Text("Alle Daten bleiben lokal auf deinem Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)

@@ -46,8 +46,11 @@ struct RootView: View {
         .frame(minWidth: 980, minHeight: 640)
         .alert(model.alert?.title ?? "",
                isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } }),
-               presenting: model.alert) { _ in
+               presenting: model.alert) { alert in
             Button("OK", role: .cancel) {}
+            if alert.reportable != nil {
+                Button("Fehlerbericht …") { model.offerErrorReport(for: alert) }
+            }
         } message: { alert in
             Text(alert.message)
         }

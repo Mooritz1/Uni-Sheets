@@ -121,3 +121,47 @@ describe("Timer", () => {
     expect(t.remainingMs).toBe(170_000);
   });
 });
+
+import { buildReport, issueURL, sanitize, LogBuffer } from "../src/core/bugreport";
+describe("Anonyme Fehlerberichte", () => {
+  it("entfernt Pfade, Dateinamen, E-Mails, IDs und Namen", () => {
+    const raw = `Fehler in C:\\Users\\Moritz Mustermann\\Uni\\Köln Studium\\Skript_Mathe.pdf und /Users/moritz/Documents/x.pptx von mail@beispiel.de id 123e4567-e89b-12d3-a456-426614174000 Modul Regelungstechnik`;
+    const s = sanitize(raw, ["Regelungstechnik", "moritz"]);
+    expect(s).not.toMatch(/Moritz|moritz|Mustermann|Köln|Skript|\.pdf|\.pptx|@beispiel|123e4567|Regelungstechnik/);
+    expect(s).toContain("<pfad>");
+  });
+  it("baut Bericht und kürzt die Issue-URL", () => {
+    const logs = new LogBuffer(5);
+    for (let i = 0; i < 20; i++) logs.add("error", `Zeile ${i} C:\\Users\\Jemand\\Datei${i}.pdf`);
+    expect(logs.all()).toHaveLength(5);
+    const r = buildReport({ app: "Uni-Sheets", version: "1.0", platform: "Windows", title: "Boom in C:\\geheim\\a.pdf", message: "x".repeat(20000), logs: logs.all() });
+    expect(r.title).not.toContain("geheim");
+    expect(r.body).not.toContain("Jemand");
+    const url = issueURL(r);
+    expect(url.length).toBeLessThanOrEqual(7200);
+    expect(url).toMatch(/^https:\/\/github\.com\/Mooritz1\/Uni-Sheets\/issues\/new\?labels=bug/);
+  });
+});
+
+import { addFilesToEvent, buildICS, createEventFolder, undoMoves, renameEventFolder } from "../src/main/planner";
+describe("Planung", () => {
+  it("verschiebt intern, kopiert extern, macht rückgängig; ICS", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "us-plan-"));
+    const mod = path.join(base, "Modul"), ext = path.join(base, "extern");
+    fs.mkdirSync(mod); fs.mkdirSync(ext);
+    fs.writeFileSync(path.join(mod, "a.pdf"), "a"); fs.writeFileSync(path.join(ext, "b.pdf"), "b");
+    const folder = createEventFolder(mod, "Vorleistung: Test/1");
+    expect(folder).toBe("Vorleistung Test 1");
+    const rec = addFilesToEvent(mod, folder, [path.join(mod, "a.pdf"), path.join(ext, "b.pdf")]);
+    expect(fs.existsSync(path.join(mod, "a.pdf"))).toBe(false);
+    expect(fs.existsSync(path.join(ext, "b.pdf"))).toBe(true);
+    expect(fs.readdirSync(path.join(mod, folder)).sort()).toEqual(["a.pdf", "b.pdf"]);
+    undoMoves(rec);
+    expect(fs.existsSync(path.join(mod, "a.pdf"))).toBe(true);
+    expect(fs.readdirSync(path.join(mod, folder))).toEqual([]);
+    expect(renameEventFolder(mod, folder, "Abgabe")).toBe("Abgabe");
+    const ics = buildICS([{ uid: "1", title: "Klausur; Mathe", date: new Date(Date.UTC(2027, 1, 12, 9, 0)), hasTime: true, durationMinutes: 90 }]);
+    expect(ics).toContain("SUMMARY:Klausur\; Mathe");
+    expect(ics).toContain("DTSTART:20270212T090000Z");
+  });
+});

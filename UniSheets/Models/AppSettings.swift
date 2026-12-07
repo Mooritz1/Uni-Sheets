@@ -107,6 +107,8 @@ struct AppSettings: Codable, Sendable, Equatable {
     /// Lernnotizen (Überblick, Themen-Kurzfassungen) nach der Analyse automatisch mit Apple Intelligence
     /// verfeinern, falls auf dem Mac verfügbar. Die deterministischen Notizen bleiben immer erhalten.
     var aiNotesEnabled: Bool = true
+    /// Bei Fehlern nach einem anonymen Bericht fragen (nie automatisch senden).
+    var askToReportErrors: Bool = true
     /// Modul-Viewer: Stichpunkt-Karte im Split-Screen neben dem Dokument zeigen.
     var moduleShowsKeyPointCard: Bool = false
     /// Modul-Viewer: Breitenanteil der Stichpunkt-Karte (0,25…0,65).
@@ -135,6 +137,7 @@ struct AppSettings: Codable, Sendable, Equatable {
         liveSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveSyncEnabled) ?? d.liveSyncEnabled
         useLocalAIIfAvailable = try c.decodeIfPresent(Bool.self, forKey: .useLocalAIIfAvailable) ?? d.useLocalAIIfAvailable
         aiNotesEnabled = try c.decodeIfPresent(Bool.self, forKey: .aiNotesEnabled) ?? d.aiNotesEnabled
+        askToReportErrors = try c.decodeIfPresent(Bool.self, forKey: .askToReportErrors) ?? d.askToReportErrors
         moduleShowsKeyPointCard = try c.decodeIfPresent(Bool.self, forKey: .moduleShowsKeyPointCard) ?? d.moduleShowsKeyPointCard
         moduleCardFraction = try c.decodeIfPresent(Double.self, forKey: .moduleCardFraction) ?? d.moduleCardFraction
         moduleSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .moduleSidebarWidth) ?? d.moduleSidebarWidth

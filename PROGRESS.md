@@ -3,6 +3,23 @@
 > Externes Gedächtnis für alle Arbeits-Threads. **Zuerst lesen**, nach jedem abgeschlossenen
 > Schritt kompakt ergänzen. Ziel: Folge-Threads arbeiten weiter, ohne die Codebasis neu einzulesen.
 
+## Verbindliche Arbeitsregeln (Moritz, 2026-12-07)
+
+1. **Windows-Parität:** Jede neue oder geänderte Funktion wird **auch in der Windows-App** (`windows/`, Electron) umgesetzt – gleicher Funktionsumfang wie macOS. Ein Feature-PR ist erst fertig, wenn beide Apps es haben (Ausnahme nur bei reinen Apple-APIs, dann Ersatz wie bei Kalender → `.ics`).
+2. **README aktuell halten:** Bei jeder neuen Funktion die Funktionsliste in `README.md` ergänzen (Ziel, Erklärung, Funktionen, Download).
+3. **Alles in `main`:** macOS und Windows leben im selben Repo und immer auf `main`, kein langlebiger Windows-Branch (außer Moritz sagt anderes). PRs mergt Claude selbst.
+4. **Releases:** Ein veröffentlichtes GitHub-Release baut automatisch macOS-`.dmg`/`.zip` und Windows-Installer/Portable (unsigniert) samt Release Notes (`.github/workflows/release.yml`, `.github/release.yml`).
+5. **Fehlerberichte:** Beide Apps erstellen bei Fehlern nur **nach Rückfrage** einen **anonymen** Bericht (ohne Pfade/Dateinamen/Mails), als vorbefülltes GitHub-Issue oder lokale Datei. Kein Server, nichts automatisch.
+
+## Windows-App (`windows/`, Electron + React + TypeScript)
+
+- Aufbau: `src/core` (reines TS, Port der Swift-Logik: Analyse, Struktur, Gruppierung, Klausurtermin, Lernzettel, Leitner, Sync, Bugreport), `src/main` (Electron-Hauptprozess: `app-service.ts` = komplette Api, Store, Watcher, Extraktion mit pdfjs/tesseract/jszip, Planner), `src/renderer` (React-UI), `src/shared/api.ts` (typisierte IPC-Schnittstelle, ein Kanal `api`).
+- Ersatz für macOS-Spezifika: EventKit → `.ics`-Export, FSEvents → `fs.watch`, Bookmarks → absoluter `rootPath`, Systemklänge → WebAudio. Daten unter `%APPDATA%/UniSheets` (Override `UNISHEETS_DATA_DIR`).
+- Befehle (in `windows/`): `npm ci`, `npm test` (vitest), `npm run build`, `npm run dist:win` (nur auf Windows), E2E: `npm run build && SHOTS=/tmp/shots xvfb-run -a node e2e/smoke.cjs`.
+- Fehlerberichte: `core/bugreport.ts` (`sanitize`, `buildReport`, `issueURL`), macOS: `Diagnostics/ErrorReporter.swift`; Einstellung „Bei Fehlern nach Fehlerbericht fragen“.
+- CI: `.github/workflows/ci.yml` (Tests), `release.yml` (Release-Assets).
+- Stand: Windows-App läuft im Container End-to-End unter xvfb, 15+ vitest-Tests grün. **Nicht verifiziert:** native Windows-Ausführung, electron-builder-Paketierung, Workflows (noch nie gelaufen), macOS-Swift-Änderungen der Fehlerberichte (ohne Compiler geschrieben).
+
 ## Gesamtplan (4 Phasen)
 
 | Phase | Inhalt | Status |
@@ -260,3 +277,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   Entscheidungen (Moritz): Dateien **verschieben mit Rückgängig**. Meine Ergänzung: Dateien von außerhalb des Moduls werden **kopiert**, nie entfernt;
   Termin löschen entfernt nur den Eintrag (Ordner bleibt im Finder); Titeländerung benennt den Ordner um; Dateizuordnung stößt Neuanalyse an.
   Auf dem Mac 98/98 Tests grün, App installiert. Offen: Sichtprüfung in der App; Kommentarfeld je Termin = Feld „Notiz“ im Termin.
+- **2026-12-07 – Windows-App + Release-Automation + Fehlerberichte**: Neue Electron-App in `windows/` mit allen bisherigen Funktionen (siehe Abschnitt „Windows-App“), GitHub-Workflows für Release-Downloads (macOS + Windows) mit automatischen Release Notes, anonyme Fehlerberichte (nach Rückfrage) in beiden Apps, README neu geschrieben (Ziel, Anleitung, Funktionsliste, Download).

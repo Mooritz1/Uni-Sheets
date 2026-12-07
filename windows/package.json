@@ -13,7 +13,8 @@
     "build": "npm run build:main && npm run build:renderer",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "dist:win": "npm run build && electron-builder --win nsis portable --x64 --publish never"
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
+    "e2e": "npm run build && xvfb-run -a node e2e/smoke.cjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",
@@ -40,29 +41,39 @@
     "appId": "de.unisheets.app",
     "productName": "Uni-Sheets",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "dist/**/*",
-      "package.json",
-      "build/icon.png"
-    ],
-    "asarUnpack": [
-      "node_modules/pdfjs-dist/**",
-      "node_modules/tesseract.js*/**"
+      "package.json"
     ],
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "icon": "build/icon.png",
-      "artifactName": "Uni-Sheets-Windows-${version}-${arch}.${ext}"
+      "icon": "build/icon.png"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false
+      "perMachine": false,
+      "artifactName": "Uni-Sheets-Windows-${version}-setup.exe"
+    },
+    "asar": false,
+    "portable": {
+      "artifactName": "Uni-Sheets-Windows-${version}-portable.exe"
     }
   }
 }
