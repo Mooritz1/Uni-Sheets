@@ -84,11 +84,11 @@ final class AnalysisCoordinator {
         enqueue(moduleID)
     }
 
-    /// Analysiert alle verknüpften Module vollständig neu (nur lokal, ohne Netz/KI). Für den Button in den Einstellungen.
-    func analyzeEverything() async {
-        guard let model else { return }
-        let ids = model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }.map(\.id)
-        for id in ids { await reanalyzeCompletely(id) }
+    /// Prüft alle verknüpften Module (nur lokal, ohne Netz/KI). Für den Button in den Einstellungen.
+    /// Unveränderte, bereits analysierte Dateien werden übersprungen (Größe + Änderungsdatum);
+    /// komplett neu liest nur „Modul neu analysieren“ (`reanalyzeCompletely`).
+    func analyzeEverything() {
+        enqueueAllModules()
     }
 
     /// Gesamtfortschritt über alle Module in der Warteschlange: (fertige Dateien, alle Dateien, offene Module).

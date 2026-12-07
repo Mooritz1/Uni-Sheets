@@ -35,6 +35,7 @@ an Kommilitonen in Ordnung, die Warnungen beim ersten Start sind normal.
 5. **Fokussieren.** Der Learning Timer läuft oben rechts mit deiner Lern- und Pausenzeit und gibt ein Signal.
 
 Neue Dateien in den verknüpften Ordnern werden automatisch erkannt und im Hintergrund ergänzt.
+Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nicht bei „Alle Dateien analysieren“).
 
 ## Funktionen (macOS und Windows)
 

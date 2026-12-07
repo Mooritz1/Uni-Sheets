@@ -13,20 +13,37 @@ struct PDFTextExtractor: TextExtracting {
     /// Längste Kante der gerenderten Seite für OCR (Pixel).
     var ocrRenderSize: CGFloat = 2200
 
+    /// Nach so vielen Seiten wird das PDF neu geöffnet: PDFKit behält gelesene Seiten samt Schriften
+    /// und Bildern im Dokument, bei Skripten mit über 1000 Seiten wären das mehrere Gigabyte.
+    var pagesPerDocumentInstance = 200
+
     func extract(from url: URL) throws -> ExtractedDocument {
+        var document = try Self.open(url)
+        let pageCount = document.pageCount
+        let title = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var pages: [ExtractedPage] = []
+        pages.reserveCapacity(pageCount)
+        for index in 0..<pageCount {
+            if index > 0, index % max(1, pagesPerDocumentInstance) == 0 {
+                document = try autoreleasepool { try Self.open(url) }
+            }
+            // Je Seite eigener Pool: PDFKit legt beim Textauslesen große Zwischenobjekte an
+            // (u. a. gerenderte Seitenausschnitte), die sonst erst nach dem ganzen Modul freigegeben würden.
+            autoreleasepool {
+                guard let page = document.page(at: index) else { return }
+                pages.append(extractPage(page, index: index))
+            }
+        }
+        return ExtractedDocument(pages: pages, metadataTitle: title)
+    }
+
+    private static func open(_ url: URL) throws -> PDFDocument {
         guard let document = PDFDocument(url: url) else { throw AnalysisError.unreadable(url.lastPathComponent) }
         if document.isLocked, !document.unlock(withPassword: "") {
             throw AnalysisError.unreadable(url.lastPathComponent)
         }
-        var pages: [ExtractedPage] = []
-        pages.reserveCapacity(document.pageCount)
-        for index in 0..<document.pageCount {
-            guard let page = document.page(at: index) else { continue }
-            pages.append(extractPage(page, index: index))
-        }
-        let title = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return ExtractedDocument(pages: pages, metadataTitle: title)
+        return document
     }
 
     func extractPage(_ page: PDFPage, index: Int) -> ExtractedPage {

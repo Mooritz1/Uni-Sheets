@@ -30,7 +30,9 @@ struct FileFingerprint: Codable, Sendable, Hashable {
 
     init(size: Int64, modifiedAt: Date) {
         self.size = size
-        self.modifiedAt = modifiedAt
+        // Auf ganze Sekunden abschneiden: Der Index wird als ISO-8601 ohne Bruchteile gespeichert.
+        // Sonst gälte nach jedem Neustart fast jede Datei als geändert und würde neu analysiert.
+        self.modifiedAt = Date(timeIntervalSinceReferenceDate: modifiedAt.timeIntervalSinceReferenceDate.rounded(.down))
     }
 
     init?(url: URL) {

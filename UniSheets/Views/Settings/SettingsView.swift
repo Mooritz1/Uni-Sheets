@@ -110,7 +110,7 @@ private struct AnalyzeAllRow: View {
         let busy = progress.pendingModules > 0
         LabeledContent {
             Button(busy ? "Analyse läuft …" : "Alle Dateien analysieren") {
-                Task { await model.analysis.analyzeEverything() }
+                model.analysis.analyzeEverything()
             }
             .disabled(busy)
         } label: {
@@ -118,7 +118,7 @@ private struct AnalyzeAllRow: View {
                 Text("Gesamte Analyse")
                 Text(busy
                      ? "\(progress.pendingModules) Modul(e) offen" + (progress.total > 0 ? " · \(progress.completed)/\(progress.total) Dateien im aktuellen Lauf" : "")
-                     : "Liest alle Dateien aller verknüpften Module neu ein – nur auf diesem Mac, ohne Internet.")
+                     : "Analysiert neue und geänderte Dateien aller Module – nur auf diesem Mac, ohne Internet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

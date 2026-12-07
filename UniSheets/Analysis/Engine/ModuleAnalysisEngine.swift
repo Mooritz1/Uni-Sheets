@@ -69,9 +69,11 @@ struct ModuleAnalysisEngine: Sendable {
             progress(Progress(completed: offset, total: pending.count, currentFile: file.relativePath))
             let documentID = known[file.relativePath]?.id ?? UUID()
             do {
-                let detailed = try analyzer.analyzeDetailed(fileAt: file.url, relativePath: file.relativePath,
-                                                            fileType: file.type, documentID: documentID,
-                                                            moduleName: moduleName)
+                // Pool je Datei: Dokument, Bilder und OCR-Zwischenergebnisse nach jeder Datei freigeben.
+                let detailed = try autoreleasepool {
+                    try analyzer.analyzeDetailed(fileAt: file.url, relativePath: file.relativePath,
+                                                 fileType: file.type, documentID: documentID, moduleName: moduleName)
+                }
                 documents[file.relativePath] = detailed.document
                 examLines += Self.examRelevantLines(detailed, fileName: file.url.lastPathComponent)
             } catch {

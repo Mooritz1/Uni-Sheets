@@ -265,6 +265,48 @@ struct ModuleAnalysisTests {
         #expect(second[0].id == first[0].id && second[1].id == first[1].id)
     }
 
+    /// Große PDFs werden abschnittsweise neu geöffnet (Speicher) – das Ergebnis muss gleich bleiben.
+    @Test func reopeningLargePDFKeepsEveryPage() throws {
+        let dir = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "Skript.pdf")
+        try TestDocuments.writePDF(to: file, pages: (1...7).map {
+            [TestDocuments.Line(text: "Abschnitt \($0)", size: 24, bold: true),
+             TestDocuments.Line(text: "Inhalt der Seite \($0) mit ausreichend viel Text für die Textebene.", size: 12)]
+        })
+        var chunked = PDFTextExtractor()
+        chunked.pagesPerDocumentInstance = 2
+        let whole = try PDFTextExtractor().extract(from: file)
+        let parts = try chunked.extract(from: file)
+        #expect(parts.pages.map(\.index) == Array(0..<7))
+        #expect(parts.pages.map(\.plainText) == whole.pages.map(\.plainText))
+        #expect(parts.pages.flatMap { $0.lines.map(\.fontSize) } == whole.pages.flatMap { $0.lines.map(\.fontSize) })
+    }
+
+    /// Der Index wird als JSON ohne Sekundenbruchteile gespeichert. Nach einem Neustart dürfen
+    /// unveränderte Dateien trotzdem nicht erneut analysiert werden.
+    @Test(arguments: [0.0, 0.25, 0.75])
+    func reloadedIndexIsNotReanalyzed(_ fraction: Double) async throws {
+        let module = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: module) }
+        let file = module.appending(path: "VL1.pdf")
+        try TestDocuments.writePDF(to: file, pages: [[TestDocuments.Line(text: "Regelkreis", size: 26, bold: true)]])
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_760_000_000 + fraction)],
+                                              ofItemAtPath: file.path(percentEncoded: false))
+
+        let engine = ModuleAnalysisEngine()
+        let moduleID = UUID()
+        let first = try await engine.analyze(moduleURL: module, moduleNodeID: moduleID, moduleName: "M", existing: nil)
+        let store = JSONFileStore()
+        let json = module.appending(path: ".index.json")
+        try await store.save(first.index, to: json)
+        let reloaded = try #require(await store.load(ModuleIndex.self, from: json))
+
+        let second = try await engine.analyze(moduleURL: module, moduleNodeID: moduleID, moduleName: "M", existing: reloaded)
+        #expect(!second.changed)
+        #expect(second.analyzedFiles == 0)
+    }
+
     @Test func incrementalModuleAnalysis() async throws {
         let module = try TestDocuments.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: module) }
@@ -344,5 +386,54 @@ struct ModuleAnalysisTests {
         let result = try await ModuleAnalysisEngine().analyze(moduleURL: module, moduleNodeID: index.moduleNodeID,
                                                               moduleName: "Test", existing: index)
         #expect(result.index.mode == .unstructured)
+    }
+}
+
+@Suite("Alle Dateien analysieren")
+@MainActor
+struct AnalyzeEverythingTests {
+    private func waitUntilIdle(_ model: AppModel) async throws {
+        for _ in 0..<600 where model.analysis.isWorking { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!model.analysis.isWorking)
+    }
+
+    /// Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen; neue und geänderte schon.
+    @Test func skipsUnchangedFiles() async throws {
+        let base = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appending(path: "Uni")
+        let moduleURL = root.appending(path: "Inhalt/1. Semester/Regelungstechnik")
+        try FileManager.default.createDirectory(at: moduleURL, withIntermediateDirectories: true)
+        func write(_ name: String, _ title: String) throws {
+            try TestDocuments.writePDF(to: moduleURL.appending(path: name),
+                                       pages: [[TestDocuments.Line(text: title, size: 26, bold: true)]])
+        }
+        try write("VL1.pdf", "Regelkreis")
+        try write("VL2.pdf", "Sensoren")
+
+        let model = AppModel(paths: AppSupportPaths(base: base.appending(path: "Support")))
+        await model.load()
+        let docs = try #require(model.graph.systemNode(.documents)).id
+        await model.link(docs, to: root, autoScan: true)
+        model.analysis.enqueueAllModules()
+        try await waitUntilIdle(model)
+        let module = try #require(model.graph.allNodes.first { $0.kind == .module })
+        func documents() async -> [String: IndexedDocument] {
+            let list = await model.analysis.loadIndex(for: module.id)?.documents ?? []
+            return Dictionary(uniqueKeysWithValues: list.map { ($0.relativePath, $0) })
+        }
+        let first = await documents()
+        #expect(first.keys.sorted() == ["VL1.pdf", "VL2.pdf"])
+
+        try await Task.sleep(for: .milliseconds(1100))
+        try write("VL2.pdf", "Sensoren und Aktoren in der Praxis")
+        try write("VL3.pdf", "Stabilität")
+        model.analysis.analyzeEverything()
+        try await waitUntilIdle(model)
+
+        let second = await documents()
+        #expect(second.keys.sorted() == ["VL1.pdf", "VL2.pdf", "VL3.pdf"])
+        #expect(second["VL1.pdf"]?.analyzedAt == first["VL1.pdf"]?.analyzedAt)
+        #expect(second["VL2.pdf"]?.analyzedAt != first["VL2.pdf"]?.analyzedAt)
     }
 }
