@@ -26,7 +26,18 @@ jobs:
         working-directory: windows
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || github.head_ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
+          git checkout --force FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -49,7 +60,18 @@ jobs:
     name: macOS-App
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || github.head_ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
+          git checkout --force FETCH_HEAD
       - name: xcodegen installieren
         run: brew install xcodegen
       - name: Projekt erzeugen und bauen (ad-hoc signiert)
@@ -80,7 +102,18 @@ jobs:
     needs: [windows, macos]
     if: ${{ always() && (needs.windows.result == 'success' || needs.macos.result == 'success') }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || github.head_ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
+          git checkout --force FETCH_HEAD
       - name: Notes erzeugen und Download-Hinweis ergänzen
         env:
           GH_TOKEN: ${{ github.token }}
