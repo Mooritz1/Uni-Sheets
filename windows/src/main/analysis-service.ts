@@ -101,7 +101,7 @@ export class AnalysisService {
     for (const f of files) {
       this.host.emitPhase(moduleID, { state: "running", completed: done, total: files.length, currentFile: f.rel.split("/").pop() });
       const old = byPath.get(f.rel);
-      if (old && !old.failed && old.fingerprint.size === f.size && old.fingerprint.modifiedAt === f.mtime) { documents.push(old); done++; continue; }
+      if (old && old.fingerprint.size === f.size && old.fingerprint.modifiedAt === f.mtime) { documents.push(old); done++; continue; }
       let ex: ExtractedDocument | null = null;
       try {
         ex = await extract(f.abs, f.type);

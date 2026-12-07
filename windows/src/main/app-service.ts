@@ -201,7 +201,7 @@ export class AppService implements Omit<Api, never> {
   async analyzeEverything() {
     const mods = Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link);
     this.overall = { running: true, completed: 0, total: mods.length };
-    for (const m of mods) this.analysis.enqueue(m.id, { full: true });
+    for (const m of mods) this.analysis.enqueue(m.id, { full: false });
   }
   async setMode(moduleID: string, mode: "structured" | "unstructured" | null) {
     const idx = this.analysis.loadIndex(moduleID);
