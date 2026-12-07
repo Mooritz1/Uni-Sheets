@@ -14,6 +14,25 @@ struct ExamEventDraft: Sendable, Equatable {
 
     static let defaultDurationMinutes = 90
 
+    /// Beliebiger Termin (Vorleistung, Praktikum …) mit eigenem Titel.
+    init(title: String, date: Date, hasTime: Bool, durationMinutes: Int?, location: String?,
+         notes: String = "Erstellt von Uni-Sheets.", calendar: Calendar = .current) {
+        self.title = title
+        self.location = location
+        self.notes = notes
+        if hasTime {
+            isAllDay = false
+            startDate = date
+            endDate = date.addingTimeInterval(TimeInterval((durationMinutes ?? 60) * 60))
+            alarmOffsets = [-86_400, -2 * 3_600]
+        } else {
+            isAllDay = true
+            startDate = calendar.startOfDay(for: date)
+            endDate = calendar.date(byAdding: .day, value: 1, to: startDate) ?? startDate.addingTimeInterval(86_400)
+            alarmOffsets = [-3 * 86_400, -6 * 3_600]
+        }
+    }
+
     init(moduleName: String, exam: ExamDate, calendar: Calendar = .current) {
         title = "Klausur: \(moduleName)"
         location = exam.location
@@ -80,10 +99,14 @@ actor ExamCalendarExporter {
     /// Legt den Termin an bzw. aktualisiert den zuvor exportierten. Liefert den Event-Identifier,
     /// der in `ExamDate.calendarEventIdentifier` gespeichert wird.
     func export(_ exam: ExamDate, moduleName: String) async throws -> String {
+        try await export(ExamEventDraft(moduleName: moduleName, exam: exam), existingIdentifier: exam.calendarEventIdentifier)
+    }
+
+    /// Gemeinsamer Weg für Klausur und freie Termine.
+    func export(_ draft: ExamEventDraft, existingIdentifier: String?) async throws -> String {
         try await requestAccess()
-        let draft = ExamEventDraft(moduleName: moduleName, exam: exam)
         let event: EKEvent
-        if let identifier = exam.calendarEventIdentifier, let existing = store.event(withIdentifier: identifier) {
+        if let identifier = existingIdentifier, let existing = store.event(withIdentifier: identifier) {
             event = existing
         } else {
             guard let calendar = store.defaultCalendarForNewEvents else { throw ExportError.noCalendar }

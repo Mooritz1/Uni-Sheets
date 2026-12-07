@@ -55,6 +55,9 @@ struct ModuleView: View {
                 .padding(.horizontal, Theme.Spacing.m)
                 .padding(.bottom, Theme.Spacing.m)
                 .transition(.opacity)
+            } else if pane == .planner {
+                PlannerView(node: node, moduleURL: moduleURL)
+                    .transition(.opacity)
             } else {
                 documentsPane
             }
@@ -121,9 +124,8 @@ struct ModuleView: View {
                         .foregroundStyle(.tertiary)
                 }
                 Spacer(minLength: Theme.Spacing.s)
-                if hasAnalyzedDocuments {
-                    PaneSwitch(pane: $pane, refinement: model.analysis.refinement[node.id])
-                }
+                PaneSwitch(pane: $pane, showsStudyGuide: hasAnalyzedDocuments,
+                           refinement: model.analysis.refinement[node.id])
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -404,11 +406,13 @@ struct ModuleView: View {
 enum ModulePane: Hashable {
     case documents
     case studyGuide
+    case planner
 }
 
-/// Umschalter „Unterlagen | Lernzettel“ im Modul-Header (Glas-Kapsel mit gleitender Markierung).
+/// Umschalter „Unterlagen | Lernzettel | Planung“ im Modul-Header (Glas-Kapsel mit gleitender Markierung).
 private struct PaneSwitch: View {
     @Binding var pane: ModulePane
+    let showsStudyGuide: Bool
     let refinement: (done: Int, total: Int)?
     @Environment(\.themeContext) private var theme
     @Namespace private var selection
@@ -416,7 +420,10 @@ private struct PaneSwitch: View {
     var body: some View {
         HStack(spacing: 2) {
             segment(.documents, title: "Unterlagen", systemImage: "doc.on.doc", key: "1")
-            segment(.studyGuide, title: "Lernzettel", systemImage: "list.bullet.rectangle.portrait", key: "2")
+            if showsStudyGuide {
+                segment(.studyGuide, title: "Lernzettel", systemImage: "list.bullet.rectangle.portrait", key: "2")
+            }
+            segment(.planner, title: "Planung", systemImage: "calendar.badge.clock", key: "3")
         }
         .padding(3)
         .glassCapsule()
