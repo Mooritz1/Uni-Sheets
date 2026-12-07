@@ -168,7 +168,9 @@ struct EventCard: View {
 
     private func isInside(_ url: URL, folder: URL?) -> Bool {
         guard let folder else { return false }
-        return url.standardizedFileURL.path(percentEncoded: false).hasPrefix(folder.standardizedFileURL.path(percentEncoded: false) + "/")
+        var base = folder.standardizedFileURL.path(percentEncoded: false)
+        while base.count > 1, base.hasSuffix("/") { base.removeLast() }
+        return url.standardizedFileURL.path(percentEncoded: false).hasPrefix(base + "/")
     }
 
     private func refreshFolder() {
