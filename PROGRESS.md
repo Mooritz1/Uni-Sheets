@@ -252,3 +252,11 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   Modul-Seitenleiste: Trennlinien zwischen Abschnitten, Seitenzahlen nicht umbrechend.
   Mit PR #11 zusammengeführt (die „VL n“-Marke entfällt zugunsten nummerierter Titel). Offen: Notizen, weitere Termine/Vorleistungen.
 - **2026-12-07 – Bubble-Stand auf dem Mac verifiziert**: nach Merge mit main (#11) 101/101 Tests grün, 0 Warnungen, App installiert. Per Squash direkt nach main (ohne PR: kein `gh` auf dem Mac, Browser nicht bei GitHub angemeldet). Sichtprüfung in der laufenden App steht aus.
+- **2026-12-07 – Planung (Notizen + freie Termine)**: Neuer Modul-Bereich „Planung“ (⌘3, Umschalter Unterlagen | Lernzettel | Planung, immer sichtbar).
+  Dateien: `Models/ModulePlan.swift` (`ModuleEvent`: Titel frei, Datum optional, Uhrzeit/Dauer/Ort/Notiz, `folderName`, `calendarEventIdentifier`;
+  `ModulePlan`: Notizen + Termine, `Plans/<moduleID>.json`, getrennt vom Analyse-Index), `Planner/EventFolderManager.swift` (Ordner anlegen/umbenennen,
+  Dateien zuordnen, Undo), `Planner/PlannerController.swift` (`model.planner`, 500 ms Autosave, Kalender-Export, Undo-Zustand),
+  `Views/Planner/{PlannerView,EventCard,EventEditor}.swift`; `ExamEventDraft` hat neuen Init für freie Termine, `ExamCalendarExporter.export(_:existingIdentifier:)`.
+  Entscheidungen (Moritz): Dateien **verschieben mit Rückgängig**. Meine Ergänzung: Dateien von außerhalb des Moduls werden **kopiert**, nie entfernt;
+  Termin löschen entfernt nur den Eintrag (Ordner bleibt im Finder); Titeländerung benennt den Ordner um; Dateizuordnung stößt Neuanalyse an.
+  Auf dem Mac 98/98 Tests grün, App installiert. Offen: Sichtprüfung in der App; Kommentarfeld je Termin = Feld „Notiz“ im Termin.
