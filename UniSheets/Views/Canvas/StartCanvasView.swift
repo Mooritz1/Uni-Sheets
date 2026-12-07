@@ -24,33 +24,9 @@ struct StartCanvasView: View {
             let scene = CanvasScene.make(graph: model.graph,
                                          showsLooseFiles: model.settings.canvasShowsLooseFiles,
                                          looseFilesPosition: model.settings.canvasLooseFilesOffset)
-            ZStack {
-                ConnectionLayer(simulation: simulation, hairline: theme.hairline)
-                    .allowsHitTesting(false)
-
-                Text("Uni-Sheets")
-                    .font(.system(size: 40, weight: .semibold))
-                    .tracking(-0.6)
-                    .ambientGlow()
-                    .position(x: size.width / 2, y: CanvasLayout.titleCenterY)
-                    .accessibilityAddTraits(.isHeader)
-
-                ForEach(scene.items) { item in
-                    itemView(item, scene: scene, canvasSize: size)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { measured[item.key] = $0 }
-                        .position(simulation.position(of: item.key)
-                                  ?? CanvasLayout.spawnPoint(for: item.key, scene: scene, anchors: [:], size: size))
-                        .opacity(simulation.position(of: item.key) == nil ? 0 : 1)
-                        .gesture(dragGesture(for: item, canvasSize: size))
-                        .zIndex(simulation.isDragged(item.key) ? 10 : (item.role == .main ? 2 : 1))
-                }
-
-                if let main = scene.mainKey, let mainPoint = simulation.position(of: main),
-                   let documents = model.graph.systemNode(.documents), documents.isVirtual,
-                   documents.childIDs.isEmpty {
-                    LinkFolderPrompt(nodeID: documents.id)
-                        .position(x: mainPoint.x, y: mainPoint.y + 64)
-                }
+            TimelineView(.animation(minimumInterval: nil, paused: !simulation.idleEnabled)) { context in
+                let time = context.date.timeIntervalSinceReferenceDate
+                layers(scene: scene, size: size, time: simulation.idleEnabled ? time : nil)
             }
             .frame(width: size.width, height: size.height)
             .coordinateSpace(.named(Self.space))
@@ -69,6 +45,47 @@ struct StartCanvasView: View {
     }
 
     // MARK: Bubbles
+
+    /// Alle Ebenen des Canvas. `time` ≠ nil → leichtes Schweben (rein zeitabhängig, bildschirmsynchron).
+    @ViewBuilder
+    private func layers(scene: CanvasScene, size: CGSize, time: Double?) -> some View {
+            ZStack {
+                ConnectionLayer(simulation: simulation, hairline: theme.hairline, time: time)
+                    .allowsHitTesting(false)
+
+                Text("Uni-Sheets")
+                    .font(.system(size: 40, weight: .semibold))
+                    .tracking(-0.6)
+                    .ambientGlow()
+                    .position(x: size.width / 2, y: CanvasLayout.titleCenterY)
+                    .accessibilityAddTraits(.isHeader)
+
+                ForEach(scene.items) { item in
+                    itemView(item, scene: scene, canvasSize: size)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { measured[item.key] = $0 }
+                        .position(displayPosition(of: item.key, scene: scene, size: size, time: time))
+                        .opacity(simulation.position(of: item.key) == nil ? 0 : 1)
+                        .gesture(dragGesture(for: item, canvasSize: size))
+                        .zIndex(simulation.isDragged(item.key) ? 10 : (item.role == .main ? 2 : 1))
+                }
+
+                if let main = scene.mainKey, let mainPoint = simulation.position(of: main),
+                   let documents = model.graph.systemNode(.documents), documents.isVirtual,
+                   documents.childIDs.isEmpty {
+                    LinkFolderPrompt(nodeID: documents.id)
+                        .position(x: mainPoint.x, y: mainPoint.y + 64)
+                }
+            }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func displayPosition(of key: CanvasKey, scene: CanvasScene, size: CGSize, time: Double?) -> CGPoint {
+        let base = simulation.position(of: key)
+            ?? CanvasLayout.spawnPoint(for: key, scene: scene, anchors: [:], size: size)
+        guard let time, !simulation.isDragged(key) else { return base }
+        return base + IdleFloat.offset(phase: IdleFloat.phase(for: key), time: time)
+    }
+
 
     @ViewBuilder
     private func itemView(_ item: CanvasScene.Item, scene: CanvasScene, canvasSize: CGSize) -> some View {
@@ -227,6 +244,12 @@ struct StartCanvasView: View {
 private struct ConnectionLayer: View {
     let simulation: CanvasSimulation
     let hairline: Double
+    var time: Double?
+
+    private func shifted(_ key: CanvasKey, _ point: CGPoint, physics: BubblePhysics<CanvasKey>) -> CGPoint {
+        guard let time, !(physics.body(key)?.isDragged ?? false) else { return point }
+        return point + IdleFloat.offset(phase: IdleFloat.phase(for: key), time: time)
+    }
 
     var body: some View {
         // Im `body` lesen, damit Observation jede Physik-Änderung als Neuzeichnen registriert.
@@ -235,8 +258,10 @@ private struct ConnectionLayer: View {
             for edge in physics.edgeOrder {
                 guard let a = physics.body(edge.from), let b = physics.body(edge.to),
                       let control = physics.controlPoint(of: edge) else { continue }
-                let start = BubblePhysics<CanvasKey>.capsuleBoundary(center: a.position, halfSize: a.halfSize, toward: control)
-                let end = BubblePhysics<CanvasKey>.capsuleBoundary(center: b.position, halfSize: b.halfSize, toward: control)
+                let centerA = shifted(edge.from, a.position, physics: physics)
+                let centerB = shifted(edge.to, b.position, physics: physics)
+                let start = BubblePhysics<CanvasKey>.capsuleBoundary(center: centerA, halfSize: a.halfSize, toward: control)
+                let end = BubblePhysics<CanvasKey>.capsuleBoundary(center: centerB, halfSize: b.halfSize, toward: control)
                 var path = Path()
                 path.move(to: start)
                 path.addQuadCurve(to: end, control: control)

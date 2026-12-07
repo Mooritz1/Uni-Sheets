@@ -32,8 +32,16 @@ struct ModuleSidebar: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(sections) { section in
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            if index > 0 {
+                                // Feine Trennlinie zwischen Abschnitten → klare Gliederung.
+                                Rectangle()
+                                    .fill(.primary.opacity(theme.hairline * 0.9))
+                                    .frame(height: 0.5)
+                                    .padding(.horizontal, Theme.Spacing.xs)
+                                    .padding(.vertical, 3)
+                            }
                             sectionView(section)
                         }
                         if sections.isEmpty, isFiltering {
@@ -211,6 +219,8 @@ private struct OutlineRowView: View {
                             Text(label)
                                 .font(.system(size: 10.5).monospacedDigit())
                                 .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                     .padding(.horizontal, Theme.Spacing.xs)
