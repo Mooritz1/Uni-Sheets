@@ -115,7 +115,7 @@ final class PlannerController {
         event.title = title
         if let moduleURL, let folder = event.folderName {
             let access = SecurityScopedAccess(moduleURL)
-        defer { withExtendedLifetime(access) {} }
+            defer { withExtendedLifetime(access) {} }
             event.folderName = try EventFolderManager.renameFolder(folder, toTitle: title, in: moduleURL)
             onModuleFilesChanged(moduleID)
         }

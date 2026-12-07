@@ -29,7 +29,8 @@ struct ModuleEvent: Codable, Sendable, Hashable, Identifiable {
         self.note = note
         self.folderName = folderName
         self.calendarEventIdentifier = calendarEventIdentifier
-        self.createdAt = createdAt
+        // Ganze Sekunden: ISO-8601-Speicherung verliert Bruchteile, Vergleiche bleiben stabil.
+        self.createdAt = Date(timeIntervalSince1970: createdAt.timeIntervalSince1970.rounded(.down))
     }
 
     /// Vorschläge für den Titel; frei überschreibbar.

@@ -77,11 +77,16 @@ struct EventFolderManager: Sendable {
     /// Dateien von **außerhalb** werden kopiert (Fremdes wird nie aus seinem Ort entfernt).
     static func place(_ sources: [URL], intoFolder folder: URL, module: URL, fileManager fm: FileManager = .default) throws -> [Record] {
         var records: [Record] = []
-        let modulePath = module.standardizedFileURL.path(percentEncoded: false)
-        let folderPath = folder.standardizedFileURL.path(percentEncoded: false)
+        func normalized(_ url: URL) -> String {
+            var path = url.standardizedFileURL.path(percentEncoded: false)
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            return path
+        }
+        let modulePath = normalized(module)
+        let folderPath = normalized(folder)
         for source in sources {
             let std = source.standardizedFileURL
-            let path = std.path(percentEncoded: false)
+            let path = normalized(std)
             // Schon im Zielordner oder der Ordner selbst bzw. ein Elternordner → überspringen.
             if path.hasPrefix(folderPath + "/") || path == folderPath || folderPath.hasPrefix(path + "/") { continue }
             let inside = path.hasPrefix(modulePath + "/")

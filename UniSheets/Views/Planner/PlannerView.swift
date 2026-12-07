@@ -194,7 +194,8 @@ struct PlannerView: View {
                 guard let e = FileManager.default.enumerator(at: moduleURL, includingPropertiesForKeys: keys,
                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
                 var result: [URL] = []
-                for case let url as URL in e where (try? url.resourceValues(forKeys: Set(keys)).isRegularFile) == true {
+                while let url = e.nextObject() as? URL {
+                    guard (try? url.resourceValues(forKeys: Set(keys)).isRegularFile) == true else { continue }
                     result.append(url)
                     if result.count >= 2000 { break }
                 }
