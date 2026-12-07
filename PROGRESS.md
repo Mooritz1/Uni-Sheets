@@ -239,3 +239,6 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 - **2026-12-05 – Phase 5**: Klausurvorbereitung (Lernnotizen, Titel, Dateiarten, Aufgaben, Lernzettel, Lernkarten, KI-Feinschliff), 20 neue Tests.
 - **2026-12-05 – Phase 4**: Modul-Viewer (Seitenleiste, PDF-Sprung, Split-Screen-Karte), Klausur-Pill + Editor, Timer-Pill oben rechts; 12 neue Tests. Auf dem Mac 72/72 Tests grün, App installiert.
 - **2026-12-06 – Branch-Abgleich**: Alle 6 Thread-Branches (il1sgn, dr97el, m72u85, 2yojld, c3nixs, mmphix) haben 0 Commits vor main; PR #1–#9 gemergt, keine offenen PRs. Lokaler Mac-Checkout = origin/main, sauber. main ist der vollständige Stand.
+- **2026-12-07 – Branch `xd0l5t` verifiziert** (Commit 8823219: „Alle Dateien analysieren“, nummerierte Vorlesungstitel,
+  Inhaltsverzeichnis + Formel-/Inhaltsexport): auf dem Mac ohne Fixes gebaut, 101/101 Tests grün, 0 Warnungen, App aus diesem
+  Stand nach /Applications installiert. Noch nicht in main. Sichtprüfung in der laufenden App steht aus.
