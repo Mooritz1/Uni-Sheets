@@ -8,6 +8,7 @@ import Foundation
 ///     ├── settings.json       App-Einstellungen
 ///     ├── Indexes/<id>.json   Analyse-Index pro Modul
 ///     ├── Progress/<id>.json  Lernfortschritt pro Modul (Themen, Lernkarten, Aufgaben)
+///     ├── Plans/<id>.json     Eigene Notizen + Termine pro Modul
 ///     └── Cache/              Abgeleitete Daten (Thumbnails, OCR-Text), jederzeit löschbar
 struct AppSupportPaths: Sendable {
     let base: URL
@@ -18,6 +19,12 @@ struct AppSupportPaths: Sendable {
     var indexesDirectory: URL { base.appending(path: "Indexes", directoryHint: .isDirectory) }
     var cacheDirectory: URL { base.appending(path: "Cache", directoryHint: .isDirectory) }
     var progressDirectory: URL { base.appending(path: "Progress", directoryHint: .isDirectory) }
+
+    var plansDirectory: URL { base.appending(path: "Plans", directoryHint: .isDirectory) }
+
+    func planFile(for moduleNodeID: UUID) -> URL {
+        plansDirectory.appending(path: "\(moduleNodeID.uuidString).json")
+    }
 
     func progressFile(for moduleNodeID: UUID) -> URL {
         progressDirectory.appending(path: "\(moduleNodeID.uuidString).json")
@@ -38,7 +45,7 @@ struct AppSupportPaths: Sendable {
     /// Legt die Ordnerstruktur an (idempotent).
     func prepare() throws {
         let fm = FileManager.default
-        for dir in [base, indexesDirectory, cacheDirectory, progressDirectory] {
+        for dir in [base, indexesDirectory, cacheDirectory, progressDirectory, plansDirectory] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }

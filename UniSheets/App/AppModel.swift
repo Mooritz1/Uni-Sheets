@@ -53,6 +53,8 @@ final class AppModel {
     let analysis: AnalysisCoordinator
     /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
     let study: StudyController
+    /// Eigene Notizen und freie Termine (mit Ordnern) je Modul.
+    let planner: PlannerController
 
     // MARK: Infrastruktur
 
@@ -81,6 +83,7 @@ final class AppModel {
         self.timer = LearningTimer(settings: AppSettings().timer)
         self.analysis = AnalysisCoordinator()
         self.study = StudyController(paths: paths, files: files)
+        self.planner = PlannerController(paths: paths, files: files)
     }
 
     /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
@@ -105,6 +108,7 @@ final class AppModel {
         currentNodeID = initialNodeID()
         restartWatchers()
         analysis.attach(self)
+        planner.onModuleFilesChanged = { [weak self] id in self?.analysis.enqueue(id) }
         // Alle verknüpften Module inkrementell prüfen (unveränderte Dateien werden übersprungen).
         analysis.enqueueAllModules()
     }
@@ -122,6 +126,7 @@ final class AppModel {
         saveTask?.cancel()
         await performPendingSaves()
         await study.flush()
+        await planner.flush()
     }
 
     // MARK: Navigation
@@ -300,6 +305,7 @@ final class AppModel {
                 pendingAnalysis[id] = nil
                 analysis.forget(id)
                 study.forget(id)
+                planner.forget(id)
             }
             pruneUnusedBookmarks()
             scheduleSave(.graph, .bookmarks)
