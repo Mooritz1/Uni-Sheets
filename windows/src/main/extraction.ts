@@ -100,7 +100,7 @@ async function extractPDF(filePath: string, opts: ExtractOptions): Promise<Extra
     let usedOCR = false;
     const chars = lines.reduce((s, l) => s + l.text.length, 0);
     if (chars < MIN_CHARS_FOR_TEXT && opts.ocr) {
-      const ocr = await ocrPDFPage(page).catch(() => null);
+      const ocr = await ocrPDFPage(doc, page).catch(() => null);
       if (ocr?.length) { lines = ocr; usedOCR = true; }
     }
     pages.push({ index: n - 1, lines, usedOCR, isLandscape: viewport.width > viewport.height });
@@ -139,7 +139,11 @@ export function setOcrLangDir(dir: string) { ocrLangDir = dir; }
 function prepareLangDir(): string {
   fs.mkdirSync(ocrLangDir, { recursive: true });
   for (const lang of ["deu", "eng"]) {
-    const target = path.join(ocrLangDir, `${lang}.traineddata.gz`);
+    // Als Cache-Datei ablegen (Inhalt bleibt gzip, tesseract entpackt anhand der Magic Bytes).
+    // Unter Electron hält tesseract.js jeden `langPath` für eine URL (env "electron" ≠ "node")
+    // und scheitert an Windows-Pfaden mit "Only absolute URLs are supported". Der Cache wird
+    // dagegen immer per fs gelesen.
+    const target = path.join(ocrLangDir, `${lang}.traineddata`);
     if (!fs.existsSync(target)) fs.copyFileSync(path.join(resolveModuleDir(`@tesseract.js-data/${lang === "eng" ? "eng" : "deu"}`), "4.0.0_best_int", `${lang}.traineddata.gz`), target);
   }
   return ocrLangDir;
@@ -148,8 +152,13 @@ async function ocrWorker() {
   workerPromise ??= (async () => {
     const { createWorker } = await import("tesseract.js");
     // Sprachdaten liegen lokal im Paket (offline); gemeinsames Verzeichnis für deu + eng.
-    return createWorker(["deu", "eng"], 1, { langPath: prepareLangDir(), gzip: true, cacheMethod: "none" } as any);
+    const dir = prepareLangDir().replace(/\\/g, "/");
+    // errorHandler: ohne ihn wirft tesseract.js bei jedem fehlgeschlagenen Job zusätzlich eine
+    // unbehandelte Exception, die den ganzen Hauptprozess beendet. Der Fehler kommt ohnehin
+    // als abgelehntes Promise beim Aufrufer an.
+    return createWorker(["deu", "eng"], 1, { cachePath: dir, langPath: dir, cacheMethod: "readOnly", gzip: true, errorHandler: () => {} } as any);
   })();
+  workerPromise.catch(() => { workerPromise = null; });
   return workerPromise;
 }
 export async function shutdownOCR() { if (workerPromise) { const w = await workerPromise.catch(() => null); await w?.terminate(); workerPromise = null; } }
@@ -168,13 +177,19 @@ async function recognize(png: Buffer, width: number, height: number): Promise<Te
   return lines;
 }
 
-async function ocrPDFPage(page: any): Promise<TextLine[]> {
-  const { createCanvas } = await import("@napi-rs/canvas");
+async function ocrPDFPage(doc: any, page: any): Promise<TextLine[]> {
+  // Canvas über die Factory von pdf.js anlegen. Ein selbst erzeugter @napi-rs/canvas mit
+  // `canvasContext` führt unter Windows/Electron reproduzierbar zu Heap-Beschädigung
+  // (0xC0000374) und reißt den ganzen Prozess mit.
   const viewport = page.getViewport({ scale: 2 });
-  const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-  const ctx = canvas.getContext("2d");
-  await page.render({ canvasContext: ctx as any, viewport, canvas: canvas as any }).promise;
-  return recognize(canvas.toBuffer("image/png"), canvas.width, canvas.height);
+  const factory = doc.canvasFactory;
+  const cc = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
+  try {
+    await page.render({ canvasContext: cc.context, viewport }).promise;
+    return await recognize(cc.canvas.toBuffer("image/png"), cc.canvas.width, cc.canvas.height);
+  } finally {
+    factory.destroy(cc);
+  }
 }
 
 async function extractImage(filePath: string, opts: ExtractOptions): Promise<ExtractedDocument> {
