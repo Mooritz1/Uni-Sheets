@@ -5,6 +5,8 @@
 
 ## Verbindliche Arbeitsregeln (Moritz, 2026-12-07)
 
+> Vollständige Anweisungen für alle KIs: [AGENTS.md](AGENTS.md). **Jede Änderung gleichzeitig auf macOS und Windows**, jeden Schritt hier im Log protokollieren.
+
 1. **Windows-Parität:** Jede neue oder geänderte Funktion wird **auch in der Windows-App** (`windows/`, Electron) umgesetzt – gleicher Funktionsumfang wie macOS. Ein Feature-PR ist erst fertig, wenn beide Apps es haben (Ausnahme nur bei reinen Apple-APIs, dann Ersatz wie bei Kalender → `.ics`).
 2. **README aktuell halten:** Bei jeder neuen Funktion die Funktionsliste in `README.md` ergänzen (Ziel, Erklärung, Funktionen, Download).
 3. **Alles in `main`:** macOS und Windows leben im selben Repo und immer auf `main`, kein langlebiger Windows-Branch (außer Moritz sagt anderes). PRs mergt Claude selbst.
@@ -286,4 +288,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   Offen: einmaliger Hänger in Vision-OCR beim Messen (in zwei Wiederholungen nicht aufgetreten); Beschriftung in `windows/src/renderer/components/SettingsView.tsx` sagt noch „Liest alle Module komplett neu ein“.
 - **2026-12-07 – PDFKit-Speicherverlust umgangen**: `PDFPage.attributedString` verliert massiv Speicher (`leaks` an der laufenden App: 3,9 GB, App-Footprint bis 6,9 GB). Jetzt `selection(for:).attributedString` (`PDFTextExtractor.attributedText(of:)`, 3276/3281 Seiten identisch). Messprogramm über 3 Module (7672 Seiten): ursprünglich 22,6 GB, nach Pools 3,4 GB, jetzt 1,35 GB; Ergebnisse gleich, ca. 8 % langsamer als ursprünglich.
   Offen: Ein Rest-Verlust bleibt in PDFKit. Falls nötig: PDF-Auslesen in einen eigenen Hilfsprozess legen, der regelmäßig neu startet.
-
+- **2026-12-08 – AGENTS.md/CLAUDE.md**: Anweisungen von Moritz für alle KIs gesammelt (Parität macOS+Windows, Protokollpflicht, README, main, privat, SHA-256-Checkout, Datenschutz, Analyse nur für geänderte Dateien). Geprüft: macOS (`ModuleAnalysisEngine`: Fingerprint-Vergleich) und Windows (`analysis-service.ts`, `analyzeEverything` mit `full:false`) lesen bei „Alle Dateien analysieren“ nur neue/geänderte Dateien; Live-Überwachung und Start-Nachlesen nutzen denselben Vergleich. Nicht neu verifiziert auf dem Mac (nur Code gelesen).

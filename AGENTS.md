@@ -1,0 +1,41 @@
+# AGENTS.md – Arbeitsanweisungen für alle KIs (und Menschen) in diesem Repo
+
+Gilt für jede KI, die an Uni-Sheets arbeitet (Claude, Gemini, Codex …). Diese Regeln stammen von Moritz (Projektinhaber) und sind verbindlich. **Zuerst lesen:** dieses Dokument, dann `PROGRESS.md`.
+
+## 1. Immer zwei Plattformen, immer gleichzeitig
+- Uni-Sheets gibt es für **macOS** (Swift/SwiftUI, Ordner `UniSheets/`) und **Windows** (Electron/TypeScript, Ordner `windows/`).
+- **Jede Funktion, jede Änderung und jeder Bugfix wird in beiden Apps gleichzeitig umgesetzt**, im selben Arbeitsschritt bzw. PR. Gleicher Funktionsumfang ist wichtiger als alles andere. Ein Feature-PR ist erst fertig, wenn beide Apps es haben.
+- Ausnahme nur bei reinen Apple-APIs; dann gibt es einen Ersatz auf Windows (Beispiele: EventKit → `.ics`-Export, FSEvents → `fs.watch`, Security-Scoped Bookmarks → absoluter Pfad, Liquid Glass → nur macOS). Die Ausnahme steht in der README-Funktionsliste.
+- Die Analyse-Logik (Swift `UniSheets/Analysis`, TS `windows/src/core`) muss dasselbe Ergebnis liefern. Änderungen an Heuristiken beidseitig nachziehen und in beiden Test-Suiten abdecken.
+
+## 2. Alles wird protokolliert
+- Nach **jedem abgeschlossenen Schritt** einen Eintrag im Abschnitt „Log“ von `PROGRESS.md`: Datum, was geändert wurde, welche Dateien/Architektur-Entscheidungen, was offen bleibt, was verifiziert bzw. **nicht** verifiziert ist.
+- Strukturelle Änderungen (neue Module, neue Befehle, neue Regeln) auch in den passenden Abschnitt von `PROGRESS.md` eintragen, damit die nächste KI ohne erneutes Einlesen der Codebasis weiterarbeiten kann.
+- Wichtiges, das ein Folge-Thread sonst erneut fragen müsste (Entscheidungen, Vorlieben von Moritz), zusätzlich im Projekt-Gedächtnis ablegen.
+
+## 3. README aktuell halten
+- `README.md` enthält Ziel der App, Anleitung, **Funktionsliste für macOS und Windows**, Download und Installation. Bei jeder neuen oder geänderten Funktion die Liste im selben PR anpassen.
+
+## 4. Git und Releases
+- Alles gehört nach **`main`**. Kein langlebiger Windows- oder Plattform-Branch, außer Moritz sagt es ausdrücklich anders. Pull Requests mergt die bearbeitende KI selbst, sobald die Prüfungen grün sind; am Ende hat `main` immer den aktuellen Stand.
+- Ein veröffentlichtes GitHub-Release baut automatisch macOS (`.dmg`/`.zip`) und Windows (Installer + Portable), unsigniert, mit automatisch erzeugten Release Notes (`.github/workflows/release.yml`). Tags dreiteilig, z. B. `v1.0.0`.
+- Das Repository ist **privat** und bleibt es, bis Moritz es ändert.
+- Das Repository nutzt das **SHA-256-Objektformat**. `actions/checkout` kann das nicht; die Workflows verwenden deshalb einen eigenen Git-Checkout. Nicht zurückändern.
+
+## 5. Datenschutz
+- Nutzerdaten (Graph, Verknüpfungen, Indizes, Fortschritt, Einstellungen) bleiben lokal (`~/Library/Application Support/UniSheets/`, `%APPDATA%\UniSheets\`) und kommen **nie** ins Repo oder auf GitHub. Keine Uni-Unterlagen oder Test-PDFs committen.
+- Fehlerberichte: nur **nach Rückfrage**, **anonym** (keine Pfade, Dateinamen, Modulnamen, Mails), als vorbefülltes GitHub-Issue oder lokale Datei, nie automatisch, kein Server. Gilt in beiden Apps.
+
+## 6. Analyse und Ressourcen
+- Die Analyse arbeitet 100 % offline ohne KI-Pflicht. Optionale KI (Apples FoundationModels) darf nichts Wesentliches ändern.
+- **Unveränderte Dateien werden nie erneut gelesen** (Größe + Änderungsdatum gegen den Index). „Alle Dateien analysieren“, Start-Nachlesen und die Live-Überwachung lesen nur neue oder geänderte Dateien. Nur „Modul neu analysieren“ erzwingt ein komplettes Neulesen. Speicherverbrauch niedrig halten (Dateien nacheinander, Ressourcen pro Datei freigeben).
+
+## 7. Prüfen und Bauen
+- macOS: `./scripts/install_local.sh --test` (nur auf Moritz' Mac; der Cloud-Container hat kein Swift). Tests dürfen gegen echte lokale Daten laufen, das ist gewollt. Haupt-Checkout am Mac nicht umschalten, in einem `git worktree` unter `/tmp` testen. Installiert ist immer nur der aktuellste Build in `/Applications`.
+- Windows: in `windows/` `npm ci`, `npm run typecheck`, `npm test`, `npm run build`; E2E `SHOTS=/tmp/shots xvfb-run -a node e2e/smoke.cjs`; Installer `npm run dist:win` nur auf Windows/CI.
+- Nicht Geprüftes immer ehrlich als „nicht verifiziert“ melden.
+
+## 8. Zusammenarbeit
+- Moritz schreibt Deutsch; Antworten, Commit-Texte und Doku auf Deutsch.
+- Vor größeren UI-/Interaktionsentscheidungen kurze, gezielte Rückfragen zu Design und Layout, dann umsetzen. Gemini (MCP `gemini`), falls verfügbar, als Zweitmeinung für Architektur und Review nutzen.
+- Nur ein Thread hält offene Aufgaben; abgeschlossene Threads beenden.
