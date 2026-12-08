@@ -1,5 +1,7 @@
 name: CI
 
+# Required status checks für main (siehe docs/ruleset-empfehlung.md):
+#   "Windows-App (Tests, Typecheck, Build)", "macOS-App (Build, Tests)", "Pflege (Parität, PROGRESS, README)", "Datenschutz (keine Nutzerdaten/Geheimnisse)"
 on:
   pull_request:
   push:
@@ -38,3 +40,69 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  macos-app:
+    name: macOS-App (Build, Tests)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || github.head_ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
+          git checkout --force FETCH_HEAD
+      - name: xcodegen installieren
+        run: brew install xcodegen
+      - name: Xcode-Projekt erzeugen
+        run: xcodegen generate --spec project.yml --quiet
+      - name: Bauen und Tests ausführen
+        run: |
+          xcodebuild test -project UniSheets.xcodeproj -scheme UniSheets \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO
+
+  pflege:
+    name: Pflege (Parität, PROGRESS, README)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || github.head_ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch origin "$REF"
+          git checkout --force FETCH_HEAD
+      - name: Plattform-Parität, PROGRESS.md und README prüfen
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: scripts/ci/check-pflege.sh "${{ github.base_ref }}"
+
+  datenschutz:
+    name: Datenschutz (keine Nutzerdaten/Geheimnisse)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || github.head_ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
+          git checkout --force FETCH_HEAD
+      - run: scripts/ci/check-privat.sh
