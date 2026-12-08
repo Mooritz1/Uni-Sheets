@@ -20,7 +20,8 @@ Gilt für jede KI, die an Uni-Sheets arbeitet (Claude, Gemini, Codex …). Diese
 ## 4. Git und Releases
 - Alles gehört nach **`main`**. Kein langlebiger Windows- oder Plattform-Branch, außer Moritz sagt es ausdrücklich anders. Pull Requests mergt die bearbeitende KI selbst, sobald die Prüfungen grün sind; am Ende hat `main` immer den aktuellen Stand.
 - Ein veröffentlichtes GitHub-Release baut automatisch macOS (`.dmg`/`.zip`) und Windows (Installer + Portable), unsigniert, mit automatisch erzeugten Release Notes (`.github/workflows/release.yml`). Tags dreiteilig, z. B. `v1.0.0`.
-- Das Repository ist **privat** und bleibt es, bis Moritz es ändert.
+- Das Repository ist **öffentlich** (gewollt, damit Timo mitarbeiten und unter Windows testen kann). Deshalb: keine Nutzerdaten, Secrets, persönlichen Pfade oder Uni-Dokumente einchecken (`scripts/ci/check-privat.sh` prüft das).
+- **Absicherung für Pull Requests:** Die CI (`.github/workflows/ci.yml`) prüft Windows (Typecheck, Tests, Build), macOS (xcodegen, Build, Tests), Pflege (`scripts/ci/check-pflege.sh`: beide Plattformen, `PROGRESS.md`, `README.md`) und Datenschutz. Die PR-Vorlage (`.github/pull_request_template.md`) enthält die Checkliste; Abweichungen nur mit Zeile `Plattform-Hinweis:` bzw. `README-Hinweis:` im PR-Text. Review durch Moritz (CODEOWNERS). Empfehlung fürs Ruleset: `docs/ruleset-empfehlung.md`.
 - Das Repository nutzt das **SHA-256-Objektformat**. `actions/checkout` kann das nicht; die Workflows verwenden deshalb einen eigenen Git-Checkout. Nicht zurückändern.
 
 ## 5. Datenschutz
