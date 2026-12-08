@@ -1,4 +1,6 @@
 import { api } from "../lib/bridge";
+import { confirmDetach, confirmResetApp } from "../lib/reset";
+import { detachableRoots } from "../../core/detach";
 import { useApp } from "../store";
 import type { AccentChoice, AppSettings } from "../../core/types";
 
@@ -13,6 +15,8 @@ export function SettingsView() {
   const s = app.settings;
   const set = (p: Partial<AppSettings>) => app.updateSettings(p);
   const start = s.startScreen.type;
+  const docs = Object.values(app.nodes).find((n) => n.kind === "documents");
+  const canDetach = !!docs && detachableRoots(docs, app.children(docs.id)).length > 0;
   const modules = Object.values(app.nodes).filter((n) => n.kind === "module" || n.kind === "semester" || n.kind === "folder");
   const check = (label: string, key: keyof AppSettings, hint?: string) => (
     <div className="line"><span>{label}{hint && <div className="small muted">{hint}</div>}</span><input type="checkbox" checked={Boolean(s[key])} onChange={(e) => set({ [key]: e.target.checked } as Partial<AppSettings>)} /></div>
@@ -48,6 +52,13 @@ export function SettingsView() {
         <h3>Datenschutz & Fehlerberichte</h3>
         {check("Bei Fehlern nach einem anonymen Bericht fragen", "askToReportErrors", "Es wird nie automatisch etwas gesendet. Berichte enthalten keine Pfade, Dateinamen oder Modulnamen.")}
         <div className="muted small">Alle Daten liegen lokal in %APPDATA%\UniSheets. Uni-Sheets arbeitet vollständig offline.</div>
+      </div>
+      <div className="group glass-card">
+        <h3>Zurücksetzen</h3>
+        <div className="line"><span>Uni-Ordner trennen<div className="small muted">{canDetach ? `Löst „${docs!.title}“ und entfernt die erzeugten Bubbles. Analysen und Lernstand bleiben für ein erneutes Verknüpfen gespeichert.` : "Kein Uni-Ordner verknüpft."}</div></span>
+          <button className="btn" disabled={!canDetach} onClick={() => docs && void confirmDetach(docs)}>Trennen …</button></div>
+        <div className="line"><span>App komplett zurücksetzen<div className="small muted">Löscht alle Bubbles, Analysen, Lernstand, Termine und Einstellungen. Deine Dateien bleiben unverändert.</div></span>
+          <button className="btn danger" onClick={() => void confirmResetApp()}>Zurücksetzen …</button></div>
       </div>
       <div className="muted small" style={{ textAlign: "center" }}>Uni-Sheets {app.version}</div>
     </div>

@@ -113,6 +113,13 @@ final class AnalysisCoordinator {
         indexes[moduleID] = nil
     }
 
+    /// Bricht alle laufenden und wartenden Analysen ab (vor „App komplett zurücksetzen“).
+    func stopAll() {
+        queue.removeAll()
+        refineModules.removeAll()
+        worker?.cancel()
+    }
+
     private func startWorkerIfNeeded() {
         guard worker == nil else { return }
         worker = Task { [weak self] in

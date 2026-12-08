@@ -27,6 +27,8 @@ final class AppModel {
 
     private(set) var graph: BubbleGraph
     private(set) var bookmarks: BookmarkRegistry
+    /// IDs getrennter Uni-Ordner, damit beim erneuten Verknüpfen alles wieder zusammenpasst.
+    private(set) var detached = DetachedFolders()
     var settings: AppSettings {
         didSet {
             guard settings != oldValue else { return }
@@ -65,11 +67,13 @@ final class AppModel {
     let indexStore: ModuleIndexStore
     private let logger = Logger(subsystem: "de.unisheets.app", category: "AppModel")
 
-    private enum SaveTarget: Hashable { case graph, bookmarks, settings }
+    private enum SaveTarget: Hashable { case graph, bookmarks, settings, detached }
     @ObservationIgnored private var pendingSaves: Set<SaveTarget> = []
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var watchers: [UUID: (watcher: FileWatcher, task: Task<Void, Never>, access: SecurityScopedAccess)] = [:]
     @ObservationIgnored private var rescanTasks: [UUID: Task<Void, Never>] = [:]
+    /// Gesetzt, sobald „App komplett zurücksetzen“ läuft: Ab dann wird nichts mehr gespeichert.
+    @ObservationIgnored private(set) var isResetting = false
 
     // MARK: Lebenszyklus
 
@@ -106,6 +110,9 @@ final class AppModel {
         if let loaded = await files.load(AppSettings.self, from: paths.settingsFile) {
             settings = loaded
         }
+        if let loaded = await files.load(DetachedFolders.self, from: paths.detachedFile) {
+            detached = loaded
+        }
         timer.apply(settings.timer)
         currentNodeID = initialNodeID()
         restartWatchers()
@@ -126,6 +133,7 @@ final class AppModel {
     /// Schreibt ausstehende Änderungen sofort (z. B. beim Beenden).
     func flush() async {
         saveTask?.cancel()
+        guard !isResetting else { return }
         await performPendingSaves()
         await study.flush()
         await planner.flush()
@@ -243,6 +251,64 @@ final class AppModel {
         } catch {
             report(error, title: "Verknüpfung konnte nicht entfernt werden")
         }
+    }
+
+    /// „Uni-Ordner trennen“: Verknüpfung lösen, automatisch erzeugte Bubbles entfernen, ihre IDs merken.
+    /// Index-, Lernstand- und Plan-Dateien bleiben liegen. Wird derselbe Ordner wieder verknüpft,
+    /// gehören sie wieder zu denselben Bubbles. Dateien im Finder bleiben unverändert.
+    func detachFolder(_ nodeID: UUID) {
+        // Pfade vor dem Trennen holen: danach werden ungenutzte Bookmarks entfernt.
+        let rootPaths = Dictionary(uniqueKeysWithValues: graph.detachableBookmarks(nodeID).compactMap { id in
+            bookmarks.displayPath(for: id).map { (id, $0) }
+        })
+        guard let result = graph.detachFolder(nodeID) else { return }
+        for (bookmarkID, ids) in result.remembered {
+            if let rootPath = rootPaths[bookmarkID] { detached.remember(ids, rootPath: rootPath) }
+        }
+        if graph[currentNodeID] == nil { currentNodeID = nodeID }
+        history.removeAll { graph[$0] == nil }
+        for id in result.removed {
+            pendingAnalysis[id] = nil
+            // Nur Cache und Warteschlange leeren; `study.forget`/`planner.forget` würden die Dateien löschen.
+            analysis.forget(id)
+        }
+        pruneUnusedBookmarks()
+        scheduleSave(.graph, .bookmarks, .detached)
+        restartWatchers()
+        let rememberedCount = result.remembered.values.reduce(0) { $0 + $1.count }
+        ErrorReporter.shared.log("INFO", "Uni-Ordner getrennt: \(result.removed.count) Bubbles entfernt, \(rememberedCount) IDs gemerkt")
+    }
+
+    /// „App komplett zurücksetzen“: löscht alles in `~/Library/Application Support/UniSheets`
+    /// und startet die App neu. Dateien in den Uni-Ordnern bleiben unverändert.
+    func resetApp() {
+        isResetting = true
+        saveTask?.cancel()
+        pendingSaves.removeAll()
+        for entry in watchers.values {
+            entry.task.cancel()
+            entry.watcher.stop()
+        }
+        watchers.removeAll()
+        for task in rescanTasks.values { task.cancel() }
+        rescanTasks.removeAll()
+        analysis.stopAll()
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: paths.base, includingPropertiesForKeys: nil) {
+            for item in items { try? fm.removeItem(at: item) }
+        }
+        // Neustart: kleines Shell-Skript wartet, bis diese Instanz beendet ist, leert den Datenordner
+        // noch einmal (falls beim Beenden doch etwas geschrieben wurde) und öffnet die App wieder.
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c",
+                              "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; " +
+                              "[ -d \"$2\" ] && /usr/bin/find \"$2\" -mindepth 1 -delete; /usr/bin/open \"$0\"",
+                              Bundle.main.bundlePath,
+                              String(ProcessInfo.processInfo.processIdentifier),
+                              paths.base.path(percentEncoded: false)]
+        try? relaunch.run()
+        NSApplication.shared.terminate(nil)
     }
 
     func rename(_ nodeID: UUID, to title: String) {
@@ -366,8 +432,14 @@ final class AppModel {
             let scan = try await Task.detached(priority: .utility) {
                 try FolderScanner().scan(root: access.url)
             }.value
+            let rootPath = bookmarks.displayPath(for: link.bookmarkID)
+            let reuse = rootPath.map { detached.ids(for: $0) } ?? [:]
             let report = GraphSynchronizer.merge(scan: scan, into: nodeID, bookmarkID: link.bookmarkID,
-                                                 basePath: link.relativePath, graph: &graph)
+                                                 basePath: link.relativePath, graph: &graph, reuse: reuse)
+            if let rootPath, !reuse.isEmpty,
+               detached.dropReused(rootPath: rootPath, isInGraph: { graph[$0] != nil }) {
+                scheduleSave(.detached)
+            }
             for (moduleID, mode) in report.modules { pendingAnalysis[moduleID] = mode }
             analysis.drainPending()
             if !report.isEmpty || !report.modules.isEmpty { scheduleSave(.graph) }
@@ -473,6 +545,7 @@ final class AppModel {
     // MARK: Speichern (gebündelt)
 
     private func scheduleSave(_ targets: SaveTarget...) {
+        guard !isResetting else { return }
         pendingSaves.formUnion(targets)
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -483,12 +556,14 @@ final class AppModel {
     }
 
     private func performPendingSaves() async {
+        guard !isResetting else { pendingSaves.removeAll(); return }
         let targets = pendingSaves
         pendingSaves.removeAll()
         do {
             if targets.contains(.graph) { try await files.save(graph, to: paths.graphFile) }
             if targets.contains(.bookmarks) { try await files.save(bookmarks, to: paths.bookmarksFile) }
             if targets.contains(.settings) { try await files.save(settings, to: paths.settingsFile) }
+            if targets.contains(.detached) { try await files.save(detached, to: paths.detachedFile) }
         } catch {
             pendingSaves.formUnion(targets)
             report(error, title: "Speichern fehlgeschlagen")

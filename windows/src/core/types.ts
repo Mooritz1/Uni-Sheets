@@ -146,6 +146,8 @@ export interface AppSettings {
   canvasIdleMotion: boolean;
   canvasShowsLooseFiles: boolean;
   canvasLooseFilesOffset: CanvasPoint | null;
+  /** Zoom und Ausschnitt des Start-Canvas; x/y = Verschiebung relativ zur Fenstergröße. null = 100 %, unverschoben. */
+  canvasView: { zoom: number; x: number; y: number } | null;
   timer: TimerSettings;
   liveSyncEnabled: boolean;
   aiNotesEnabled: boolean;
@@ -158,7 +160,7 @@ export interface AppSettings {
 export const defaultSettings = (): AppSettings => ({
   schemaVersion: 1, appearance: "light", accent: "monochrome", contrast: "standard", glowIntensity: 0.6,
   startScreen: { type: "canvas" }, lastOpenedNodeID: null, reduceMotion: false, canvasIdleMotion: true,
-  canvasShowsLooseFiles: true, canvasLooseFilesOffset: null,
+  canvasShowsLooseFiles: true, canvasLooseFilesOffset: null, canvasView: null,
   timer: { focusMinutes: 45, pauseMinutes: 10, longPauseEvery: 0, longPauseMinutes: 25, signal: "audiovisual", soundName: "Glass", autoStartNextPhase: true },
   liveSyncEnabled: true, aiNotesEnabled: true, askToReportErrors: true, moduleShowsKeyPointCard: false, moduleCardFraction: 0.4, moduleSidebarWidth: 290,
 });

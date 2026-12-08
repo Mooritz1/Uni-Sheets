@@ -35,6 +35,7 @@ const platform: Platform = {
   async openPath(p) { await shell.openPath(p); },
   async reveal(p) { shell.showItemInFolder(p); },
   async openExternal(url) { await shell.openExternal(url); },
+  relaunch() { app.relaunch(); app.exit(0); },
   async confirmReport(summary) {
     const r = await dialog.showMessageBox(win!, {
       type: "question", title: "Fehlerbericht senden?", message: "In Uni-Sheets ist ein Fehler aufgetreten.",

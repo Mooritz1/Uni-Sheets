@@ -4,6 +4,8 @@ import SwiftUI
 /// App-Einstellungen (auch über ⌘, erreichbar).
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var confirmDetach = false
+    @State private var confirmReset = false
 
     var body: some View {
         @Bindable var model = model
@@ -88,9 +90,51 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section("Zurücksetzen") {
+                LabeledContent {
+                    Button("Trennen …") { confirmDetach = true }
+                        .disabled(linkedDocuments == nil)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Uni-Ordner trennen")
+                        Text("Löst die Verknüpfung. Analysen und Lernstand bleiben gespeichert und sind beim erneuten Verknüpfen wieder da.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent {
+                    Button("Zurücksetzen …", role: .destructive) { confirmReset = true }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("App komplett zurücksetzen")
+                        Text("Löscht alle Daten von Uni-Sheets auf diesem Mac und startet neu. Deine Dateien bleiben unverändert.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .confirmationDialog(ResetTexts.detachTitle, isPresented: $confirmDetach, titleVisibility: .visible) {
+            Button(ResetTexts.detachButton) {
+                if let node = linkedDocuments { model.detachFolder(node.id) }
+            }
+        } message: {
+            Text(ResetTexts.detachMessage(linkedDocuments?.title ?? "Uni-Ordner"))
+        }
+        .confirmationDialog(ResetTexts.resetTitle, isPresented: $confirmReset, titleVisibility: .visible) {
+            Button(ResetTexts.resetButton, role: .destructive) { model.resetApp() }
+        } message: {
+            Text(ResetTexts.resetMessage)
+        }
+    }
+
+    /// Die Haupt-Bubble, sofern sie (oder ihre erzeugten Unter-Bubbles) mit einem Uni-Ordner verknüpft ist.
+    private var linkedDocuments: BubbleNode? {
+        guard let node = model.graph.systemNode(.documents), !model.graph.detachableBookmarks(node.id).isEmpty else { return nil }
+        return node
     }
 
     /// Semester und Module als mögliche Startbildschirme.

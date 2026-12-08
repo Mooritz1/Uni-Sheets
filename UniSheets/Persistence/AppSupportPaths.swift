@@ -6,6 +6,7 @@ import Foundation
 ///     ├── graph.json          Virtuelles Bubble-Netzwerk
 ///     ├── bookmarks.json      Security-Scoped Bookmarks (Finder-Verknüpfungen)
 ///     ├── settings.json       App-Einstellungen
+///     ├── detached.json       Gemerkte IDs getrennter Uni-Ordner
 ///     ├── Indexes/<id>.json   Analyse-Index pro Modul
 ///     ├── Progress/<id>.json  Lernfortschritt pro Modul (Themen, Lernkarten, Aufgaben)
 ///     ├── Plans/<id>.json     Eigene Notizen + Termine pro Modul
@@ -16,6 +17,8 @@ struct AppSupportPaths: Sendable {
     var graphFile: URL { base.appending(path: "graph.json") }
     var bookmarksFile: URL { base.appending(path: "bookmarks.json") }
     var settingsFile: URL { base.appending(path: "settings.json") }
+    /// Gemerkte Bubble-IDs getrennter Uni-Ordner (`DetachedFolders`).
+    var detachedFile: URL { base.appending(path: "detached.json") }
     var indexesDirectory: URL { base.appending(path: "Indexes", directoryHint: .isDirectory) }
     var cacheDirectory: URL { base.appending(path: "Cache", directoryHint: .isDirectory) }
     var progressDirectory: URL { base.appending(path: "Progress", directoryHint: .isDirectory) }
