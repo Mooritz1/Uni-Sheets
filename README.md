@@ -44,6 +44,8 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | Bereich | Funktion |
 |---|---|
 | **Bubble-Graph** | Eigenes Bubble-Netzwerk, Verbindungen mit leichter Schwingung, Bubbles frei verschiebbar (Position wird gemerkt), Eltern ziehen Unter-Bubbles federnd mit, Zoom-Übergang beim Öffnen, Haupt-Bubble = Uni-Ordner |
+| **Zoom auf dem Start-Canvas** | Mausrad zoomt zur Mausposition (30–250 %), Ziehen auf freier Fläche verschiebt die Ansicht, Leiste unten rechts mit −, +, 100 % und „Alles zeigen“, Strg/⌘ + / − / 0, Zoomstufe wird gemerkt. macOS zusätzlich: Pinch zum Zoomen, Wischen mit zwei Fingern zum Verschieben |
+| **Zurücksetzen** | „Uni-Ordner trennen“ (Rechtsklick auf die Haupt-Bubble oder Einstellungen): Verknüpfung lösen, Analysen und Lernstand bleiben gespeichert und sind beim erneuten Verknüpfen desselben Ordners wieder da. „App komplett zurücksetzen“ (Einstellungen): löscht alle Daten der App und startet neu. Deine Dateien bleiben immer unverändert |
 | **Ordnerverknüpfung** | Manuell oder per Auto-Scan mit echten Ordnern/Dateien verknüpfen, Rechtsklick legt neue (virtuelle oder verknüpfte) Bubbles an, Semester/Module werden erkannt, fehlende Ordner bleiben als „fehlt“ markiert, Live-Überwachung neuer Dateien |
 | **Navigation** | Durchgängige Breadcrumb-Leiste (`Uni-Sheets › Inhalt › 5. Semester › Modul`), Zurück per Tastenkürzel, Sammel-Bubble „Dateien“ |
 | **Offline-Analyse** | PDF-Text mit Schriftgrößen-Hierarchie für Überschriften und Themen, OCR für Scans und Bilder, Schlüsselbegriffe (TF-IDF/TextRank), Definitionen, Formeln, Stichpunkte je Thema, PPTX/DOCX als Fallback, automatische Erkennung strukturierter (VL1, Vorlesung 2 …) und unstrukturierter Module |
@@ -53,7 +55,7 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Lernzettel** | Kapitel mit Kurzfassungen, Formelsammlung, Begriffe, Klausur-Schwerpunkte, Übungen mit Aufgaben-Gliederung, Klausurhinweise, Inhaltsverzeichnis, Fortschritt je Thema, Markdown-Export |
 | **Lernkarten** | Karten aus Begriffen und benannten Formeln, Wiederholung nach dem Leitner-System (1/3/7/16/35 Tage) |
 | **Learning Timer** | Frei wählbare Lern- und Pausenzeit, optional lange Pause, Signal visuell (Fenster hellt auf), akustisch oder audiovisuell, kompakte Anzeige mit Pause/Play/Skip |
-| **Einstellungen** | Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien |
+| **Einstellungen** | Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
 | **Fehlerberichte** | Bei Fehlern fragt die App, ob ein **anonymer** Bericht erstellt werden soll (ohne Pfade, Dateinamen, Modulnamen, E-Mail-Adressen). Er öffnet sich als vorbefülltes GitHub-Ticket oder wird als Datei gespeichert. Es wird nie automatisch etwas gesendet |
 | **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optionale Feinpolitur durch Apples lokales Modell (FoundationModels), Export direkt in den Apple Kalender |
 

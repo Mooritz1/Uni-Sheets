@@ -5,12 +5,14 @@ enum BubbleEditRequest: Identifiable, Equatable {
     case createVirtual(parentID: UUID)
     case rename(nodeID: UUID)
     case confirmRemove(nodeID: UUID)
+    case confirmDetach(nodeID: UUID)
 
     var id: String {
         switch self {
         case .createVirtual(let id): "create-\(id)"
         case .rename(let id): "rename-\(id)"
         case .confirmRemove(let id): "remove-\(id)"
+        case .confirmDetach(let id): "detach-\(id)"
         }
     }
 }
@@ -40,7 +42,9 @@ struct BubbleContextMenu: View {
             // Haupt-Bubble: umbenennbar und direkt mit dem Uni-Ordner verknüpfbar.
             Button("Umbenennen…") { editor.request = .rename(nodeID: node.id) }
             Button(node.isVirtual ? "Uni-Ordner verknüpfen…" : "Anderen Uni-Ordner wählen…") { relink(.folder) }
-            if !node.isVirtual {
+            if node.link?.target == .folder {
+                Button("Uni-Ordner trennen …") { editor.request = .confirmDetach(nodeID: node.id) }
+            } else if !node.isVirtual {
                 Button("Verknüpfung entfernen") { model.unlink(node.id) }
             }
         }
@@ -134,6 +138,27 @@ struct BubbleEditingDialogs: ViewModifier {
             } message: {
                 Text("Die Bubble und ihre Unter-Bubbles werden aus der App entfernt. Deine Dateien im Finder bleiben unverändert.")
             }
+            .confirmationDialog(
+                ResetTexts.detachTitle,
+                isPresented: Binding(
+                    get: { if case .confirmDetach = editor.request { true } else { false } },
+                    set: { if !$0 { editor.request = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button(ResetTexts.detachButton) {
+                    if case .confirmDetach(let id) = editor.request { model.detachFolder(id) }
+                    editor.request = nil
+                }
+            } message: {
+                Text(detachMessage)
+            }
+    }
+
+    private var detachMessage: String {
+        if case .confirmDetach(let id) = editor.request, let node = model.graph[id] {
+            return ResetTexts.detachMessage(node.title)
+        }
+        return ResetTexts.detachMessage("Uni-Ordner")
     }
 
     private var removeTitle: String {
@@ -209,8 +234,25 @@ private struct TextInputSheet: View {
         switch request {
         case .createVirtual(let parentID): model.createVirtualBubble(named: text, kind: kind, under: parentID)
         case .rename(let id): model.rename(id, to: text)
-        case .confirmRemove: break
+        case .confirmRemove, .confirmDetach: break
         }
         dismiss()
     }
+}
+
+/// Texte der Rückfragen zu „Uni-Ordner trennen“ und „App komplett zurücksetzen“.
+/// Gleiche Texte wie unter Windows (`windows/src/renderer/lib/reset.ts`).
+enum ResetTexts {
+    static let detachTitle = "Uni-Ordner trennen?"
+    static let detachButton = "Trennen"
+    static func detachMessage(_ title: String) -> String {
+        "Die Verknüpfung mit „\(title)“ wird gelöst und die automatisch erzeugten Bubbles verschwinden vom Canvas. "
+            + "Analysen, Lernkarten-Stand und Planung bleiben gespeichert: Verknüpfst du denselben Ordner später wieder, ist alles wieder da. "
+            + "Deine Dateien im Ordner bleiben unverändert."
+    }
+
+    static let resetTitle = "Uni-Sheets komplett zurücksetzen?"
+    static let resetButton = "Alles löschen"
+    static let resetMessage = "Alle Bubbles, Verknüpfungen, Analysen, Lernkarten-Stand, Termine, Notizen und Einstellungen werden gelöscht. "
+        + "Das lässt sich nicht rückgängig machen. Deine Dateien in den Uni-Ordnern bleiben unverändert. Die App startet danach neu."
 }

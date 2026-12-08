@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Start-Canvas: frei schwebende Glas-Pillen mit Feder-Physik.
@@ -8,13 +9,28 @@ import SwiftUI
 /// - Unten links „App-Einstellungen“.
 /// - Jede Bubble ist per Klicken + Halten frei verschiebbar und bleibt dort liegen (gespeichert);
 ///   Unter-Bubbles folgen ihrer Eltern-Bubble federnd, Bubbles weichen einander sanft aus.
+/// - Zoom: Mausrad, Pinch oder ⌘+ / ⌘− / ⌘0 (zur Mausposition, 30–250 %); Ziehen auf freier Fläche
+///   oder Zwei-Finger-Wischen verschiebt die Ansicht. Timer, Einstellungen und Titel bleiben fest.
 struct StartCanvasView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.themeContext) private var theme
+    @Environment(BubbleEditCoordinator.self) private var editor
     @State private var simulation = CanvasSimulation()
     @State private var measured: [CanvasKey: CGSize] = [:]
     @State private var grabOffsets: [CanvasKey: CGVector] = [:]
     @State private var showsFiles = false
+
+    // Zoom & Verschieben
+    @State private var viewport = CanvasViewport.identity
+    @State private var viewportRestored = false
+    @State private var panOrigin: CGVector?
+    @State private var pinchOrigin: CanvasViewport?
+    @State private var saveViewTask: Task<Void, Never>?
+    @State private var scrollMonitor: Any?
+    @State private var hostWindow: NSWindow?
+    @State private var currentSize: CGSize = .zero
+    /// Rahmen des Canvas im Fenster (SwiftUI-„global“, Ursprung oben links).
+    @State private var canvasFrame: CGRect = .zero
 
     private static let space = "canvas"
 
@@ -30,53 +46,100 @@ struct StartCanvasView: View {
             }
             .frame(width: size.width, height: size.height)
             .coordinateSpace(.named(Self.space))
+            .background(WindowReader { window in if hostWindow !== window { hostWindow = window } })
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvasFrame = $0 }
+            .simultaneousGesture(pinchGesture(size: size))
             .onAppear {
                 simulation.setMotion(reduced: theme.reduceMotion, idle: model.settings.canvasIdleMotion)
                 configure(scene: scene, size: size)
+                currentSize = size
+                restoreViewport(size: size)
+                installScrollMonitor()
             }
             .onChange(of: LayoutInput(scene: scene, size: size, measured: measured)) { _, input in
                 configure(scene: input.scene, size: input.size)
             }
+            .onChange(of: size) { _, newSize in
+                currentSize = newSize
+                restoreViewport(size: newSize)
+            }
             .onChange(of: MotionInput(reduced: theme.reduceMotion, idle: model.settings.canvasIdleMotion)) { _, motion in
                 simulation.setMotion(reduced: motion.reduced, idle: motion.idle)
             }
-            .onDisappear { simulation.stop() }
+            .onDisappear {
+                simulation.stop()
+                removeScrollMonitor()
+            }
         }
     }
 
     // MARK: Bubbles
 
+    /// Timer und Einstellungen bleiben beim Zoomen an ihrer Bildschirmstelle.
+    private static func isFixed(_ item: CanvasScene.Item) -> Bool {
+        item.role == .timer || item.role == .settings
+    }
+
     /// Alle Ebenen des Canvas. `time` ≠ nil → leichtes Schweben (rein zeitabhängig, bildschirmsynchron).
     @ViewBuilder
     private func layers(scene: CanvasScene, size: CGSize, time: Double?) -> some View {
             ZStack {
-                ConnectionLayer(simulation: simulation, hairline: theme.hairline, time: time)
-                    .allowsHitTesting(false)
+                // Freie Fläche: Ziehen verschiebt die Ansicht, Rechtsklick bietet Zoom-Befehle.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(panGesture())
+                    .contextMenu { backgroundMenu(scene: scene, size: size) }
+
+                // Zoom-Ebene: Linien, Haupt-Bubble, Unter-Bubbles, „Dateien“.
+                ZStack {
+                    ConnectionLayer(simulation: simulation, hairline: theme.hairline, time: time)
+                        .allowsHitTesting(false)
+
+                    ForEach(scene.items.filter { !Self.isFixed($0) }) { item in
+                        bubble(item, scene: scene, size: size, time: time)
+                    }
+
+                    if let main = scene.mainKey, let mainPoint = simulation.position(of: main),
+                       let documents = model.graph.systemNode(.documents), documents.isVirtual,
+                       documents.childIDs.isEmpty {
+                        LinkFolderPrompt(nodeID: documents.id)
+                            .position(x: mainPoint.x, y: mainPoint.y + 64)
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(viewport.zoom, anchor: .topLeading)
+                .offset(x: viewport.pan.dx, y: viewport.pan.dy)
 
                 Text("Uni-Sheets")
                     .font(.system(size: 40, weight: .semibold))
                     .tracking(-0.6)
                     .ambientGlow()
                     .position(x: size.width / 2, y: CanvasLayout.titleCenterY)
+                    .allowsHitTesting(false)
                     .accessibilityAddTraits(.isHeader)
 
-                ForEach(scene.items) { item in
-                    itemView(item, scene: scene, canvasSize: size)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { measured[item.key] = $0 }
-                        .position(displayPosition(of: item.key, scene: scene, size: size, time: time))
-                        .opacity(simulation.position(of: item.key) == nil ? 0 : 1)
-                        .gesture(dragGesture(for: item, canvasSize: size))
-                        .zIndex(simulation.isDragged(item.key) ? 10 : (item.role == .main ? 2 : 1))
+                ForEach(scene.items.filter(Self.isFixed)) { item in
+                    bubble(item, scene: scene, size: size, time: time)
                 }
 
-                if let main = scene.mainKey, let mainPoint = simulation.position(of: main),
-                   let documents = model.graph.systemNode(.documents), documents.isVirtual,
-                   documents.childIDs.isEmpty {
-                    LinkFolderPrompt(nodeID: documents.id)
-                        .position(x: mainPoint.x, y: mainPoint.y + 64)
-                }
+                ZoomBar(zoom: viewport.zoom,
+                        zoomIn: { zoom(by: CanvasViewport.step, size: size) },
+                        zoomOut: { zoom(by: 1 / CanvasViewport.step, size: size) },
+                        reset: { setViewport(.identity, size: size) },
+                        fit: { fitAll(scene: scene, size: size) })
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         .frame(width: size.width, height: size.height)
+    }
+
+    private func bubble(_ item: CanvasScene.Item, scene: CanvasScene, size: CGSize, time: Double?) -> some View {
+        itemView(item, scene: scene, canvasSize: size)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { measured[item.key] = $0 }
+            .position(displayPosition(of: item.key, scene: scene, size: size, time: time))
+            .opacity(simulation.position(of: item.key) == nil ? 0 : 1)
+            .gesture(dragGesture(for: item, canvasSize: size))
+            .zIndex(simulation.isDragged(item.key) ? 10 : (item.role == .main ? 2 : 1))
     }
 
     private func displayPosition(of key: CanvasKey, scene: CanvasScene, size: CGSize, time: Double?) -> CGPoint {
@@ -94,9 +157,9 @@ struct StartCanvasView: View {
         case .timer:
             if let node = item.nodeID.flatMap({ model.graph[$0] }) {
                 GlassOrb(title: node.title, symbol: node.symbol, size: item.pillSize, isLifted: lifted)
-                    .onTapGesture { open(node.id, key: item.key, canvasSize: canvasSize) }
+                    .onTapGesture { open(node.id, item: item, canvasSize: canvasSize) }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { open(node.id, key: item.key, canvasSize: canvasSize) }
+                    .accessibilityAction { open(node.id, item: item, canvasSize: canvasSize) }
                     // Start-Symbol ▷ direkt an der Timer-Bubble.
                     .overlay(alignment: .bottomTrailing) {
                         TimerStartButton(height: 34)
@@ -114,7 +177,7 @@ struct StartCanvasView: View {
                 .popover(isPresented: $showsFiles, arrowEdge: .bottom) {
                     LooseFilesList(fileIDs: scene.looseFileIDs) { id in
                         showsFiles = false
-                        open(id, key: item.key, canvasSize: canvasSize)
+                        open(id, item: item, canvasSize: canvasSize)
                     }
                 }
                 .contextMenu { canvasMenu(for: item) }
@@ -122,11 +185,11 @@ struct StartCanvasView: View {
             if let node = item.nodeID.flatMap({ model.graph[$0] }) {
                 GlassOrb(title: node.title, symbol: node.symbol, size: item.pillSize,
                           badge: badge(for: node), isDimmed: node.isMissing, isLifted: lifted)
-                    .onTapGesture { open(node.id, key: item.key, canvasSize: canvasSize) }
+                    .onTapGesture { open(node.id, item: item, canvasSize: canvasSize) }
                     .help(node.helpText)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(node.title)
-                    .accessibilityAction { open(node.id, key: item.key, canvasSize: canvasSize) }
+                    .accessibilityAction { open(node.id, item: item, canvasSize: canvasSize) }
                     .contextMenu { canvasMenu(for: item) }
             }
         }
@@ -149,31 +212,46 @@ struct StartCanvasView: View {
             .disabled(item.savedPosition == nil)
     }
 
+    /// Rechtsklick auf die freie Fläche.
+    @ViewBuilder
+    private func backgroundMenu(scene: CanvasScene, size: CGSize) -> some View {
+        Button("Alle Bubbles zeigen") { fitAll(scene: scene, size: size) }
+        Button("Zoom auf 100 %") { setViewport(.identity, size: size) }
+        if let documents = model.graph.systemNode(.documents), documents.link?.target == .folder {
+            Divider()
+            Button("Uni-Ordner trennen …") { editor.request = .confirmDetach(nodeID: documents.id) }
+        }
+    }
+
     private func badge(for node: BubbleNode) -> GlassPill.Badge {
         if model.scanningNodeIDs.contains(node.id) { return .scanning }
         if node.isMissing { return .missing }
         return .none
     }
 
-    private func open(_ id: UUID, key: CanvasKey, canvasSize: CGSize) {
-        guard let point = simulation.position(of: key), canvasSize.width > 0, canvasSize.height > 0 else {
+    private func open(_ id: UUID, item: CanvasScene.Item, canvasSize: CGSize) {
+        guard let world = simulation.position(of: item.key), canvasSize.width > 0, canvasSize.height > 0 else {
             model.open(id)
             return
         }
+        let point = Self.isFixed(item) ? world : viewport.toScreen(world)
         model.open(id, from: CanvasPoint(x: point.x / canvasSize.width, y: point.y / canvasSize.height))
     }
 
     // MARK: Ziehen
 
     private func dragGesture(for item: CanvasScene.Item, canvasSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
+        // Gesten liefern Bildschirmpunkte; Bubbles in der Zoom-Ebene rechnen in Weltkoordinaten.
+        let local: (CGPoint) -> CGPoint = { Self.isFixed(item) ? $0 : viewport.toWorld($0) }
+        return DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
             .onChanged { value in
+                let start = local(value.startLocation)
                 if grabOffsets[item.key] == nil {
-                    let center = simulation.position(of: item.key) ?? value.startLocation
-                    grabOffsets[item.key] = center - value.startLocation
+                    let center = simulation.position(of: item.key) ?? start
+                    grabOffsets[item.key] = center - start
                     simulation.beginDrag(item.key)
                 }
-                simulation.drag(item.key, to: value.location + (grabOffsets[item.key] ?? .zero))
+                simulation.drag(item.key, to: local(value.location) + (grabOffsets[item.key] ?? .zero))
             }
             .onEnded { _ in
                 grabOffsets[item.key] = nil
@@ -201,6 +279,125 @@ struct StartCanvasView: View {
         case .node(let id): model.setCanvasPosition(id, to: nil)
         case .looseFiles: model.settings.canvasLooseFilesOffset = nil
         }
+    }
+
+    // MARK: Zoom & Verschieben
+
+    private func panGesture() -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                let origin = panOrigin ?? viewport.pan
+                panOrigin = origin
+                viewport.pan = CGVector(dx: origin.dx + value.translation.width, dy: origin.dy + value.translation.height)
+            }
+            .onEnded { _ in
+                panOrigin = nil
+                scheduleViewportSave()
+            }
+    }
+
+    private func pinchGesture(size: CGSize) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let origin = pinchOrigin ?? viewport
+                pinchOrigin = origin
+                let anchor = CGPoint(x: value.startAnchor.x * size.width, y: value.startAnchor.y * size.height)
+                viewport = origin.zoomed(by: value.magnification, at: anchor)
+            }
+            .onEnded { _ in
+                pinchOrigin = nil
+                scheduleViewportSave()
+            }
+    }
+
+    /// Zoom per Knopf oder Tastatur: um die Fenstermitte.
+    private func zoom(by factor: CGFloat, size: CGSize) {
+        setViewport(viewport.zoomed(by: factor, at: CGPoint(x: size.width / 2, y: size.height / 2)), size: size)
+    }
+
+    private func setViewport(_ new: CanvasViewport, size: CGSize) {
+        withAnimation(theme.reduceMotion ? nil : .smooth(duration: 0.25)) { viewport = new }
+        scheduleViewportSave()
+    }
+
+    /// „Alles zeigen“: alle Bubbles der Zoom-Ebene einpassen (höchstens 100 %).
+    private func fitAll(scene: CanvasScene, size: CGSize) {
+        var bounds: CGRect?
+        for item in scene.items where !Self.isFixed(item) {
+            guard let p = simulation.position(of: item.key) else { continue }
+            let half = measured[item.key].map { CGSize(width: $0.width / 2, height: $0.height / 2) }
+                ?? CanvasLayout.estimatedHalfSize(title: item.title, size: item.pillSize)
+            let rect = CGRect(x: p.x - half.width, y: p.y - half.height, width: half.width * 2, height: half.height * 2)
+            bounds = bounds?.union(rect) ?? rect
+        }
+        guard let bounds else { setViewport(.identity, size: size); return }
+        setViewport(.fit(bounds, in: size), size: size)
+    }
+
+    /// Stellt die gespeicherte Ansicht beim ersten echten Layout wieder her.
+    private func restoreViewport(size: CGSize) {
+        guard !viewportRestored, size.width > 0, size.height > 0 else { return }
+        viewportRestored = true
+        viewport = CanvasViewport(restoring: model.settings.canvasView, in: size)
+    }
+
+    private func scheduleViewportSave() {
+        saveViewTask?.cancel()
+        saveViewTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, currentSize.width > 0 else { return }
+            let stored = viewport == .identity ? nil : viewport.stored(in: currentSize)
+            if model.settings.canvasView != stored { model.settings.canvasView = stored }
+        }
+    }
+
+    /// Mausrad zoomt zur Mausposition; Trackpad-Wischen verschiebt (mit ⌘ zoomt es).
+    /// ⌘+ / ⌘− / ⌘0 zoomen, solange der Canvas im Fenster vorne ist.
+    private func installScrollMonitor() {
+        guard scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown]) { event in
+            // Nur Sendable-Werte in den Main Actor geben (Monitore laufen auf dem Main Thread).
+            let input = CanvasInputEvent(event)
+            let consumed = MainActor.assumeIsolated { handle(input) }
+            return consumed ? nil : event
+        }
+    }
+
+    private func removeScrollMonitor() {
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        scrollMonitor = nil
+    }
+
+    /// Verarbeitet Mausrad/Tastatur; `true` = Ereignis verbraucht.
+    private func handle(_ input: CanvasInputEvent) -> Bool {
+        guard let window = hostWindow, input.windowNumber == window.windowNumber, currentSize.width > 0 else { return false }
+        if input.isKeyDown { return handleZoomKey(input, window: window) }
+        guard let content = window.contentView else { return false }
+        var p = content.convert(input.locationInWindow, from: nil)
+        if !content.isFlipped { p.y = content.bounds.height - p.y }
+        let canvas = canvasFrame
+        guard canvas.width > 0, canvas.contains(p) else { return false }
+        let at = CGPoint(x: p.x - canvas.minX, y: p.y - canvas.minY)
+        if input.hasPreciseDeltas && !input.command {
+            viewport.pan = CGVector(dx: viewport.pan.dx + input.deltaX, dy: viewport.pan.dy + input.deltaY)
+        } else {
+            let dy = max(-300, min(300, input.deltaY * (input.hasPreciseDeltas ? 1 : 12)))
+            viewport = viewport.zoomed(by: exp(dy * 0.0015), at: at)
+        }
+        scheduleViewportSave()
+        return true
+    }
+
+    private func handleZoomKey(_ input: CanvasInputEvent, window: NSWindow) -> Bool {
+        guard input.command, !input.option, !input.control else { return false }
+        if window.firstResponder is NSTextView { return false }
+        switch input.characters {
+        case "+", "=": zoom(by: CanvasViewport.step, size: currentSize)
+        case "-": zoom(by: 1 / CanvasViewport.step, size: currentSize)
+        case "0" where !input.shift: setViewport(.identity, size: currentSize)
+        default: return false
+        }
+        return true
     }
 
     // MARK: Layout → Physik
@@ -234,6 +431,97 @@ struct StartCanvasView: View {
     private struct MotionInput: Equatable {
         var reduced: Bool
         var idle: Bool
+    }
+}
+
+// MARK: - Zoom-Leiste
+
+/// Leiste unten rechts: − / Zoomstufe (Klick = 100 %) / + / „Alles zeigen“.
+private struct ZoomBar: View {
+    var zoom: CGFloat
+    var zoomIn: () -> Void
+    var zoomOut: () -> Void
+    var reset: () -> Void
+    var fit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button(action: zoomOut) { Image(systemName: "minus").frame(width: 22, height: 22) }
+                .help("Verkleinern (⌘−)")
+                .accessibilityLabel("Verkleinern")
+            Button(action: reset) {
+                Text("\(Int((zoom * 100).rounded())) %")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .frame(minWidth: 46, minHeight: 22)
+            }
+            .help("Auf 100 % (⌘0)")
+            Button(action: zoomIn) { Image(systemName: "plus").frame(width: 22, height: 22) }
+                .help("Vergrößern (⌘+)")
+                .accessibilityLabel("Vergrößern")
+            Divider().frame(height: 16)
+            Button("Alles zeigen", action: fit)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 6)
+                .frame(minHeight: 22)
+                .help("Alle Bubbles zeigen")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .glassCapsule(interactive: true)
+    }
+}
+
+/// Die Teile eines `NSEvent`, die der Canvas braucht (Sendable, damit sie in den Main Actor dürfen).
+private struct CanvasInputEvent: Sendable {
+    var isKeyDown: Bool
+    var windowNumber: Int
+    var locationInWindow: CGPoint
+    var deltaX: CGFloat
+    var deltaY: CGFloat
+    var hasPreciseDeltas: Bool
+    var command: Bool
+    var shift: Bool
+    var option: Bool
+    var control: Bool
+    var characters: String
+
+    init(_ event: NSEvent) {
+        isKeyDown = event.type == .keyDown
+        windowNumber = event.windowNumber
+        locationInWindow = event.locationInWindow
+        deltaX = isKeyDown ? 0 : event.scrollingDeltaX
+        deltaY = isKeyDown ? 0 : event.scrollingDeltaY
+        hasPreciseDeltas = isKeyDown ? false : event.hasPreciseScrollingDeltas
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        command = flags.contains(.command)
+        shift = flags.contains(.shift)
+        option = flags.contains(.option)
+        control = flags.contains(.control)
+        characters = isKeyDown ? (event.charactersIgnoringModifiers ?? "") : ""
+    }
+}
+
+/// Liefert das Fenster, in dem die View liegt (für den Scroll-Monitor).
+private struct WindowReader: NSViewRepresentable {
+    var onChange: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> TrackingView {
+        let view = TrackingView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: TrackingView, context: Context) {
+        nsView.onChange = onChange
+    }
+
+    final class TrackingView: NSView {
+        var onChange: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onChange?(window)
+        }
     }
 }
 

@@ -31,11 +31,12 @@ Gilt für jede KI, die an Uni-Sheets arbeitet (Claude, Gemini, Codex …). Diese
 - **Unveränderte Dateien werden nie erneut gelesen** (Größe + Änderungsdatum gegen den Index). „Alle Dateien analysieren“, Start-Nachlesen und die Live-Überwachung lesen nur neue oder geänderte Dateien. Nur „Modul neu analysieren“ erzwingt ein komplettes Neulesen. Speicherverbrauch niedrig halten (Dateien nacheinander, Ressourcen pro Datei freigeben).
 
 ## 7. Prüfen und Bauen
-- macOS: `./scripts/install_local.sh --test` (nur auf Moritz' Mac; der Cloud-Container hat kein Swift). Tests dürfen gegen echte lokale Daten laufen, das ist gewollt. Haupt-Checkout am Mac nicht umschalten, in einem `git worktree` unter `/tmp` testen. Installiert ist immer nur der aktuellste Build in `/Applications`.
+- macOS: `./scripts/install_local.sh --test` (nur auf Moritz' Mac; der Cloud-Container und Timos Windows-PC haben kein Swift). Swift-Code, der ohne Compiler entstanden ist, als Übergabe an Moritz eintragen. Tests dürfen gegen echte lokale Daten laufen, das ist gewollt. Haupt-Checkout am Mac nicht umschalten, in einem `git worktree` unter `/tmp` testen. Installiert ist immer nur der aktuellste Build in `/Applications`.
 - Windows: in `windows/` `npm ci`, `npm run typecheck`, `npm test`, `npm run build`; E2E `SHOTS=/tmp/shots xvfb-run -a node e2e/smoke.cjs`; Installer `npm run dist:win` nur auf Windows/CI.
 - Nicht Geprüftes immer ehrlich als „nicht verifiziert“ melden.
 
 ## 8. Zusammenarbeit
+- Zwei Menschen, zwei KIs: **Moritz** (Inhaber, macOS) und **Timo** (Windows) arbeiten jeweils mit ihrer eigenen KI. **Die md-Dateien sind der Kommunikationskanal** (Moritz, 2026-12-08): Jede KI hält `PROGRESS.md`, `README.md` und diese Datei aktuell und trägt **alle** Änderungen ein. Vor Arbeitsbeginn `git pull` und in `PROGRESS.md` den Abschnitt „Übergaben zwischen Mac und Windows“ lesen; was die andere Seite prüfen oder entscheiden muss, dort eintragen und Erledigtes abhaken.
 - Moritz schreibt Deutsch; Antworten, Commit-Texte und Doku auf Deutsch.
 - Vor größeren UI-/Interaktionsentscheidungen kurze, gezielte Rückfragen zu Design und Layout, dann umsetzen. Gemini (MCP `gemini`), falls verfügbar, als Zweitmeinung für Architektur und Review nutzen.
 - Nur ein Thread hält offene Aufgaben; abgeschlossene Threads beenden.

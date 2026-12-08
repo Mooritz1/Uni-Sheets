@@ -99,6 +99,8 @@ struct AppSettings: Codable, Sendable, Equatable {
     var canvasShowsLooseFiles: Bool = true
     /// Abgelegte Position der „Dateien“-Bubble als Versatz (pt) zur Haupt-Bubble; `nil` = automatisch.
     var canvasLooseFilesOffset: CanvasPoint?
+    /// Zoom und Ausschnitt des Start-Canvas; `nil` = 100 %, unverschoben.
+    var canvasView: CanvasViewState?
     var timer = TimerSettings()
     /// Neu hinzugefügte Dateien automatisch im Hintergrund analysieren.
     var liveSyncEnabled: Bool = true
@@ -133,6 +135,7 @@ struct AppSettings: Codable, Sendable, Equatable {
         canvasIdleMotion = try c.decodeIfPresent(Bool.self, forKey: .canvasIdleMotion) ?? d.canvasIdleMotion
         canvasShowsLooseFiles = try c.decodeIfPresent(Bool.self, forKey: .canvasShowsLooseFiles) ?? d.canvasShowsLooseFiles
         canvasLooseFilesOffset = try c.decodeIfPresent(CanvasPoint.self, forKey: .canvasLooseFilesOffset)
+        canvasView = try c.decodeIfPresent(CanvasViewState.self, forKey: .canvasView)
         timer = try c.decodeIfPresent(TimerSettings.self, forKey: .timer) ?? d.timer
         liveSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveSyncEnabled) ?? d.liveSyncEnabled
         useLocalAIIfAvailable = try c.decodeIfPresent(Bool.self, forKey: .useLocalAIIfAvailable) ?? d.useLocalAIIfAvailable
