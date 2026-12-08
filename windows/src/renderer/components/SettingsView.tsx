@@ -41,7 +41,7 @@ export function SettingsView() {
         <h3>Analyse & Sync</h3>
         {check("Live-Überwachung der verknüpften Ordner", "liveSyncEnabled", "Neue Dateien werden automatisch analysiert")}
         {check("Notizen und Lernzettel erzeugen", "aiNotesEnabled")}
-        <div className="line"><span>Alle Dateien jetzt analysieren<div className="small muted">Liest alle Module komplett neu ein (inkl. OCR für Scans)</div></span>
+        <div className="line"><span>Alle Dateien jetzt analysieren<div className="small muted">Analysiert neue und geänderte Dateien aller Module (inkl. OCR für Scans), unveränderte werden übersprungen</div></span>
           <button className="btn" disabled={app.overall.running} onClick={() => void api.analyzeEverything()}>{app.overall.running ? "läuft …" : "Starten"}</button></div>
       </div>
       <div className="group glass-card">
