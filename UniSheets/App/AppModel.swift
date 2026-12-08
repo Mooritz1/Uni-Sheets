@@ -440,10 +440,20 @@ final class AppModel {
                detached.dropReused(rootPath: rootPath, isInGraph: { graph[$0] != nil }) {
                 scheduleSave(.detached)
             }
+            // Wegen versteckter Einträge entfernte Bubbles: Analysen und Lernstand bleiben als Dateien liegen
+            // (wie beim Trennen), nur Warteschlange und Cache werden geleert.
+            if !report.removed.isEmpty {
+                for id in report.removed {
+                    pendingAnalysis[id] = nil
+                    analysis.forget(id)
+                }
+                if graph[currentNodeID] == nil { currentNodeID = nodeID }
+                history.removeAll { graph[$0] == nil }
+            }
             for (moduleID, mode) in report.modules { pendingAnalysis[moduleID] = mode }
             analysis.drainPending()
             if !report.isEmpty || !report.modules.isEmpty { scheduleSave(.graph) }
-            logger.info("Sync \(node.title, privacy: .private): +\(report.added.count) ~\(report.updated.count) -\(report.missing.count)")
+            logger.info("Sync \(node.title, privacy: .private): +\(report.added.count) ~\(report.updated.count) -\(report.missing.count) x\(report.removed.count)")
         } catch {
             self.report(error, title: "Ordner konnte nicht gelesen werden")
         }

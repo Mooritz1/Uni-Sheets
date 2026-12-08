@@ -179,6 +179,8 @@ export interface ScannedItem {
   isDirectory: boolean;
   fileType: DocumentFileType | null;
   children: ScannedItem[];
+  /** Nur an der Scan-Wurzel: relative Pfade übersprungener versteckter Einträge (z. B. versteckte Junctions). */
+  hiddenPaths?: string[];
 }
 
 export interface AnalysisPhase {

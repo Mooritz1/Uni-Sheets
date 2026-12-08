@@ -8,6 +8,8 @@ struct BubbleGridView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.themeContext) private var theme
     @State private var appeared = false
+    /// Höhe der oberen Leiste (`BreadcrumbBar` samt Abstand), unter der das Raster beginnt.
+    static let topBarHeight: CGFloat = 64
 
     var body: some View {
         let children = Self.ordered(model.graph.sortedChildren(of: node.id))
@@ -33,12 +35,16 @@ struct BubbleGridView: View {
                         .frame(maxWidth: 980)
                     }
                 }
-                .padding(.top, 84)
+                .padding(.top, 20)
                 .padding(.bottom, 120)
                 .padding(.horizontal, Theme.Spacing.xl)
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.automatic)
+            // Eigene Zeile für die Leiste oben (Pfad, Timer): Der Inhalt beginnt darunter und scrollt nicht
+            // unter die Pillen, damit die erste Bubble-Reihe nie verdeckt wird (wie in der Windows-App).
+            .clipped()
+            .padding(.top, Self.topBarHeight)
             .contextMenu { BubbleContextMenu(node: node) }
 
             if let settingsNode = model.graph.systemNode(.settings) {

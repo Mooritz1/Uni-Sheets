@@ -214,8 +214,10 @@ export class AppService implements Omit<Api, never> {
         this.store.write("Detached.json", this.detached);
       }
       for (const [mid, mode] of Object.entries(rep.modules)) this.analysis.enqueue(mid, { mode });
-      if (rep.added.length || rep.updated.length || rep.missing.length) this.pushGraph();
-      this.logs.add("info", `Sync: +${rep.added.length} ~${rep.updated.length} -${rep.missing.length}`);
+      // Wegen versteckter Einträge entfernte Bubbles: Analysen/Lernstand bleiben als Dateien liegen (wie beim Trennen).
+      for (const r of rep.removed) delete this.phases[r];
+      if (rep.added.length || rep.updated.length || rep.missing.length || rep.removed.length) this.pushGraph();
+      this.logs.add("info", `Sync: +${rep.added.length} ~${rep.updated.length} -${rep.missing.length} x${rep.removed.length}`);
     } catch (e: any) {
       this.logs.add("error", `Sync fehlgeschlagen: ${e?.message ?? e}`);
       this.alert("Ordner konnte nicht gelesen werden", "Bitte Zugriffsrechte prüfen.");
