@@ -180,12 +180,12 @@ export class AppService implements Omit<Api, never> {
     if (!res) return;
     // Analysen, Planung und Lernstand bleiben als Dateien liegen (je ID) und passen nach erneutem Verknüpfen wieder.
     for (const r of res.removed) delete this.phases[r];
-    this.detached = rememberDetached(this.detached, res.rootPath, res.remembered);
+    this.detached = rememberDetached(this.detached, res.remembered);
     this.store.write("Detached.json", this.detached);
     this.restartWatchers();
     this.pushGraph();
     this.flush();
-    this.logs.add("info", `Uni-Ordner getrennt: ${res.removed.length} Bubbles entfernt, ${Object.keys(res.remembered).length} IDs gemerkt`);
+    this.logs.add("info", `Uni-Ordner getrennt: ${res.removed.length} Bubbles entfernt, ${Object.values(res.remembered).reduce((s, m) => s + Object.keys(m).length, 0)} IDs gemerkt`);
   }
   async resetApp() {
     this.resetting = true;

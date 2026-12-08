@@ -7,6 +7,7 @@ import { fitView, IDENTITY, restoreView, storeView, toWorld, type View, ZOOM_STE
 import { useApp } from "../store";
 import { promptText, showMenu } from "../ui";
 import { confirmDetach } from "../lib/reset";
+import { detachableRoots } from "../../core/detach";
 
 export function CanvasView() {
   const app = useApp();
@@ -218,7 +219,7 @@ export function CanvasView() {
       { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(node.id, "folder") },
       { sep: true },
       { label: node.link ? "Uni-Ordner wechseln …" : "Uni-Ordner verknüpfen …", onClick: () => void api.linkFolder(node.id, true) },
-      ...(node.link ? [{ label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) }] : []),
+      ...(detachableRoots(node, app.children(node.id)).length ? [{ label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) }] : []),
       { sep: true },
       { label: "Alle Bubbles zeigen", onClick: fitAll },
       { label: "Zoom auf 100 %", onClick: () => setView(IDENTITY) },
@@ -232,7 +233,7 @@ export function CanvasView() {
         className={`bubble ${i.main ? "main" : ""} ${i.missing ? "missing" : ""} ${drag.current?.key === i.key ? "dragging" : ""}`}
         style={{ width: i.r * 2, height: i.r * 2, fontSize: i.main ? 18 : i.kind === "settings" ? 10.5 : i.r < 45 ? 12 : 14, padding: i.kind === "settings" ? 4 : undefined }}
         onPointerDown={(e) => onDown(e, i)} onPointerMove={onMove} onPointerUp={(e) => onUp(e, i)}
-        onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id) })); }}>
+        onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id) })); }}>
         <div className="label">{i.kind === "timer" ? "⏱ Timer" : i.kind === "settings" ? "⚙ Einstellungen" : i.title}</div>
         {i.sub && <div className="sub">{i.sub}</div>}
         {app.scanning.includes(i.id ?? "") && <div className="sub">synchronisiert …</div>}

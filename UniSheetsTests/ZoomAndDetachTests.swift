@@ -84,7 +84,7 @@ struct DetachTests {
         let result = try #require(detached)
         #expect(graph[mathe.id] == nil)
         var store = DetachedFolders()
-        store.remember(result.remembered, rootPath: "/Users/x/Studium")
+        store.remember(try #require(result.remembered.values.first), rootPath: "/Users/x/Studium")
         // Neues Bookmark, Pfad mit anderer Schreibweise und abschließendem „/“.
         let newBookmark = UUID()
         try graph.setLink(docs, to: FinderLink(bookmarkID: newBookmark, target: .folder))
@@ -106,6 +106,18 @@ struct DetachTests {
         _ = GraphSynchronizer.merge(scan: scan(), into: docs, bookmarkID: bookmarkID, basePath: "", graph: &graph,
                                     reuse: ["1. Semester/Mathe 1": mathe.id, "Neu": mathe.id])
         #expect(graph.allNodes.count == before)
+    }
+
+    /// Alter Stand: Haupt-Bubble schon entknüpft, die erzeugten Bubbles hängen noch am Ordner.
+    @Test func detachesOrphanedGeneratedBubbles() throws {
+        var (graph, docs, bookmarkID) = try linked()
+        let mathe = try #require(graph.allNodes.first { $0.title == "Mathe 1" })
+        try graph.setLink(docs, to: nil)
+        #expect(graph.detachableBookmarks(docs) == [bookmarkID])
+        let detached = graph.detachFolder(docs)
+        let result = try #require(detached)
+        #expect(graph.children(of: docs).isEmpty)
+        #expect(result.remembered[bookmarkID]?["1. Semester/Mathe 1"] == mathe.id)
     }
 
     @Test func ignoresVirtualBubbles() throws {

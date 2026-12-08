@@ -217,7 +217,7 @@ struct StartCanvasView: View {
     private func backgroundMenu(scene: CanvasScene, size: CGSize) -> some View {
         Button("Alle Bubbles zeigen") { fitAll(scene: scene, size: size) }
         Button("Zoom auf 100 %") { setViewport(.identity, size: size) }
-        if let documents = model.graph.systemNode(.documents), documents.link?.target == .folder {
+        if let documents = model.graph.systemNode(.documents), !model.graph.detachableBookmarks(documents.id).isEmpty {
             Divider()
             Button("Uni-Ordner trennen …") { editor.request = .confirmDetach(nodeID: documents.id) }
         }

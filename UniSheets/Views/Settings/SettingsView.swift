@@ -131,9 +131,9 @@ struct SettingsView: View {
         }
     }
 
-    /// Die Haupt-Bubble, sofern sie mit einem Uni-Ordner verknüpft ist.
+    /// Die Haupt-Bubble, sofern sie (oder ihre erzeugten Unter-Bubbles) mit einem Uni-Ordner verknüpft ist.
     private var linkedDocuments: BubbleNode? {
-        guard let node = model.graph.systemNode(.documents), node.link?.target == .folder else { return nil }
+        guard let node = model.graph.systemNode(.documents), !model.graph.detachableBookmarks(node.id).isEmpty else { return nil }
         return node
     }
 

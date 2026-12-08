@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BubbleGraph, makeNode } from "../src/core/graph";
-import { detachFolder, rememberDetached, rootKey } from "../src/core/detach";
+import { detachableRoots, detachFolder, rememberDetached, rootKey } from "../src/core/detach";
 import { mergeScan } from "../src/core/sync";
 import type { ScannedItem } from "../src/core/types";
 
@@ -39,7 +39,7 @@ describe("Uni-Ordner trennen", () => {
     const regelung = Object.values(g.nodes).find((n) => n.title === "Regelungstechnik")!;
     const res = detachFolder(g, docs.id)!;
     expect(g.get(mathe.id)).toBeUndefined();
-    const store = rememberDetached({}, res.rootPath, res.remembered);
+    const store = rememberDetached({}, res.remembered);
     g.update(docs.id, { link: { rootPath: "c:/users/x/Studium/", relativePath: "", target: "folder" } });
     mergeScan(scan, docs.id, "c:/users/x/Studium/", "", g, store[rootKey("c:/users/x/Studium/")]);
     expect(g.get(mathe.id)?.title).toBe("Mathe 1");
@@ -53,6 +53,16 @@ describe("Uni-Ordner trennen", () => {
     const before = Object.keys(g.nodes).length;
     mergeScan(scan, docs.id, "C:\\Users\\x\\Studium", "", g, { "1. Semester/Mathe 1": mathe.id, "Neu": mathe.id });
     expect(Object.keys(g.nodes).length).toBe(before);
+  });
+
+  it("trennt auch, wenn nur noch die erzeugten Bubbles am Ordner hängen (alter Stand)", () => {
+    const { g, docs } = linked();
+    const mathe = Object.values(g.nodes).find((n) => n.title === "Mathe 1")!;
+    g.update(docs.id, { link: null, autoSyncEnabled: false });
+    expect(detachableRoots(g.get(docs.id), g.children(docs.id))).toEqual(["C:\\Users\\x\\Studium"]);
+    const res = detachFolder(g, docs.id)!;
+    expect(g.children(docs.id)).toEqual([]);
+    expect(rememberDetached({}, res.remembered)[rootKey("C:/Users/x/Studium")]["1. Semester/Mathe 1"]).toBe(mathe.id);
   });
 
   it("ignoriert Bubbles ohne Ordner-Verknüpfung", () => {

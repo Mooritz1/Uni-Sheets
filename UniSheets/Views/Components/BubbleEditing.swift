@@ -42,7 +42,7 @@ struct BubbleContextMenu: View {
             // Haupt-Bubble: umbenennbar und direkt mit dem Uni-Ordner verknüpfbar.
             Button("Umbenennen…") { editor.request = .rename(nodeID: node.id) }
             Button(node.isVirtual ? "Uni-Ordner verknüpfen…" : "Anderen Uni-Ordner wählen…") { relink(.folder) }
-            if node.link?.target == .folder {
+            if !model.graph.detachableBookmarks(node.id).isEmpty {
                 Button("Uni-Ordner trennen …") { editor.request = .confirmDetach(nodeID: node.id) }
             } else if !node.isVirtual {
                 Button("Verknüpfung entfernen") { model.unlink(node.id) }

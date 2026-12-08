@@ -257,10 +257,14 @@ final class AppModel {
     /// Index-, Lernstand- und Plan-Dateien bleiben liegen. Wird derselbe Ordner wieder verknüpft,
     /// gehören sie wieder zu denselben Bubbles. Dateien im Finder bleiben unverändert.
     func detachFolder(_ nodeID: UUID) {
-        guard let link = graph[nodeID]?.link, link.target == .folder else { return }
-        let rootPath = bookmarks.displayPath(for: link.bookmarkID)
+        // Pfade vor dem Trennen holen: danach werden ungenutzte Bookmarks entfernt.
+        let rootPaths = Dictionary(uniqueKeysWithValues: graph.detachableBookmarks(nodeID).compactMap { id in
+            bookmarks.displayPath(for: id).map { (id, $0) }
+        })
         guard let result = graph.detachFolder(nodeID) else { return }
-        if let rootPath { detached.remember(result.remembered, rootPath: rootPath) }
+        for (bookmarkID, ids) in result.remembered {
+            if let rootPath = rootPaths[bookmarkID] { detached.remember(ids, rootPath: rootPath) }
+        }
         if graph[currentNodeID] == nil { currentNodeID = nodeID }
         history.removeAll { graph[$0] == nil }
         for id in result.removed {
@@ -271,7 +275,8 @@ final class AppModel {
         pruneUnusedBookmarks()
         scheduleSave(.graph, .bookmarks, .detached)
         restartWatchers()
-        ErrorReporter.shared.log("INFO", "Uni-Ordner getrennt: \(result.removed.count) Bubbles entfernt, \(result.remembered.count) IDs gemerkt")
+        let rememberedCount = result.remembered.values.reduce(0) { $0 + $1.count }
+        ErrorReporter.shared.log("INFO", "Uni-Ordner getrennt: \(result.removed.count) Bubbles entfernt, \(rememberedCount) IDs gemerkt")
     }
 
     /// „App komplett zurücksetzen“: löscht alles in `~/Library/Application Support/UniSheets`

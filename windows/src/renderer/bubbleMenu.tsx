@@ -2,8 +2,9 @@ import { api } from "./lib/bridge";
 import type { BubbleNode } from "../core/types";
 import { confirmDialog, promptText, type MenuItem } from "./ui";
 import { confirmDetach } from "./lib/reset";
+import { detachableRoots } from "../core/detach";
 
-export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; canvas?: boolean; open?: () => void }): MenuItem[] {
+export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; canvas?: boolean; open?: () => void; children?: BubbleNode[] }): MenuItem[] {
   const system = ["root", "timer", "documents", "settings"].includes(node.kind);
   const items: MenuItem[] = [];
   if (o.open) items.push({ label: "Öffnen", onClick: o.open }, { sep: true });
@@ -28,10 +29,10 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; ca
     if (node.link) items.push(
       { label: "Im Explorer zeigen", onClick: () => void api.revealNode(node.id) },
       { label: "Jetzt synchronisieren", onClick: () => void api.syncNode(node.id), disabled: node.link.target !== "folder" },
-      node.kind === "documents"
-        ? { label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) }
-        : { label: "Verknüpfung lösen", onClick: () => void api.unlink(node.id) },
     );
+    if (node.kind === "documents") {
+      if (detachableRoots(node, o.children ?? []).length) items.push({ label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) });
+    } else if (node.link) items.push({ label: "Verknüpfung lösen", onClick: () => void api.unlink(node.id) });
     if (node.kind === "module") items.push({ label: "Neu analysieren", onClick: () => { void api.analyze(node.id, true); o.toast("Analyse gestartet"); } });
     if (!system) {
       items.push({ sep: true });

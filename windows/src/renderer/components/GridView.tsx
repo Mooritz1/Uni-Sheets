@@ -23,7 +23,7 @@ export function GridView({ id }: { id: string }) {
         return (
           <div key={k.id} className={`orb ${k.isMissing ? "missing" : ""}`} style={{ width: d, height: d }}
             onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); app.open(k.id, { x: ((r.left + r.width / 2) / innerWidth) * 100, y: ((r.top + r.height / 2) / innerHeight) * 100 }); }}
-            onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id) })); }}>
+            onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id), children: app.children(k.id) })); }}>
             <div><div className="label" style={{ fontSize: d > 140 ? 15 : 13.5 }}>{k.title}</div>
               <div className="sub">{k.kind === "module" ? "Modul" : k.kind === "semester" ? "Semester" : k.kind === "file" ? "Datei" : k.link ? "Ordner" : "Bubble"}{k.isMissing ? " · fehlt" : ""}</div></div>
           </div>
