@@ -1,0 +1,6 @@
+# Jede Änderung braucht die Prüfung durch den Inhaber (Review-Pflicht im Ruleset, siehe docs/ruleset-empfehlung.md).
+*                       @Mooritz1
+/.github/               @Mooritz1
+/AGENTS.md              @Mooritz1
+/CLAUDE.md              @Mooritz1
+/scripts/               @Mooritz1
