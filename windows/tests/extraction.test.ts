@@ -5,6 +5,7 @@ import path from "node:path";
 import JSZip from "jszip";
 import { extract, shutdownOCR, setOcrLangDir } from "../src/main/extraction";
 import { buildDocument } from "../src/core/analysis/analyzer";
+import { analyzeFile } from "../src/main/extraction-client";
 import { makePDF } from "./helpers";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "us-ex-"));
@@ -61,4 +62,12 @@ describe("Extraktion", () => {
     expect(text).toMatch(/Klausur/i);
     expect(text).toMatch(/12\.02\.2027/);
   }, 120000);
+
+  it("analyzeFile liefert Dokument und Textzeilen (ohne Electron im selben Prozess)", async () => {
+    const file = path.join(tmp, "Uebung1.pdf");
+    fs.writeFileSync(file, makePDF([[{ text: "Uebungsblatt 1", size: 20, bold: true }, { text: "Klausur Regelungstechnik am 12.02.2027 um 10:00 Uhr", size: 12 }]]));
+    const r = await analyzeFile({ filePath: file, type: "pdf", build: { fileName: "Uebung1.pdf", relativePath: "Uebung1.pdf", fileType: "pdf", fingerprint: { size: 1, modifiedAt: 1 } } });
+    expect(r.document.title).toBe("Uebungsblatt 1");
+    expect(r.lines.some((l) => /12\.02\.2027/.test(l))).toBe(true);
+  }, 30000);
 });

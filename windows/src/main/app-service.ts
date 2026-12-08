@@ -6,7 +6,7 @@ import { scanFolder } from "../core/scanner";
 import { mergeScan } from "../core/sync";
 import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
-import { extract } from "./extraction";
+import { extract } from "./extraction-client";
 import { collectionMarkdown, makeStudyGuide, studyGuideMarkdown } from "../core/studyguide";
 import { LogBuffer, buildReport, issueURL } from "../core/bugreport";
 import { emptyProgress } from "../core/srs";
