@@ -2,10 +2,11 @@
 
 Gilt für jede KI, die an Uni-Sheets arbeitet (Claude, Gemini, Codex …). Diese Regeln stammen von Moritz (Projektinhaber) und sind verbindlich. **Zuerst lesen:** dieses Dokument, dann `PROGRESS.md`.
 
-## 1. Immer zwei Plattformen, immer gleichzeitig
+## 1. Immer zwei Plattformen, simultan, keine Ausnahmen
 - Uni-Sheets gibt es für **macOS** (Swift/SwiftUI, Ordner `UniSheets/`) und **Windows** (Electron/TypeScript, Ordner `windows/`).
-- **Jede Funktion, jede Änderung und jeder Bugfix wird in beiden Apps gleichzeitig umgesetzt**, im selben Arbeitsschritt bzw. PR. Gleicher Funktionsumfang ist wichtiger als alles andere. Ein Feature-PR ist erst fertig, wenn beide Apps es haben.
-- Ausnahme nur bei reinen Apple-APIs; dann gibt es einen Ersatz auf Windows (Beispiele: EventKit → `.ics`-Export, FSEvents → `fs.watch`, Security-Scoped Bookmarks → absoluter Pfad, Liquid Glass → nur macOS). Die Ausnahme steht in der README-Funktionsliste.
+- **Alle Arbeiten und Features müssen auf macOS und Windows simultan funktionieren und fertig sein. Keine Ausnahmen** (Moritz, 2026-12-08). Jede Funktion, jede Änderung und jeder Bugfix wird in beiden Apps im selben Arbeitsschritt bzw. PR umgesetzt. **Ein Feature gilt erst als fertig, wenn beide Plattformen es haben und funktionieren.** Eine Plattform allein zu liefern und die andere „später“ zu machen ist nicht erlaubt.
+- Gibt es für eine Apple-API keine Windows-Entsprechung, wird auf der anderen Plattform eine funktional gleichwertige Lösung gebaut (Beispiele: EventKit → `.ics`-Export, FSEvents → `fs.watch`, Security-Scoped Bookmarks → absoluter Pfad). Rein visuelle Unterschiede (z. B. Liquid Glass) sind erlaubt, funktionale nicht.
+- Kann eine KI eine Plattform nicht selbst bauen oder testen (Cloud-Container und Windows-PC haben kein Swift, der Mac keinen Windows-Test), schreibt sie den Code trotzdem für **beide** Seiten, trägt in `PROGRESS.md` die Übergabe zur Prüfung ein und merged erst, wenn die andere Seite verifiziert ist.
 - Die Analyse-Logik (Swift `UniSheets/Analysis`, TS `windows/src/core`) muss dasselbe Ergebnis liefern. Änderungen an Heuristiken beidseitig nachziehen und in beiden Test-Suiten abdecken.
 
 ## 2. Alles wird protokolliert

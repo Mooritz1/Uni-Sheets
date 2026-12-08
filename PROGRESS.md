@@ -5,7 +5,7 @@
 
 ## Verbindliche Arbeitsregeln (Moritz, 2026-12-07)
 
-> Vollständige Anweisungen für alle KIs: [AGENTS.md](AGENTS.md). **Jede Änderung gleichzeitig auf macOS und Windows**, jeden Schritt hier im Log protokollieren.
+> Vollständige Anweisungen für alle KIs: [AGENTS.md](AGENTS.md). **Alle Arbeiten und Features simultan auf macOS und Windows, keine Ausnahmen**, jeden Schritt hier im Log protokollieren.
 
 1. **Windows-Parität:** Jede neue oder geänderte Funktion wird **auch in der Windows-App** (`windows/`, Electron) umgesetzt – gleicher Funktionsumfang wie macOS. Ein Feature-PR ist erst fertig, wenn beide Apps es haben (Ausnahme nur bei reinen Apple-APIs, dann Ersatz wie bei Kalender → `.ics`).
 2. **README aktuell halten:** Bei jeder neuen Funktion die Funktionsliste in `README.md` ergänzen (Ziel, Erklärung, Funktionen, Download).
@@ -296,4 +296,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   2. `ocrPDFPage` renderte auf einen selbst erzeugten `@napi-rs/canvas` (`canvasContext` + `canvas`) → reproduzierbar `0xC0000374` (z. B. eine GoodNotes-Mitschrift). Fix: Canvas über `doc.canvasFactory` von pdf.js anlegen und danach freigeben.
   Nur Windows (macOS nutzt PDFKit/Vision, nicht betroffen). Verifiziert unter Windows 11: Typecheck, 16/16 Tests, Extraktion mit OCR über 506 echte Studiendateien ohne Absturz (104 davon mit OCR; 10 sauber übersprungen: `__MACOSX`/`._*`-Reste, ein ungültiges DOCX), Installer gebaut, App installiert und gestartet. Nicht verifiziert: Lauf in der CI.
   Hinweise für Windows-Builds lokal: npm ≥ 11 blockiert Install-Skripte (`npm install-scripts approve electron esbuild`); `electron-builder` braucht für `winCodeSign` Symlink-Rechte (Entwicklermodus) oder einen vorab entpackten Cache.
-
+- **2026-12-08 – Regel verschärft (Moritz)**: AGENTS.md §1/CLAUDE.md: Features müssen simultan auf macOS und Windows funktionieren und fertig sein, keine Ausnahmen; ein Feature gilt erst als fertig, wenn beide Plattformen es haben.
