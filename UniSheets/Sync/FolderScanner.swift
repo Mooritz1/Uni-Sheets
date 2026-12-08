@@ -8,6 +8,9 @@ struct ScannedItem: Sendable, Hashable {
     var isDirectory: Bool
     var fileType: DocumentFileType?
     var children: [ScannedItem]
+    /// Nur an der Scan-Wurzel: relative Pfade übersprungener versteckter Einträge
+    /// (z. B. versteckte Links auf alte Pfade). Der Sync entfernt dazu passende alte Auto-Bubbles.
+    var hiddenPaths: [String] = []
 }
 
 /// Heuristiken zur Einordnung von Ordnern und Dateien.
@@ -77,24 +80,39 @@ struct FolderScanner: Sendable {
             return ScannedItem(name: root.lastPathComponent, relativePath: "", isDirectory: false,
                                fileType: DocumentFileType.from(url: root), children: [])
         }
+        var hiddenPaths: [String] = []
+        let children = try scanChildren(of: root, relativePath: "", depth: 1, hiddenPaths: &hiddenPaths)
         return ScannedItem(name: root.lastPathComponent, relativePath: "", isDirectory: true,
-                           fileType: nil, children: try scanChildren(of: root, relativePath: "", depth: 1))
+                           fileType: nil, children: children, hiddenPaths: hiddenPaths)
     }
 
-    private func scanChildren(of url: URL, relativePath: String, depth: Int) throws -> [ScannedItem] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isAliasFileKey]
+    /// Versteckte Einträge (Punkt-Dateien, Finder-Flag „versteckt“) werden übersprungen und in `hiddenPaths`
+    /// gemerkt. Symbolische Links auf Ordner werden verfolgt (wie Junctions unter Windows), Finder-Aliasse nicht.
+    private func scanChildren(of url: URL, relativePath: String, depth: Int, hiddenPaths: inout [String]) throws -> [ScannedItem] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isAliasFileKey, .isSymbolicLinkKey]
         let contents = try FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            at: url, includingPropertiesForKeys: keys, options: [.skipsPackageDescendants])
         var items: [ScannedItem] = []
         for child in contents {
             let name = child.lastPathComponent
             guard !Self.ignoredNames.contains(name), !name.hasPrefix("~$") else { continue }
-            let values = try? child.resourceValues(forKeys: Set(keys))
-            if values?.isHidden == true || values?.isAliasFile == true { continue }
             let childRelative = relativePath.isEmpty ? name : "\(relativePath)/\(name)"
+            var values = try? child.resourceValues(forKeys: Set(keys))
+            if name.hasPrefix(".") || values?.isHidden == true {
+                hiddenPaths.append(childRelative)
+                continue
+            }
+            var target = child
+            if values?.isSymbolicLink == true {
+                target = child.resolvingSymlinksInPath()
+                values = try? target.resourceValues(forKeys: Set(keys))
+                if values == nil { continue }
+            } else if values?.isAliasFile == true {
+                continue
+            }
             if values?.isDirectory == true, values?.isPackage != true {
                 let grandChildren = depth < maxDepth
-                    ? (try? scanChildren(of: child, relativePath: childRelative, depth: depth + 1)) ?? []
+                    ? (try? scanChildren(of: target, relativePath: childRelative, depth: depth + 1, hiddenPaths: &hiddenPaths)) ?? []
                     : []
                 items.append(ScannedItem(name: name, relativePath: childRelative, isDirectory: true,
                                          fileType: nil, children: grandChildren))

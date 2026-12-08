@@ -26,6 +26,7 @@ an Kommilitonen in Ordnung, die Warnungen beim ersten Start sind normal.
 
 1. **Uni-Ordner verknüpfen.** Auf dem Start-Canvas die große Bubble anklicken oder per Rechtsklick „Uni-Ordner verknüpfen“ wählen.
    Ordner wie `Inhalt`, `1. Semester` … `5. Semester`, `Praxissemester`, `Sonstiges` erscheinen als Bubbles.
+   Tiefere Ordner erscheinen erst, wenn du in den Ordner hineingehst. Versteckte Ordner (z. B. alte, versteckte Verknüpfungen) bleiben unsichtbar.
 2. **Modul öffnen.** Ein Ordner im Semester wird automatisch zum Modul. Die App liest alle PDFs (auch Scans per OCR),
    Präsentationen, Word-Dateien und Bilder und legt die Analyse ab. Beim ersten Einlesen darf es etwas dauern.
 3. **Lernen.** Links wählst du Vorlesungen und Themen, rechts siehst du das Original-PDF. Mit **Stichpunkte** (Strg/⌘+K)
@@ -46,8 +47,8 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Bubble-Graph** | Eigenes Bubble-Netzwerk, Verbindungen mit leichter Schwingung, Bubbles frei verschiebbar (Position wird gemerkt), Eltern ziehen Unter-Bubbles federnd mit, Zoom-Übergang beim Öffnen, Haupt-Bubble = Uni-Ordner |
 | **Zoom auf dem Start-Canvas** | Mausrad zoomt zur Mausposition (30–250 %), Ziehen auf freier Fläche verschiebt die Ansicht, Leiste unten rechts mit −, +, 100 % und „Alles zeigen“, Strg/⌘ + / − / 0, Zoomstufe wird gemerkt. macOS zusätzlich: Pinch zum Zoomen, Wischen mit zwei Fingern zum Verschieben |
 | **Zurücksetzen** | „Uni-Ordner trennen“ (Rechtsklick auf die Haupt-Bubble oder Einstellungen): Verknüpfung lösen, Analysen und Lernstand bleiben gespeichert und sind beim erneuten Verknüpfen desselben Ordners wieder da. „App komplett zurücksetzen“ (Einstellungen): löscht alle Daten der App und startet neu. Deine Dateien bleiben immer unverändert |
-| **Ordnerverknüpfung** | Manuell oder per Auto-Scan mit echten Ordnern/Dateien verknüpfen, Rechtsklick legt neue (virtuelle oder verknüpfte) Bubbles an, Semester/Module werden erkannt, fehlende Ordner bleiben als „fehlt“ markiert, Live-Überwachung neuer Dateien |
-| **Navigation** | Durchgängige Breadcrumb-Leiste (`Uni-Sheets › Inhalt › 5. Semester › Modul`), Zurück per Tastenkürzel, Sammel-Bubble „Dateien“ |
+| **Ordnerverknüpfung** | Manuell oder per Auto-Scan mit echten Ordnern/Dateien verknüpfen, Rechtsklick legt neue (virtuelle oder verknüpfte) Bubbles an, Semester/Module werden erkannt, die Ordnerstruktur wird so übernommen, wie sie auf der Platte liegt (versteckte Einträge wie versteckte Junctions/Links auf alte Pfade werden ignoriert, sichtbare Links verfolgt), fehlende Ordner bleiben als „fehlt“ markiert, Live-Überwachung neuer Dateien |
+| **Navigation** | Durchgängige Breadcrumb-Leiste (`Uni-Sheets › Inhalt › 5. Semester › Modul`) in eigener Zeile über dem Inhalt (verdeckt keine Bubbles), Zurück per Tastenkürzel, Sammel-Bubble „Dateien“ |
 | **Offline-Analyse** | PDF-Text mit Schriftgrößen-Hierarchie für Überschriften und Themen, OCR für Scans und Bilder, Schlüsselbegriffe (TF-IDF/TextRank), Definitionen, Formeln, Stichpunkte je Thema, PPTX/DOCX als Fallback, automatische Erkennung strukturierter (VL1, Vorlesung 2 …) und unstrukturierter Module |
 | **Modul-Viewer** | Seitenleiste mit Vorlesungen, Themen und Suche, Klick springt zur Seite im PDF, Seitenleiste folgt beim Scrollen, Split-Screen mit Stichpunkt-Karte (Größe verschiebbar) |
 | **Klausurtermin** | Im Modul-Header editierbar, automatische Erkennung aus PDF oder Bild (Prüfungsplan, Screenshot, auch per Drag & Drop), Countdown, Export in den Kalender (macOS: Apple Kalender, Windows: `.ics`-Datei) |

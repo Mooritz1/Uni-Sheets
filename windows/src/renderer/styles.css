@@ -66,7 +66,9 @@ input, textarea, select { font: inherit; color: inherit; user-select: text; }
 .bubble .sub { position: absolute; bottom: 12%; font-size: 10.5px; color: var(--fg3); pointer-events: none; }
 .bubble.main { border-width: 1.5px; }
 /* Grid */
-.grid-view { position: absolute; inset: 0; overflow: auto; padding: 24px 40px 90px; display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 26px; }
+/* „safe center“: zentriert nur, solange alles passt; bei Überlauf beginnt der Inhalt oben unter der Leiste und bleibt ganz scrollbar
+   (mit reinem „center“ wurde die erste Reihe oben abgeschnitten und war nicht erreichbar). */
+.grid-view { position: absolute; inset: 0; overflow: auto; padding: 28px 40px 90px; display: flex; flex-wrap: wrap; justify-content: safe center; align-content: safe center; gap: 26px; }
 .orb { border-radius: 50%; display: grid; place-items: center; text-align: center; padding: 14px; background: var(--glass); backdrop-filter: blur(18px); border: 1px solid var(--line);
   box-shadow: 0 0 calc(var(--glow) * 28px) color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow); transition: transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .25s; cursor: pointer; }
 .orb:hover { transform: translateY(-5px) scale(1.03); }
