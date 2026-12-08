@@ -1,6 +1,7 @@
 import { api } from "./lib/bridge";
 import type { BubbleNode } from "../core/types";
 import { confirmDialog, promptText, type MenuItem } from "./ui";
+import { confirmDetach } from "./lib/reset";
 
 export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; canvas?: boolean; open?: () => void }): MenuItem[] {
   const system = ["root", "timer", "documents", "settings"].includes(node.kind);
@@ -27,7 +28,9 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; ca
     if (node.link) items.push(
       { label: "Im Explorer zeigen", onClick: () => void api.revealNode(node.id) },
       { label: "Jetzt synchronisieren", onClick: () => void api.syncNode(node.id), disabled: node.link.target !== "folder" },
-      { label: "Verknüpfung lösen", onClick: () => void api.unlink(node.id) },
+      node.kind === "documents"
+        ? { label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) }
+        : { label: "Verknüpfung lösen", onClick: () => void api.unlink(node.id) },
     );
     if (node.kind === "module") items.push({ label: "Neu analysieren", onClick: () => { void api.analyze(node.id, true); o.toast("Analyse gestartet"); } });
     if (!system) {

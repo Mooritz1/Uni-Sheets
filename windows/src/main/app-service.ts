@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { BubbleGraph, makeNode } from "../core/graph";
 import { scanFolder } from "../core/scanner";
 import { mergeScan } from "../core/sync";
+import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
 import { extract } from "./extraction";
 import { collectionMarkdown, makeStudyGuide, studyGuideMarkdown } from "../core/studyguide";
@@ -25,6 +26,8 @@ export interface Platform {
   openPath(p: string): Promise<void>;
   reveal(p: string): Promise<void>;
   openExternal(url: string): Promise<void>;
+  /** App beenden und neu starten (nach dem Zurücksetzen), ohne vorher zu speichern. */
+  relaunch(): void;
   confirmReport(summary: string): Promise<"issue" | "file" | "no">;
   notify(title: string, message: string): void;
 }
@@ -42,12 +45,15 @@ export class AppService implements Omit<Api, never> {
   private overall = { running: false, completed: 0, total: 0 };
   private pendingModules = new Set<string>();
   private pendingTimer: NodeJS.Timeout | null = null;
+  private detached: DetachedFolders;
+  private resetting = false;
   emit: (e: AppEvent) => void = () => {};
 
   constructor(public store: JSONStore, public platform: Platform) {
     this.settings = mergeSettings(store.read("settings.json"));
     this.graph = BubbleGraph.fromJSON(store.read("graph.json"));
     this.graph.adoptSoleLinkedRootIntoDocuments();
+    this.detached = store.read<DetachedFolders>("Detached.json") ?? {};
     this.analysis = new AnalysisService(store, {
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)!.title } : null; },
       emitPhase: (id, ph) => this.setPhase(id, ph),
@@ -70,6 +76,7 @@ export class AppService implements Omit<Api, never> {
     this.saveTimer = setTimeout(() => this.flush(), 600);
   }
   flush() {
+    if (this.resetting) return;
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     this.store.write("graph.json", this.graph.toJSON());
     this.store.write("settings.json", this.settings);
@@ -168,6 +175,27 @@ export class AppService implements Omit<Api, never> {
     return n.id;
   }
   async unlink(id: string) { this.graph.update(id, { link: null, autoSyncEnabled: false }); this.restartWatchers(); this.pushGraph(); }
+  async detachFolder(id: string) {
+    const res = detachFolder(this.graph, id);
+    if (!res) return;
+    // Analysen, Planung und Lernstand bleiben als Dateien liegen (je ID) und passen nach erneutem Verknüpfen wieder.
+    for (const r of res.removed) delete this.phases[r];
+    this.detached = rememberDetached(this.detached, res.rootPath, res.remembered);
+    this.store.write("Detached.json", this.detached);
+    this.restartWatchers();
+    this.pushGraph();
+    this.flush();
+    this.logs.add("info", `Uni-Ordner getrennt: ${res.removed.length} Bubbles entfernt, ${Object.keys(res.remembered).length} IDs gemerkt`);
+  }
+  async resetApp() {
+    this.resetting = true;
+    this.watcher.setRoots([]);
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    for (const entry of fs.readdirSync(this.store.root)) {
+      try { fs.rmSync(path.join(this.store.root, entry), { recursive: true, force: true }); } catch (e: any) { this.logs.add("error", `Zurücksetzen: ${e?.message}`); }
+    }
+    this.platform.relaunch();
+  }
 
   async syncNode(id: string) {
     const n = this.graph.get(id);
@@ -177,7 +205,14 @@ export class AppService implements Omit<Api, never> {
     this.scanning.add(id); this.emit({ type: "scanning", ids: [...this.scanning] });
     try {
       const scan = scanFolder(dir);
-      const rep = mergeScan(scan, id, n.link.rootPath, n.link.relativePath, this.graph);
+      const key = rootKey(n.link.rootPath);
+      const reuse = this.detached[key] ?? {};
+      const rep = mergeScan(scan, id, n.link.rootPath, n.link.relativePath, this.graph, reuse);
+      const left = Object.fromEntries(Object.entries(reuse).filter(([, rid]) => !this.graph.get(rid)));
+      if (Object.keys(left).length !== Object.keys(reuse).length) {
+        if (Object.keys(left).length) this.detached[key] = left; else delete this.detached[key];
+        this.store.write("Detached.json", this.detached);
+      }
       for (const [mid, mode] of Object.entries(rep.modules)) this.analysis.enqueue(mid, { mode });
       if (rep.added.length || rep.updated.length || rep.missing.length) this.pushGraph();
       this.logs.add("info", `Sync: +${rep.added.length} ~${rep.updated.length} -${rep.missing.length}`);
