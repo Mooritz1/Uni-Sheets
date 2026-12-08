@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { API_NAMES, type AppEvent } from "../shared/api";
 import { AppService, type Platform } from "./app-service";
-import { setOcrLangDir, shutdownOCR } from "./extraction";
+import { setWorkerOcrDir, shutdownExtraction } from "./extraction-client";
 import { JSONStore } from "./store";
 import fs from "node:fs";
 
@@ -73,7 +73,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   const root = process.env.UNISHEETS_DATA_DIR ?? path.join(app.getPath("appData"), "UniSheets");
-  setOcrLangDir(path.join(root, "Cache", "ocr"));
+  setWorkerOcrDir(path.join(root, "Cache", "ocr"));
   service = new AppService(new JSONStore(root), platform);
   service.emit = (e: AppEvent) => win?.webContents.send("event", e);
 
@@ -94,5 +94,5 @@ app.whenReady().then(() => {
 
 process.on("uncaughtException", (e) => void handleFatal("Unerwarteter Fehler", e));
 process.on("unhandledRejection", (e) => void handleFatal("Unbehandelter Fehler", e));
-app.on("before-quit", () => { service?.flush(); void shutdownOCR(); });
+app.on("before-quit", () => { service?.flush(); void shutdownExtraction(); });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

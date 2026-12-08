@@ -2,12 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { detectMode, fileTypeFor } from "../core/classifier";
-import { buildDocument } from "../core/analysis/analyzer";
 import { makeGroups } from "../core/analysis/grouping";
 import { candidates } from "../core/exam";
-import type { ExtractedDocument } from "../core/analysis/extracted";
 import { INDEX_SCHEMA_VERSION, type AnalysisPhase, type DocumentFileType, type ExamDate, type IndexedDocument, type ModuleIndex, type ModuleMode, type ScannedItem } from "../core/types";
-import { extract } from "./extraction";
+import { analyzeFile } from "./extraction-client";
 import type { JSONStore } from "./store";
 
 const IGNORED = new Set([".git", "node_modules", "__MACOSX", "$RECYCLE.BIN", "System Volume Information"]);
@@ -102,11 +100,11 @@ export class AnalysisService {
       this.host.emitPhase(moduleID, { state: "running", completed: done, total: files.length, currentFile: f.rel.split("/").pop() });
       const old = byPath.get(f.rel);
       if (old && old.fingerprint.size === f.size && old.fingerprint.modifiedAt === f.mtime) { documents.push(old); done++; continue; }
-      let ex: ExtractedDocument | null = null;
       try {
-        ex = await extract(f.abs, f.type);
-        documents.push(buildDocument({ extracted: ex, fileName: path.basename(f.rel), relativePath: f.rel, fileType: f.type, fingerprint: { size: f.size, modifiedAt: f.mtime }, documentID: old?.id, moduleName: mod.name }));
-        examLines.push({ lines: ex.pages.flatMap((p) => p.lines.map((l) => l.text)), source: f.type === "image" ? "extractedFromImage" : "extractedFromPDF" });
+        // Läuft im Analyse-Prozess (utilityProcess), damit der Hauptprozess frei bleibt.
+        const r = await analyzeFile({ filePath: f.abs, type: f.type, build: { fileName: path.basename(f.rel), relativePath: f.rel, fileType: f.type, fingerprint: { size: f.size, modifiedAt: f.mtime }, documentID: old?.id, moduleName: mod.name } });
+        documents.push(r.document);
+        examLines.push({ lines: r.lines, source: f.type === "image" ? "extractedFromImage" : "extractedFromPDF" });
       } catch (e: any) {
         // Fehlerhafte Dateien erscheinen ohne Themen (kein Endlos-Retry).
         this.host.log("warn", `Datei nicht lesbar (${f.type}): ${e?.message ?? e}`);
