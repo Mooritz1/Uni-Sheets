@@ -5,7 +5,7 @@
 
 ## Verbindliche Arbeitsregeln (Moritz, 2026-12-07)
 
-> Vollständige Anweisungen für alle KIs: [AGENTS.md](AGENTS.md). **Jede Änderung gleichzeitig auf macOS und Windows**, jeden Schritt hier im Log protokollieren.
+> Vollständige Anweisungen für alle KIs: [AGENTS.md](AGENTS.md). **Alle Arbeiten und Features simultan auf macOS und Windows, keine Ausnahmen**, jeden Schritt hier im Log protokollieren.
 
 1. **Windows-Parität:** Jede neue oder geänderte Funktion wird **auch in der Windows-App** (`windows/`, Electron) umgesetzt – gleicher Funktionsumfang wie macOS. Ein Feature-PR ist erst fertig, wenn beide Apps es haben (Ausnahme nur bei reinen Apple-APIs, dann Ersatz wie bei Kalender → `.ics`).
 2. **README aktuell halten:** Bei jeder neuen Funktion die Funktionsliste in `README.md` ergänzen (Ziel, Erklärung, Funktionen, Download).
@@ -323,3 +323,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   - Kleinigkeiten: Die Knöpfe „Trennen …“ / „Zurücksetzen …“ in den Einstellungen brechen das „…“ in eine zweite Zeile um. Der Hinweis „Verknüpfe deinen Uni-Ordner …“ erscheint auch, wenn nur alte, verwaiste Bubbles da sind (Altverhalten).
   - Nicht verifiziert: Strg + / − / 0 und Speichern der Zoomstufe nach Neustart (per Unit-Test abgedeckt), Rechtsklick-Menü auf freier Fläche.
 - **2026-12-08 – macOS-Prüfung Zoom/Trennen/Zurücksetzen (Moritz' Mac)**: `main` (mit #17) in den Branch gemergt; einziger Konflikt war `PROGRESS.md`. Swift-Teil ohne Änderungen am Code: Build ohne Fehler und Warnungen in Swift-Dateien, 114/114 Tests grün. Windows-Teil auf dem Mac: Typecheck, 26/26 Tests und Build grün. App aus dem Branch nach `/Applications` installiert und geprüft (Details unter „Übergaben“). Trennen und Zurücksetzen nicht auf echten Daten ausgeführt; Graph, Bookmarks und Analysen danach unverändert.
+- **2026-12-08 – Regel verschärft (Moritz)**: AGENTS.md §1/CLAUDE.md: Features müssen simultan auf macOS und Windows funktionieren und fertig sein, keine Ausnahmen; ein Feature gilt erst als fertig, wenn beide Plattformen es haben.
