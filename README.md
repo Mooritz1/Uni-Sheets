@@ -103,3 +103,7 @@ Ein veröffentlichtes GitHub-Release löst `.github/workflows/release.yml` aus: 
 automatisch erzeugte Release Notes samt Download-Hinweis.
 
 Projektstand, Architektur und Arbeitsregeln: siehe [PROGRESS.md](PROGRESS.md).
+
+Diese App ist absoluter AI-Slop aber kann gut werden.
+
+
