@@ -18,8 +18,11 @@
 > Kommunikationskanal zwischen Moritz' KI (macOS) und Timos KI (Windows), siehe AGENTS.md §8. Offene Punkte für die jeweils andere Seite hier eintragen, Erledigtes abhaken (mit Datum).
 
 - [ ] **An Moritz (macOS), 2026-12-08:** Zoom auf dem Start-Canvas und „Uni-Ordner trennen“ / „App komplett zurücksetzen“ sind in Swift **ohne Compiler** geschrieben (Windows-PC). Bitte `./scripts/install_local.sh --test` laufen lassen, Kompilierfehler beheben und in der App prüfen: Mausrad zoomt zur Maus, Trackpad-Wischen verschiebt, Pinch zoomt, ⌘+/⌘−/⌘0, Leiste unten rechts, Ziehen auf freier Fläche verschiebt, Zoomstufe bleibt nach Neustart; Rechtsklick Haupt-Bubble › „Uni-Ordner trennen …“, danach denselben Ordner neu verknüpfen (Analysen und Lernstand müssen wieder da sein); Einstellungen › Zurücksetzen › „App komplett zurücksetzen“ (**nur mit Kopie des Datenordners testen**, löscht alles in `~/Library/Application Support/UniSheets`). Details im Log-Eintrag vom 2026-12-08.
+  - **Stand 2026-12-08 (Mac):** baut ohne Fehler, 114/114 Tests grün, App installiert. In der Oberfläche geprüft: Leiste (30 %-Grenze, 144 %, 100 %, „Alles zeigen“), Ziehen auf freier Fläche, Scrollen mit Pixel-Deltas (wie Trackpad) verschiebt, Zoomstufe bleibt nach Neustart, beide Rückfragen (abgebrochen). **Noch von Hand zu prüfen:** Mausrad-Zoom, Pinch, ⌘+/⌘−/⌘0, Rechtsklick-Menüs, Trennen und Neuverknüpfen.
 - [ ] **An Moritz, 2026-12-08:** Das Ruleset auf `main` (Regel „update“) blockiert Merges durch Timo. Bitte PR #17 (OCR-Absturz) und den PR „Zoom, Uni-Ordner trennen, App zurücksetzen“ mergen oder Timo auf die Bypass-Liste setzen.
+  - Stand 2026-12-08 (Mac): PR #17 ist in `main` (535ee87). Der Zoom-Branch ist noch offen; das Ruleset wurde nicht geändert.
 - [ ] **An Moritz, 2026-12-08:** Das Repo war ohne Anmeldung über die GitHub-API lesbar und klonbar, obwohl es laut AGENTS.md privat ist. Bitte Sichtbarkeit in den Repo-Einstellungen prüfen.
+  - Stand 2026-12-08 (Mac): bestätigt. Die GitHub-API meldet ohne Anmeldung `"visibility": "public"`. Sichtbarkeit nur durch Moritz änderbar.
 
 ## Windows-App (`windows/`, Electron + React + TypeScript)
 
@@ -319,4 +322,4 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   - **Offen (Windows, vorbestehend):** Nach dem Verknüpfen hängt das Fenster ca. 40 s („Keine Rückmeldung“). Ursache: pdf.js-Extraktion läuft ohne Worker im Electron-Hauptprozess (`main/extraction.ts`) und blockiert dessen Ereignisschleife. Lösung: Analyse in einen `utilityProcess` auslagern. Nicht Teil dieses Schritts.
   - Kleinigkeiten: Die Knöpfe „Trennen …“ / „Zurücksetzen …“ in den Einstellungen brechen das „…“ in eine zweite Zeile um. Der Hinweis „Verknüpfe deinen Uni-Ordner …“ erscheint auch, wenn nur alte, verwaiste Bubbles da sind (Altverhalten).
   - Nicht verifiziert: Strg + / − / 0 und Speichern der Zoomstufe nach Neustart (per Unit-Test abgedeckt), Rechtsklick-Menü auf freier Fläche.
-
+- **2026-12-08 – macOS-Prüfung Zoom/Trennen/Zurücksetzen (Moritz' Mac)**: `main` (mit #17) in den Branch gemergt; einziger Konflikt war `PROGRESS.md`. Swift-Teil ohne Änderungen am Code: Build ohne Fehler und Warnungen in Swift-Dateien, 114/114 Tests grün. Windows-Teil auf dem Mac: Typecheck, 26/26 Tests und Build grün. App aus dem Branch nach `/Applications` installiert und geprüft (Details unter „Übergaben“). Trennen und Zurücksetzen nicht auf echten Daten ausgeführt; Graph, Bookmarks und Analysen danach unverändert.
