@@ -15,6 +15,7 @@
 
 ## Übergaben zwischen Mac und Windows
 
+- [ ] **An Moritz (macOS), 2026-12-11:** Viewer-Werkzeuge (Phase 6) bauen und testen grün, aber die Bedienung ist nur per Test, nicht von Hand geprüft. Bitte in der App ausprobieren: Textmarker, Stift, Kommentar, Lesezeichen, Mitschrift per Drag & Drop, ←/→, Zoom, Rechtsklick-Menüs in Seitenleiste und PDF, Cursor in Suchfeld/Notizen. Siehe Log 2026-12-11.
 > Kommunikationskanal zwischen Moritz' KI (macOS) und Timos KI (Windows), siehe AGENTS.md §8. Offene Punkte für die jeweils andere Seite hier eintragen, Erledigtes abhaken (mit Datum).
 
 - [ ] **An Moritz (macOS), 2026-12-11:** Lernkarten-Überarbeitung (`UniSheets/Flashcards/`, `UniSheets/Views/Flashcards/`, Tests `UniSheetsTests/FlashcardsTests.swift`) ist in Swift **ohne lokalen Compiler** entstanden (nur die CI baut). Bitte `./scripts/install_local.sh --test` laufen lassen und in der App prüfen: Rechtsklick auf freie Fläche › „Lernkarten“ (Haken) erzeugt die Bubble unten links neben den Einstellungen; Stapel/Gruppe anlegen, Karte (einfach/beidseitig/Lückentext) anlegen, Lernen (Leertaste, 1–4, ⌘Z, E/F/−/!), Karten-Browser, Anki-Import (.txt/CSV), „Aus Unterlagen …“, kleines ✦ oben rechts (KI-Prompt kopieren, Antwort importieren), Erinnerung (Stapel › Optionen › „Täglich erinnern“, Mitteilungs-Erlaubnis), Modul › Lernzettel › Lernkarten › „In Lernkarten übernehmen“. Windows ist im echten Electron per E2E (`windows/e2e/cards.cjs`) geprüft.
@@ -249,6 +250,40 @@ Views/Study/StudyGuideView.swift       Bereich „Lernzettel“: Gliederung link
 - Modul-Header: Umschalter „Unterlagen | Lernzettel“ (⌘1/⌘2), darunter Fortschritt des KI-Feinschliffs.
 - Moritz' Wahl auf die Karte „Wo soll die Klausurvorbereitung erscheinen“ steht noch aus; umgesetzt ist die Empfehlung „Beides“.
 
+## Phase 6 – Viewer-Ergänzungen: Titel, Lesezeichen, Markierungen, Kommentare, Mitschriften (2026-12-11)
+
+**Datenmodell (gemeinsam für macOS und Windows, gleiche JSON-Datei, damit die Verzeichnis-Übertragung funktioniert):**
+`Annotations/<moduleID>.json` (Windows: `%APPDATA%/UniSheets/Annotations/`, Mac: `~/Library/Application Support/UniSheets/Annotations/`),
+Mitschrift-Kopien unter `Handnotes/<moduleID>/<id>.<ext>`.
+
+```
+ModuleAnnotations { schemaVersion: 1, moduleNodeID, documents: { "<relativePath der Datei>": DocAnnotations } }
+DocAnnotations {
+  topicTitles: { "<seite>|<erkannter Titel>": "eigener Titel" }   // topicKey = pageIndex + "|" + Originaltitel (IDs ändern sich bei Neuanalyse)
+  hiddenTopics: [topicKey]                                        // ausgeblendete erkannte Themen
+  customTopics: [{ id, title, pageIndex, endPageIndex?, parentKey? }]  // parentKey fehlt = automatisch einordnen, null = oberste Ebene, sonst topicKey/ID
+  bookmarks: [{ id, pageIndex, title, note?, color?, markID?, createdAt }]
+  marks:     [{ id, pageIndex, kind: "highlight"|"pen", color, rects?: [{x,y,w,h}], points?: [[x,y]], width?, text?, createdAt }]
+  comments:  [{ id, pageIndex, x, y, text, rects?, markID?, createdAt }]
+  handnotes: [{ id, title, fileName, kind: "image"|"pdf", pageIndex|null, markID?, createdAt }]
+}
+```
+Koordinaten sind normiert (0…1, Ursprung links oben der Seite), Farben als Schlüssel (`yellow green blue pink orange red black`),
+Zeitstempel als `toISOString()`-Strings (Swift liest sie als `String`, nicht als `Date`). Alles ist nur **Anzeige-Ebene**: der Analyse-Index
+(`Indexes/`) bleibt unverändert, `applyAnnotations` (TS) bzw. `AnnotationLogic.apply` (Swift) setzt Umbenennungen, Ausblendungen und eigene Abschnitte erst
+beim Anzeigen ein. Die PDF-Dateien selbst werden nie verändert.
+
+**Für den Lernkarten-Thread:** Lesezeichen/Markierungen/Kommentare lassen sich über `collect` (TS `core/annotations.ts`) bzw.
+`AnnotationLogic.collect` (Swift) pro Modul listen (`CollectionItem { kind, id, documentPath, pageIndex, title, detail?, color?, createdAt }`).
+Ein Lesezeichen-Tab für Lernkarten kann dieselbe Struktur nutzen; Karten aus markierten Stellen: `marks[].text` (Textmarker speichert den markierten Text, max. 400 Zeichen).
+Neue Dateien: Windows `core/annotations.ts`, `renderer/lib/useAnnotations.ts`, `renderer/components/{PdfViewer,ViewerToolbar,HandnotePanel,BookmarksView}.tsx`, API `getAnnotations/saveAnnotations/importHandnotes/deleteHandnoteFile/handnoteURL`;
+macOS `Models/Annotations.swift`, `ModuleViewer/AnnotationLogic.swift`, `Study/AnnotationsController.swift`, `Views/Module/{PDFKitView,PDFAnnotationSupport,AnnotatedPDFArea,ViewerToolbar,HandnotePanel,BookmarksPane,AnnotationActions,TextPrompt}.swift`, `DesignSystem/CaretFix.swift`.
+
+**Entscheidungen:** Textmarker = Text auswählen, Markierung entsteht beim Loslassen (Zeilen-Rechtecke, auch auf Scans nur mit Textebene); Kommentare nur als kleines Symbol
+mit Popover/Popup (keine Seitenleiste); Mitschriften werden kopiert (Original bleibt), Pin auf der Seite bzw. an der verknüpften Markierung; Rechtsklick-Menüs statt vieler Knöpfe;
+⌘Z macht die letzten 40 Änderungen rückgängig (Mitschrift löschen nicht); Pfeiltasten blättern nur, wenn kein Textfeld den Fokus hat; Tabs: Strg/⌘ 1 Unterlagen, 2 Lernzettel, 3 Lesezeichen, 4 Planung.
+**Cursor-Bug (macOS):** Akzent „Monochrom“ ist `.primary` (dynamisch/teiltransparent) und wird als Cursorfarbe auf Glasflächen unsichtbar; `CaretFix` setzt bei jeder Auswahländerung eine deckende Cursorfarbe (schwarz/weiß je Erscheinungsbild) und zeichnet die Marke neu. Windows: `caret-color` explizit gesetzt.
+
 ## Phase 2 – Analyse-Engine (fertig)
 
 ```
@@ -290,6 +325,9 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-11 – Viewer-Ergänzungen (Phase 6, siehe Abschnitt oben)**: Pfeiltasten ←/→ blättern, Zoom (Leiste, Strg/⌘ +/−/0, Strg+Mausrad, Pinch), Textmarker, Stift, Radierer, Kommentare (kleines Symbol + Popover), Lesezeichen (Band auf der Seite, Symbole in der Seitenleiste, Tab „Lesezeichen“), Mitschriften (Import per Knopf/Rechtsklick/Drag & Drop, Panel neben der PDF), Titel umbenennen, eigene Abschnitte anlegen, Themen ausblenden; Cursor-Fix (`CaretFix`, Windows `caret-color`). Beide Plattformen im selben PR.
+  - Verifiziert: Windows `npm run typecheck`, `npx vitest run` (12 neue Tests `annotations.test.ts`), `npm run build`, E2E unter xvfb (`e2e/smoke.cjs`: Zoom, Pfeiltasten, Textmarker, Stift, Radierer, Strg+Z, Kommentar, Lesezeichen, Lesezeichen-Tab, Abschnitt anlegen/umbenennen, Speicherung). macOS: Build grün, 129/129 Tests grün (neue `AnnotationTests`), gebaut auf Moritz' Mac per Remote Control.
+  - **Nicht verifiziert (Übergabe an Moritz, macOS):** Bedienung in der echten App – Textmarker per Textauswahl, Stift/Radierer, Kommentar-Popover, Bookmark-Band/Pins, Drag & Drop einer Mitschrift auf die PDF, Pfeiltasten (lokaler Tastatur-Monitor), Pinch-Zoom, Rechtsklick-Menüs, Cursor-Fix (kommt der Cursor in Suchfeld/Notizen jetzt immer sichtbar?). Windows: native Ausführung unter Windows nicht geprüft (nur Container/xvfb); Textmarker auf Seiten ohne Textebene (reine Scans) markiert nichts – Radiergummi/Stift gehen.
 - **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
 - **2026-12-05 – Design-Antworten** für Phase 3 eingetragen.
 - **2026-12-05 – Phase 3**: Glas-Pillen, Halo, Canvas-Physik, Zoom-Navigation, Raster, Fenster-Aufhellung; Moritz' erstes

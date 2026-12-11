@@ -31,6 +31,10 @@ an Kommilitonen in Ordnung, die Warnungen beim ersten Start sind normal.
    Präsentationen, Word-Dateien und Bilder und legt die Analyse ab. Beim ersten Einlesen darf es etwas dauern.
 3. **Lernen.** Links wählst du Vorlesungen und Themen, rechts siehst du das Original-PDF. Mit **Stichpunkte** (Strg/⌘+K)
    öffnet sich daneben die Stichpunkt-Karte mit Zusammenfassung, Definitionen, Formeln und Schlüsselbegriffen.
+   Mit den Pfeiltasten ←/→ blätterst du Seite für Seite, mit Strg/⌘ + / − / 0 oder Strg + Mausrad zoomst du.
+   Über der PDF markierst du Text (**Textmarker**), zeichnest (**Stift**), schreibst **Kommentare**, setzt **Lesezeichen** und
+   verknüpfst **Mitschriften** (Foto, Scan oder PDF deiner Handschrift). Rechtsklick auf einen Titel in der Seitenleiste:
+   umbenennen, eigenen Abschnitt anlegen oder ausblenden. Alles Eigene findest du im Tab **Lesezeichen**.
 4. **Vorbereiten.** Im Tab **Lernzettel** findest du Überblick, Formelsammlung, Begriffe, Klausur-Schwerpunkte,
    Übungen und Lernkarten. Im Tab **Planung** trägst du Vorleistungen, Abgaben und Notizen ein.
 5. **Fokussieren.** Der Learning Timer läuft oben rechts mit deiner Lern- und Pausenzeit und gibt ein Signal.
@@ -52,7 +56,11 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Ordnerverknüpfung** | Manuell oder per Auto-Scan mit echten Ordnern/Dateien verknüpfen, Rechtsklick legt neue (virtuelle oder verknüpfte) Bubbles an, Semester/Module werden erkannt, die Ordnerstruktur wird so übernommen, wie sie auf der Platte liegt (versteckte Einträge wie versteckte Junctions/Links auf alte Pfade werden ignoriert, sichtbare Links verfolgt), fehlende Ordner bleiben als „fehlt“ markiert, Live-Überwachung neuer Dateien |
 | **Navigation** | Durchgängige Breadcrumb-Leiste (`Uni-Sheets › Inhalt › 5. Semester › Modul`) in eigener Zeile über dem Inhalt (verdeckt keine Bubbles), Zurück per Tastenkürzel, Sammel-Bubble „Dateien“ |
 | **Offline-Analyse** | PDF-Text mit Schriftgrößen-Hierarchie für Überschriften und Themen, OCR für Scans und Bilder, Schlüsselbegriffe (TF-IDF/TextRank), Definitionen, Formeln, Stichpunkte je Thema, PPTX/DOCX als Fallback, automatische Erkennung strukturierter (VL1, Vorlesung 2 …) und unstrukturierter Module |
-| **Modul-Viewer** | Seitenleiste mit Vorlesungen, Themen und Suche, Klick springt zur Seite im PDF, Seitenleiste folgt beim Scrollen, Split-Screen mit Stichpunkt-Karte (Größe verschiebbar) |
+| **Modul-Viewer** | Seitenleiste mit Vorlesungen, Themen und Suche, Klick springt zur Seite im PDF, Seitenleiste folgt beim Scrollen, Split-Screen mit Stichpunkt-Karte (Größe verschiebbar), Tabs Unterlagen · Lernzettel · Lesezeichen · Planung (Strg/⌘ 1–4) |
+| **PDF-Werkzeuge** | Seiten blättern mit ←/→, Zoom (Strg/⌘ + / − / 0, Strg + Mausrad, Pinch auf dem Mac, Leiste mit Prozentanzeige), **Textmarker** (5 Farben, Text auswählen), **Stift** (5 Farben), **Radierer**, Rückgängig (Strg/⌘+Z), **Kommentare** wie in Word, aber nur als kleines Symbol auf der Seite (Klick öffnet ein kleines Fenster, keine Seitenleiste), Rechtsklick-Menü auf der Seite. Die PDF-Datei wird nie verändert, alles liegt lokal neben der App-Datenbank |
+| **Titel & Abschnitte** | Themen in der Seitenleiste per Doppelklick/Rechtsklick umbenennen, eigene Abschnitte und Unterabschnitte anlegen (auch in Dateien ohne erkannte Themen), falsche Themen ausblenden und wiederherstellen. Neuanalysen überschreiben das nicht |
+| **Lesezeichen** | Lesezeichen pro Seite (rotes Band auf der Seite, Symbol in der Seitenleiste) und eigener Tab **Lesezeichen** mit allen Lesezeichen, Markierungen, Kommentaren und Mitschriften des Moduls (filterbar, Klick springt zur Stelle) |
+| **Mitschriften** | Handschriftliche Mitschriften (Foto, Scan, PDF) importieren, per Knopf, Rechtsklick auf die Seite oder Drag & Drop auf eine Seite; sie werden mit der Seite oder einer markierten Stelle verknüpft, erscheinen als Büroklammer auf der Seite und öffnen sich daneben im Panel. Das Original bleibt unverändert, die App legt eine Kopie ab |
 | **Klausurtermin** | Im Modul-Header editierbar, automatische Erkennung aus PDF oder Bild (Prüfungsplan, Screenshot, auch per Drag & Drop), Countdown, Export in den Kalender (macOS: Apple Kalender, Windows: `.ics`-Datei) |
 | **Planung** | Modul-Notizen, freie Termine (Vorleistung, Praktikum, Abgabe …) mit Datum, Uhrzeit, Ort und Notiz, Terminordner mit Dateizuordnung (verschieben bzw. kopieren, mit „Rückgängig“) |
 | **Lernzettel** | Kapitel mit Kurzfassungen, Formelsammlung, Begriffe, Klausur-Schwerpunkte, Übungen mit Aufgaben-Gliederung, Klausurhinweise, Inhaltsverzeichnis, Fortschritt je Thema, Markdown-Export |

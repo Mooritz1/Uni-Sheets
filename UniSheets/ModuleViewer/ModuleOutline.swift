@@ -19,6 +19,12 @@ struct OutlineRow: Identifiable, Hashable, Sendable {
     var badge: String? = nil
     /// Art des Dokuments (Symbol in der Seitenleiste).
     var documentKind: DocumentKind? = nil
+    /// Eigene Ergänzungen im Seitenbereich der Zeile (Lesezeichen, Kommentare, Mitschriften) – Symbole in der Seitenleiste.
+    var bookmarkCount = 0
+    var commentCount = 0
+    var handnoteCount = 0
+
+    var hasAnnotations: Bool { bookmarkCount + commentCount + handnoteCount > 0 }
 
     var topicID: UUID? {
         if case .topic(let id) = kind { id } else { nil }
@@ -82,6 +88,31 @@ enum ModuleOutline {
             var filtered = section
             filtered.rows = section.rows.compactMap { prune($0, query: query, keyPointText: keyPointText) }
             return filtered.rows.isEmpty ? nil : filtered
+        }
+    }
+
+    /// Ergänzt die Zeilen um die Anzahl eigener Lesezeichen, Kommentare und Mitschriften (nur Anzeige).
+    static func decorate(_ sections: [OutlineSection], index: ModuleIndex, annotations: ModuleAnnotations) -> [OutlineSection] {
+        guard !annotations.documents.isEmpty else { return sections }
+        let documents = Dictionary(index.documents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func decorated(_ row: OutlineRow) -> OutlineRow {
+            var copy = row
+            copy.children = row.children.map(decorated)
+            guard let document = documents[row.documentID], let d = annotations.documents[document.relativePath] else { return copy }
+            var pages = 0...max(0, document.pageCount - 1)
+            if let id = row.topicID, let topic = document.topics.lazy.flatMap(\.flattened).first(where: { $0.id == id }) {
+                pages = AnnotationLogic.range(of: topic)
+            }
+            let c = AnnotationLogic.counts(in: d, pages: pages)
+            copy.bookmarkCount = c.bookmarks
+            copy.commentCount = c.comments
+            copy.handnoteCount = c.handnotes
+            return copy
+        }
+        return sections.map { section in
+            var copy = section
+            copy.rows = section.rows.map(decorated)
+            return copy
         }
     }
 
