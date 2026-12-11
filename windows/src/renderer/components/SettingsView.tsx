@@ -4,6 +4,7 @@ import { detachableRoots } from "../../core/detach";
 import { useApp } from "../store";
 import type { AccentChoice, AppSettings } from "../../core/types";
 
+const SUGGEST_URL = "https://github.com/Mooritz1/Uni-Sheets/issues/new?template=verbesserungsvorschlag.yml";
 const ACCENTS: [AccentChoice, string, string][] = [["monochrome", "Monochrom", "#111"], ["graphite", "Graphit", "#3a3f47"], ["blue", "Blau", "#2563eb"], ["indigo", "Indigo", "#4f46e5"], ["teal", "Petrol", "#0f766e"], ["green", "Grün", "#2f7d4f"], ["orange", "Orange", "#c2570c"], ["rose", "Rosé", "#be3a62"]];
 
 function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
@@ -52,6 +53,18 @@ export function SettingsView() {
         <h3>Datenschutz & Fehlerberichte</h3>
         {check("Bei Fehlern nach einem anonymen Bericht fragen", "askToReportErrors", "Es wird nie automatisch etwas gesendet. Berichte enthalten keine Pfade, Dateinamen oder Modulnamen.")}
         <div className="muted small">Alle Daten liegen lokal in %APPDATA%\UniSheets. Uni-Sheets arbeitet vollständig offline.</div>
+      </div>
+      <div className="group glass-card">
+        <h3>Feedback</h3>
+        <div className="line"><span>Verbesserung vorschlagen<div className="small muted">Öffnet das GitHub-Formular im Browser. Es wird nichts automatisch gesendet oder vorausgefüllt. Bitte keine persönlichen Daten eintragen (öffentliches Repository).</div></span>
+          <button className="btn" onClick={() => void api.openExternal(SUGGEST_URL)}>Vorschlagen …</button></div>
+      </div>
+      <div className="group glass-card">
+        <h3>Übertragen (macOS ⇄ Windows)</h3>
+        <div className="line"><span>Aufbau exportieren<div className="small muted">Speichert Bubble-Struktur, Lernstand, Planung, Klausurtermine und Einstellungen in einer kompakten .unisheets-Datei (ohne Pfade und ohne Dateiinhalte). Die Datei enthält deine Modulnamen: nur selbst weitergeben.</div></span>
+          <button className="btn" onClick={() => void api.exportTransfer()}>Exportieren …</button></div>
+        <div className="line"><span>Aufbau importieren<div className="small muted">Liest eine .unisheets-Datei von macOS oder Windows. Du wählst die passenden Ordner auf diesem Rechner, vorher wird eine Sicherung angelegt.</div></span>
+          <button className="btn" onClick={() => void api.importTransfer()}>Importieren …</button></div>
       </div>
       <div className="group glass-card">
         <h3>Zurücksetzen</h3>
