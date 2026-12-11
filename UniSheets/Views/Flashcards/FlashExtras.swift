@@ -26,6 +26,7 @@ struct FlashMark: Decodable, Identifiable, Sendable {
 
 struct FlashMarksFile: Decodable, Sendable {
     var items: [FlashMark]
+    enum CodingKeys: String, CodingKey { case items }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         var out: [FlashMark] = []

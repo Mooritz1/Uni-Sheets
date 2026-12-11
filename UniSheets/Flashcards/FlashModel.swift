@@ -192,6 +192,8 @@ struct FlashStore: Codable, Equatable, Sendable {
     /// Deck-ID → Tagesschlüssel der zuletzt gesendeten Erinnerung.
     var notified: [String: String] = [:]
 
+    enum CodingKeys: String, CodingKey { case version, decks, cards, log, notified }
+
     init() {}
 
     init(from decoder: any Decoder) throws {
