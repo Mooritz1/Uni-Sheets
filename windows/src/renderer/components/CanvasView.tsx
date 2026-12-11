@@ -233,7 +233,7 @@ export function CanvasView() {
         className={`bubble ${i.main ? "main" : ""} ${i.missing ? "missing" : ""} ${drag.current?.key === i.key ? "dragging" : ""}`}
         style={{ width: i.r * 2, height: i.r * 2, fontSize: i.main ? 18 : i.kind === "settings" ? 10.5 : i.r < 45 ? 12 : 14, padding: i.kind === "settings" ? 4 : undefined }}
         onPointerDown={(e) => onDown(e, i)} onPointerMove={onMove} onPointerUp={(e) => onUp(e, i)}
-        onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id) })); }}>
+        onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id), hidden: app.hiddenChildren(n.id) })); }}>
         <div className="label">{i.kind === "timer" ? "⏱ Timer" : i.kind === "settings" ? "⚙ Einstellungen" : i.title}</div>
         {i.sub && <div className="sub">{i.sub}</div>}
         {app.scanning.includes(i.id ?? "") && <div className="sub">synchronisiert …</div>}
@@ -243,7 +243,7 @@ export function CanvasView() {
 
   const docs = items.find((i) => i.main);
   const docsNode = docs?.id ? app.node(docs.id) : undefined;
-  const looseFiles = docsNode ? app.children(docsNode.id).filter((n) => n.kind === "file") : [];
+  const looseFiles = docsNode ? app.children(docsNode.id).filter((n) => n.kind === "file" && !n.isHidden) : [];
 
   return (
     <div className={`canvas ${panning ? "panning" : ""}`} ref={wrap} onContextMenu={onBgMenu} onPointerDown={onBgDown} onPointerMove={onBgMove} onPointerUp={onBgUp} onPointerCancel={onBgUp}>

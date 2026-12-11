@@ -1,36 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Größenbestimmung der runden Bubbles in den Ebenen-Ansichten: Der Durchmesser wächst in Stufen mit dem Titel,
-/// bis Titel vollständig (mehrzeilig, ohne Kürzung) hineinpasst.
+/// Alle runden Bubbles einer Ebene sind gleich groß (Moritz, 2026-12-09, gleicher Wert wie unter Windows).
+/// Lange Titel laufen über bis zu vier Zeilen und werden bei Bedarf leicht verkleinert.
 enum GridOrbSizing {
-    static let steps: [CGFloat] = [112, 128, 144, 160, 176, 192, 212]
+    static let diameter: CGFloat = 150
     static let fontSize: CGFloat = 13
-
-    static func diameter(for title: String) -> CGFloat {
-        for d in steps where fits(title, in: d) { return d }
-        return steps[steps.count - 1]
-    }
-
-    /// Breite, die der Text innerhalb der Bubble nutzen darf.
     static func textWidth(in diameter: CGFloat) -> CGFloat { diameter * 0.74 }
-
-    private static func fits(_ title: String, in diameter: CGFloat) -> Bool {
-        let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let width = textWidth(in: diameter)
-        // Kein Wort darf umbrochen werden müssen.
-        for word in title.split(whereSeparator: { $0.isWhitespace }) {
-            let w = (String(word) as NSString).size(withAttributes: attributes).width
-            if w > width { return false }
-        }
-        let box = (title as NSString).boundingRect(
-            with: CGSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attributes)
-        // Platz für Symbol (oben) und Abstand: Text darf etwa die untere 45 % der Kugel füllen.
-        return box.height <= diameter * 0.46
-    }
 }
 
 /// Runde Glas-Bubble für Ebenen-Ansichten: Symbol über vollständig lesbarem Titel, Halo, Anheben bei Hover.
@@ -44,9 +20,10 @@ struct GridOrb: View {
     @Environment(\.themeContext) private var theme
     @State private var frame: CGRect = .zero
     @State private var isHovering = false
+    @State private var dropZone: GridDropZone?
 
     var body: some View {
-        let d = GridOrbSizing.diameter(for: node.title)
+        let d = GridOrbSizing.diameter
         Button {
             model.open(node.id, from: origin)
         } label: {
@@ -57,8 +34,16 @@ struct GridOrb: View {
                 Text(node.title)
                     .font(.system(size: GridOrbSizing.fontSize, weight: .medium))
                     .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.8)
                     .frame(width: GridOrbSizing.textWidth(in: d))
+                if !node.tagLabel.isEmpty {
+                    Text(node.tagLabel)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .frame(width: GridOrbSizing.textWidth(in: d))
+                }
                 badge
             }
             .frame(width: d, height: d)
@@ -70,11 +55,36 @@ struct GridOrb: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .overlay { dropIndicator }
+        .draggable(node.id.uuidString) {
+            Text(node.title).padding(8).glassCapsule()
+        }
+        .dropDestination(for: String.self) { items, location in
+            guard let raw = items.first, let dragged = UUID(uuidString: raw) else { return false }
+            dropZone = nil
+            let zone = GridDropZone.zone(x: location.x / max(d, 1), canDropInto: model.graph.canDropInto(dragged, target: node.id))
+            switch zone {
+            case .into: return model.moveBubble(dragged, into: node.id)
+            case .before: model.reorder(dragged, relativeTo: node.id, after: false)
+            case .after: model.reorder(dragged, relativeTo: node.id, after: true)
+            }
+            return true
+        } isTargeted: { targeted in
+            dropZone = targeted ? .into : nil
+        }
         .onHover { isHovering = $0 }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(RootView.coordinateSpace)) } action: { frame = $0 }
         .help(node.title)
         .accessibilityLabel(node.title)
         .accessibilityHint(node.isMissing ? "Ordner nicht gefunden" : "Öffnen")
+    }
+
+    /// Zeigt beim Ziehen, ob die Bubble in diesen Ordner wandert (Ring) oder daneben einsortiert wird.
+    @ViewBuilder
+    private var dropIndicator: some View {
+        if dropZone != nil {
+            Circle().strokeBorder(.primary.opacity(0.55), lineWidth: 2).padding(-4).allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -91,6 +101,17 @@ struct GridOrb: View {
     private var origin: CanvasPoint? {
         guard rootSize.width > 0, rootSize.height > 0, frame != .zero else { return nil }
         return CanvasPoint(x: frame.midX / rootSize.width, y: frame.midY / rootSize.height)
+    }
+}
+
+/// Wohin eine gezogene Bubble fällt: Mitte = in den Ordner hinein (nur Ordner/Semester), linker/rechter Rand = davor/dahinter
+/// einsortieren (schaltet die Ebene auf „manuell“). Gleiche Schwellen wie unter Windows (28 % / 72 %).
+enum GridDropZone {
+    case before, after, into
+
+    static func zone(x: Double, canDropInto: Bool) -> GridDropZone {
+        if canDropInto, x >= 0.28, x <= 0.72 { return .into }
+        return x < 0.5 ? .before : .after
     }
 }
 

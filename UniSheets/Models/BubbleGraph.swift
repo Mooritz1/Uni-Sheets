@@ -65,11 +65,70 @@ struct BubbleGraph: Codable, Sendable, Equatable {
         nodes[id]?.childIDs.compactMap { nodes[$0] } ?? []
     }
 
-    /// Kinder alphabetisch „natürlich“ sortiert (1., 2., … 10. Semester; VL2 vor VL10).
+    /// Sichtbare Kinder (ohne entfernte) in der gewählten Sortierung (`sortMode`, Standard alphabetisch „natürlich“:
+    /// 1., 2., … 10. Semester; VL2 vor VL10). Ordner/Module/Semester stehen vor Dateien, außer bei „manuell“.
     func sortedChildren(of id: UUID) -> [BubbleNode] {
-        children(of: id).sorted {
-            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        let visible = children(of: id).filter { $0.isHidden != true }
+        return Self.sort(visible, mode: nodes[id]?.sortMode ?? .name)
+    }
+
+    static func sort(_ list: [BubbleNode], mode: ChildSortMode) -> [BubbleNode] {
+        func fileRank(_ n: BubbleNode) -> Int { n.kind == .file ? 1 : 0 }
+        func byName(_ a: BubbleNode, _ b: BubbleNode) -> Bool { a.title.localizedStandardCompare(b.title) == .orderedAscending }
+        func kindRank(_ n: BubbleNode) -> Int {
+            switch n.kind {
+            case .semester: 0
+            case .module: 1
+            case .file: 3
+            default: 2
+            }
         }
+        switch mode {
+        case .manual: return list
+        case .nameDescending:
+            return list.sorted { fileRank($0) != fileRank($1) ? fileRank($0) < fileRank($1) : byName($1, $0) }
+        case .kind:
+            return list.sorted { kindRank($0) != kindRank($1) ? kindRank($0) < kindRank($1) : byName($0, $1) }
+        case .newest:
+            return list.sorted {
+                if fileRank($0) != fileRank($1) { return fileRank($0) < fileRank($1) }
+                return $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : byName($0, $1)
+            }
+        case .name:
+            return list.sorted { fileRank($0) != fileRank($1) ? fileRank($0) < fileRank($1) : byName($0, $1) }
+        }
+    }
+
+    /// Entfernte Kinder (zum Wiederholen).
+    func hiddenChildren(of id: UUID) -> [BubbleNode] { children(of: id).filter { $0.isHidden == true } }
+
+    /// Blendet eine Bubble aus („Aus Uni-Sheets entfernen“) oder holt sie zurück. Systembubbles bleiben.
+    mutating func setHidden(_ id: UUID, _ hidden: Bool) {
+        guard let node = nodes[id], !node.kind.isSystem else { return }
+        try? update(id) { $0.isHidden = hidden ? true : nil }
+    }
+
+    /// Setzt `id` vor/hinter `targetID` (gleiche Ebene) und schaltet die Ebene auf manuelle Sortierung;
+    /// die aktuell angezeigte Reihenfolge wird dabei übernommen.
+    mutating func reorder(_ id: UUID, relativeTo targetID: UUID, after: Bool) {
+        guard let node = nodes[id], let target = nodes[targetID], id != targetID, !node.kind.isSystem,
+              let parentID = node.parentID, parentID == target.parentID, var parent = nodes[parentID] else { return }
+        let shown = sortedChildren(of: parentID).map(\.id)
+        let hidden = parent.childIDs.filter { !shown.contains($0) }
+        var rest = shown.filter { $0 != id }
+        let at = (rest.firstIndex(of: targetID) ?? rest.count) + (after ? 1 : 0)
+        rest.insert(id, at: min(at, rest.count))
+        parent.childIDs = rest + hidden
+        parent.sortMode = .manual
+        nodes[parentID] = parent
+    }
+
+    /// Zielordner für „hineinziehen“: Ordner und Semester (keine Module, Dateien oder Systemknoten).
+    func canDropInto(_ id: UUID, target targetID: UUID) -> Bool {
+        guard let node = nodes[id], let target = nodes[targetID], !node.kind.isSystem,
+              id != targetID, node.parentID != targetID,
+              target.kind == .folder || target.kind == .semester else { return false }
+        return !isAncestor(id, of: targetID)
     }
 
     /// Pfad von der Wurzel bis inklusive `id` – Grundlage der Breadcrumbs.
