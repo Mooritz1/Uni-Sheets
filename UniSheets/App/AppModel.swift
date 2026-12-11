@@ -57,6 +57,8 @@ final class AppModel {
     let analysis: AnalysisCoordinator
     /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
     let study: StudyController
+    /// Eigene Titel, Lesezeichen, Markierungen, Kommentare und Mitschriften je Modul.
+    let annotations: AnnotationsController
     /// Eigene Notizen und freie Termine (mit Ordnern) je Modul.
     let planner: PlannerController
 
@@ -89,6 +91,7 @@ final class AppModel {
         self.timer = LearningTimer(settings: AppSettings().timer)
         self.analysis = AnalysisCoordinator()
         self.study = StudyController(paths: paths, files: files)
+        self.annotations = AnnotationsController(paths: paths, files: files)
         self.planner = PlannerController(paths: paths, files: files)
     }
 
@@ -136,6 +139,7 @@ final class AppModel {
         guard !isResetting else { return }
         await performPendingSaves()
         await study.flush()
+        await annotations.flush()
         await planner.flush()
     }
 
@@ -373,6 +377,7 @@ final class AppModel {
                 pendingAnalysis[id] = nil
                 analysis.forget(id)
                 study.forget(id)
+                annotations.forget(id)
                 planner.forget(id)
             }
             pruneUnusedBookmarks()

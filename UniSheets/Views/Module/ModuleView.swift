@@ -32,7 +32,12 @@ struct ModuleView: View {
     /// Unterlagen (Dateien + PDF) oder Lernzettel (Klausurvorbereitung des ganzen Moduls).
     @State private var pane: ModulePane = .documents
 
-    private var index: ModuleIndex? { model.analysis.index(for: node.id) }
+    /// Analyse-Index plus eigene Titel/Abschnitte (nur Anzeige – die Analyse bleibt unberührt).
+    private var index: ModuleIndex? {
+        model.analysis.index(for: node.id).map { AnnotationLogic.apply(model.annotations.annotations(for: node.id), to: $0) }
+    }
+    /// Geöffnete Mitschrift neben der PDF.
+    @State private var handnoteID: String?
     private var hasAnalyzedDocuments: Bool { !(index?.documents.isEmpty ?? true) }
 
     private var selectedDocument: IndexedDocument? {
@@ -54,6 +59,11 @@ struct ModuleView: View {
                 }
                 .padding(.horizontal, Theme.Spacing.m)
                 .padding(.bottom, Theme.Spacing.m)
+                .transition(.opacity)
+            } else if pane == .bookmarks {
+                BookmarksPane(moduleID: node.id, index: index) { path, page, handnote in
+                    openFromBookmarks(path: path, page: page, handnoteID: handnote)
+                }
                 .transition(.opacity)
             } else if pane == .planner {
                 PlannerView(node: node, moduleURL: moduleURL)
@@ -99,6 +109,18 @@ struct ModuleView: View {
         }
         let topic = topicID ?? ModuleOutline.topic(containing: page, in: document)?.id
         select(document: document, topicID: topic, page: page)
+    }
+
+    /// Sprung aus dem Lesezeichen-Tab in Datei und Seite.
+    private func openFromBookmarks(path: String, page: Int, handnoteID: String?) {
+        guard let index, let document = index.document(withRelativePath: path) else { return }
+        pane = .documents
+        if let section = ModuleOutline.sections(for: index).first(where: { $0.documentIDs.contains(document.id) }) {
+            expanded.insert(section.id.uuidString)
+            expanded.insert("doc-\(document.id.uuidString)")
+        }
+        select(document: document, topicID: ModuleOutline.topic(containing: page, in: document)?.id, page: page)
+        self.handnoteID = handnoteID
     }
 
     private var sidebarWidth: CGFloat { CGFloat(sidebarWidthDrag ?? model.settings.moduleSidebarWidth) }
@@ -152,7 +174,8 @@ struct ModuleView: View {
         Group {
             if let index, hasAnalyzedDocuments {
                 ModuleSidebar(moduleID: node.id,
-                              sections: ModuleOutline.sections(for: index, filter: filter),
+                              sections: ModuleOutline.decorate(ModuleOutline.sections(for: index, filter: filter), index: index,
+                                                               annotations: model.annotations.annotations(for: node.id)),
                               selectedDocumentID: selectedDocument?.id,
                               selectedTopicID: selectedTopicID,
                               filter: $filter,
@@ -165,7 +188,14 @@ struct ModuleView: View {
                               onSelectRow: { row in
                                   guard let document = index.documents.first(where: { $0.id == row.documentID }) else { return }
                                   select(document: document, topicID: row.topicID, page: row.pageIndex ?? 0)
-                              })
+                              },
+                              rowMenu: { row in rowMenuActions(for: row, in: index) },
+                              onRename: { row in
+                                  guard let topicID = row.topicID,
+                                        let document = index.documents.first(where: { $0.id == row.documentID }) else { return }
+                                  annotationActions.renameTopic(path: document.relativePath, topicID: topicID, shownTitle: row.title)
+                              },
+                              extraOptions: optionActions())
             } else {
                 fallbackFileList
             }
@@ -202,6 +232,63 @@ struct ModuleView: View {
                 .padding(Theme.Spacing.s)
             }
         }
+    }
+
+    // MARK: Eigene Titel, Abschnitte, Lesezeichen (Seitenleiste)
+
+    private var annotationActions: AnnotationActions { AnnotationActions(model: model, moduleID: node.id) }
+
+    private func rowMenuActions(for row: OutlineRow, in index: ModuleIndex) -> [SidebarMenuAction] {
+        guard let document = index.documents.first(where: { $0.id == row.documentID }) else { return [] }
+        let path = document.relativePath
+        let actions = annotationActions
+        guard let topicID = row.topicID else {
+            return [SidebarMenuAction(title: "Abschnitt auf Seite \((currentPage ?? 0) + 1) anlegen …") {
+                actions.addSection(path: path, page: currentPage ?? 0)
+            }]
+        }
+        let isCustom = actions.isCustomTopic(path: path, topicID: topicID)
+        let start = row.pageIndex ?? 0
+        let topic = document.topics.lazy.flatMap(\.flattened).first { $0.id == topicID }
+        let end = topic?.endPageIndex ?? start
+        var items: [SidebarMenuAction] = [
+            SidebarMenuAction(title: "Umbenennen …") { actions.renameTopic(path: path, topicID: topicID, shownTitle: row.title) },
+        ]
+        if actions.hasCustomTitle(path: path, topicID: topicID) {
+            items.append(SidebarMenuAction(title: "Originaltitel wiederherstellen") { actions.restoreTitle(path: path, topicID: topicID) })
+        }
+        items.append(.divider)
+        items.append(SidebarMenuAction(title: "Unterabschnitt anlegen …") {
+            actions.addSection(path: path, page: start, parent: .key(actions.topicKeyForParent(path: path, topicID: topicID)))
+        })
+        items.append(SidebarMenuAction(title: "Abschnitt darunter anlegen …") {
+            actions.addSection(path: path, page: min(max(0, document.pageCount - 1), end + 1), parent: .topLevel)
+        })
+        let marked = actions.hasBookmark(path: path, page: start)
+        items.append(SidebarMenuAction(title: marked ? "Lesezeichen entfernen" : "Lesezeichen auf Startseite setzen") {
+            actions.toggleBookmark(path: path, page: start, title: row.title)
+        })
+        items.append(.divider)
+        items.append(SidebarMenuAction(title: isCustom ? "Abschnitt löschen" : "Aus der Liste ausblenden", isDestructive: isCustom) {
+            actions.removeTopic(path: path, topicID: topicID)
+        })
+        return items
+    }
+
+    private func optionActions() -> [SidebarMenuAction] {
+        guard let path = selectedPath, let document = selectedDocument else { return [] }
+        let actions = annotationActions
+        let doc = model.annotations.annotations(for: node.id).doc(path)
+        var items = [SidebarMenuAction(title: "Abschnitt auf Seite \((currentPage ?? 0) + 1) anlegen …") {
+            actions.addSection(path: path, page: min(currentPage ?? 0, max(0, document.pageCount - 1)))
+        }]
+        if !doc.hiddenTopics.isEmpty {
+            items.append(SidebarMenuAction(title: "Ausgeblendete Abschnitte zeigen (\(doc.hiddenTopics.count))") { actions.restoreHidden(path: path) })
+        }
+        if !doc.topicTitles.isEmpty || !doc.customTopics.isEmpty {
+            items.append(SidebarMenuAction(title: "Eigene Titel dieser Datei zurücksetzen …", isDestructive: true) { actions.resetTitles(path: path) })
+        }
+        return items
     }
 
     // MARK: Viewer
@@ -297,7 +384,10 @@ struct ModuleView: View {
                                    description: Text(loadError))
         } else if let url = selectedFileURL {
             if DocumentFileType.from(url: url) == .pdf {
-                PDFKitView(url: url, jump: jump) { page in pageChanged(to: page) }
+                AnnotatedPDFArea(moduleID: node.id, relativePath: selectedPath ?? "", url: url, jump: jump,
+                                 currentPage: currentPage ?? 0, index: index, handnoteID: $handnoteID,
+                                 onPageChange: { page in pageChanged(to: page) },
+                                 onJump: { page in requestJump(to: page) })
             } else {
                 QuickLookPreview(url: url)
             }
@@ -319,6 +409,7 @@ struct ModuleView: View {
         if selectedPath != document.relativePath {
             selectedPath = document.relativePath
             currentPage = nil
+            handnoteID = nil
         }
         selectedTopicID = topicID
         requestJump(to: page)
@@ -328,6 +419,7 @@ struct ModuleView: View {
         selectedPath = relativePath
         selectedTopicID = nil
         currentPage = nil
+        handnoteID = nil
         requestJump(to: 0)
     }
 
@@ -385,6 +477,7 @@ struct ModuleView: View {
         }
         moduleURL = url
         await model.study.load(node.id)
+        await model.annotations.load(node.id)
         let loaded = await model.analysis.loadIndex(for: node.id)
         if loaded == nil, model.analysis.phases[node.id] == nil { model.analysis.enqueue(node.id) }
         let access = SecurityScopedAccess(url)
@@ -406,6 +499,7 @@ struct ModuleView: View {
 enum ModulePane: Hashable {
     case documents
     case studyGuide
+    case bookmarks
     case planner
 }
 
@@ -423,7 +517,8 @@ private struct PaneSwitch: View {
             if showsStudyGuide {
                 segment(.studyGuide, title: "Lernzettel", systemImage: "list.bullet.rectangle.portrait", key: "2")
             }
-            segment(.planner, title: "Planung", systemImage: "calendar.badge.clock", key: "3")
+            segment(.bookmarks, title: "Lesezeichen", systemImage: "bookmark", key: "3")
+            segment(.planner, title: "Planung", systemImage: "calendar.badge.clock", key: "4")
         }
         .padding(3)
         .glassCapsule()
