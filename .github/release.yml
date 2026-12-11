@@ -4,6 +4,8 @@ changelog:
     labels:
       - ignore-for-release
   categories:
+    - title: "Vorschläge aus der Community"
+      labels: [vorschlag]
     - title: "Neue Funktionen"
       labels: [enhancement, feature]
     - title: "Fehlerbehebungen"

@@ -29,6 +29,10 @@ export interface Api {
   unlink(id: string): Promise<void>;
   /** Uni-Ordner trennen: Auto-Bubbles entfernen, IDs merken (Stand bleibt für erneutes Verknüpfen). */
   detachFolder(id: string): Promise<void>;
+  /** Gesamten Aufbau (Bubbles, Lernstand, Planung, Einstellungen) als kompakte Übertragungsdatei speichern. */
+  exportTransfer(): Promise<boolean>;
+  /** Übertragungsdatei (von macOS oder Windows) einlesen und den Aufbau übernehmen. */
+  importTransfer(): Promise<boolean>;
   /** Alle lokalen Daten löschen und die App neu starten. */
   resetApp(): Promise<void>;
   syncNode(id: string): Promise<void>;
@@ -72,5 +76,5 @@ export type AppEvent =
   | { type: "scanning"; ids: string[] }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
 export type _Unused = ModuleEvent;

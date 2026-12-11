@@ -32,6 +32,16 @@ const platform: Platform = {
     fs.writeFileSync(r.filePath, content, "utf8");
     return true;
   },
+  async saveBinary(title, defaultName, data, filters) {
+    const r = await dialog.showSaveDialog(win!, { title, defaultPath: path.join(app.getPath("documents"), defaultName), filters });
+    if (r.canceled || !r.filePath) return false;
+    fs.writeFileSync(r.filePath, data);
+    return true;
+  },
+  async confirm(title, message, detail, buttons) {
+    const r = await dialog.showMessageBox(win!, { type: "question", title, message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true });
+    return r.response;
+  },
   async openPath(p) { await shell.openPath(p); },
   async reveal(p) { shell.showItemInFolder(p); },
   async openExternal(url) { await shell.openExternal(url); },

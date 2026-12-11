@@ -34,6 +34,16 @@ struct BubbleGraph: Codable, Sendable, Equatable {
         return graph
     }
 
+    /// Graph aus importierten Knoten (Übertragungsdatei). `nil`, wenn die Wurzel fehlt.
+    static func imported(nodes: [BubbleNode], rootID: UUID) -> BubbleGraph? {
+        guard nodes.contains(where: { $0.id == rootID }) else { return nil }
+        var graph = BubbleGraph(schemaVersion: currentSchemaVersion,
+                                nodes: Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+                                rootID: rootID)
+        graph.repair()
+        return graph
+    }
+
     private init(schemaVersion: Int, nodes: [UUID: BubbleNode], rootID: UUID) {
         self.schemaVersion = schemaVersion
         self.nodes = nodes
