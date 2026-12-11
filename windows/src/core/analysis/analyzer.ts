@@ -1,6 +1,7 @@
 import { randomUUID } from "../uuid";
 import type { DocumentFileType, DocumentNotes, ExerciseTask, FileFingerprint, IndexedDocument, KeyPoint, Topic } from "../types";
 import { type ExtractedDocument, type TextPosition, looksLikeSlides, plainText, posLess, usedOCR } from "./extracted";
+import { isNoiseTerm } from "./noise";
 import { type FoundFormula, definitionEntry, extractFormulas } from "./formulas";
 import { classifyKind, contentCandidates, isPractice, normalize, resolveTitle, sequenceNumber } from "./identity";
 import { detectTasks, isTaskTitle } from "./exercises";
@@ -109,7 +110,7 @@ function keywordsOf(ranking: { term: string; score: number }[], tokens: WordToke
   for (const e of entries) {
     if (result.length >= limit) break;
     const key = e.text.toLowerCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key) || isNoiseTerm(e.text)) continue;
     if (e.covers.length === 1 && result.some((r) => r.toLowerCase().split(" ").includes(key))) continue;
     seen.add(key); result.push(e.text);
   }

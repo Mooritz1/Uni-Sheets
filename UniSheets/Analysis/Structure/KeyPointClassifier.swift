@@ -20,6 +20,10 @@ enum KeyPointClassifier {
     }
 
     static func isDefinition(_ text: String) -> Bool {
+        // „Abb. 1: …“ ist eine Bildunterschrift, „Beispiel 3: …“ / „Hinweis: …“ nur eine Marke – keine Definitionen.
+        if TermNoise.isCaptionLine(text) { return false }
+        if let label = ICURegex.firstMatch(#"^([^:–]{1,40}?)\s*(?::|\s–\s|\s-\s)\s"#, in: text), let name = label[1],
+           TermNoise.isNoiseTerm(name) { return false }
         // Explizit markiert: „Definition: …“, „Def. 2.1 …“
         if ICURegex.contains(#"(?i)^(definition|def\.)(\s*\d+(\.\d+)*)?\s*[:\-–.]?\s"#, in: text) { return true }
         // „Ein Sensor ist ein …“, „Sensoren sind Bauteile, die …“ (kurzes Subjekt am Satzanfang)

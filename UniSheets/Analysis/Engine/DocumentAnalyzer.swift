@@ -288,7 +288,7 @@ struct DocumentAnalyzer: DocumentAnalyzing {
         var seen = Set<String>()
         for entry in entries where result.count < limit {
             let key = entry.text.lowercased()
-            guard !seen.contains(key) else { continue }
+            guard !seen.contains(key), !TermNoise.isNoiseTerm(entry.text) else { continue }
             // Einzelbegriff überspringen, wenn er schon in einem gewählten Mehrwort-Begriff steckt.
             if entry.covers.count == 1, result.contains(where: { $0.lowercased().split(separator: " ").contains(Substring(key)) }) { continue }
             seen.insert(key)

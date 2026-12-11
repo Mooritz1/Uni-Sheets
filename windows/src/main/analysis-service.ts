@@ -3,9 +3,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { detectMode, fileTypeFor } from "../core/classifier";
 import { makeGroups } from "../core/analysis/grouping";
-import { candidates } from "../core/exam";
+import { type ExamCandidate, candidates, confidentCandidate, isExamPlanName } from "../core/exam";
 import { INDEX_SCHEMA_VERSION, type AnalysisPhase, type DocumentFileType, type ExamDate, type IndexedDocument, type ModuleIndex, type ModuleMode, type ScannedItem } from "../core/types";
-import { analyzeFile } from "./extraction-client";
+import { analyzeFile, extract } from "./extraction-client";
 import type { JSONStore } from "./store";
 
 const IGNORED = new Set([".git", "node_modules", "__MACOSX", "$RECYCLE.BIN", "System Volume Information"]);
@@ -84,6 +84,51 @@ export class AnalysisService {
     } finally { this.running = false; }
   }
 
+  private planCache = new Map<string, string[]>();
+
+  /**
+   * Prüfungspläne liegen meist nicht im Modulordner, sondern daneben im Semesterordner (PDF, Screenshot, Foto).
+   * Gesucht wird nur in den zwei Ordnern oberhalb des Moduls, nicht rekursiv: Dateien mit Prüfungsplan-Namen
+   * und Bilder. Bereits gelesene (unveränderte) Dateien werden nicht erneut gelesen.
+   */
+  private async scanPlanFiles(mod: { dir: string; name: string }, prevScan: ModuleIndex["examScan"]): Promise<{ best: ExamCandidate | null; scanned: NonNullable<ModuleIndex["examScan"]> }> {
+    const scanned = [...(prevScan ?? [])];
+    let best: ExamCandidate | null = null;
+    const dirs: string[] = [];
+    for (let d = path.dirname(mod.dir), n = 0; n < 2 && d !== path.dirname(d); d = path.dirname(d), n++) dirs.push(d);
+    for (const dir of dirs) {
+      let entries: fs.Dirent[] = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      const files: { abs: string; type: DocumentFileType; size: number; mtime: number }[] = [];
+      for (const e of entries) {
+        if (!e.isFile() || e.name.startsWith(".") || e.name.startsWith("~$")) continue;
+        const type = fileTypeFor(e.name);
+        if (!type || !(type === "image" || isExamPlanName(e.name))) continue;
+        const abs = path.join(dir, e.name);
+        try { const st = fs.statSync(abs); if (st.size <= 40_000_000) files.push({ abs, type, size: st.size, mtime: Math.floor(st.mtimeMs) }); } catch { /* ignore */ }
+      }
+      for (const f of files.sort((a, b) => b.mtime - a.mtime).slice(0, 6)) {
+        if (scanned.some((s) => s.path === f.abs && s.size === f.size && s.modifiedAt === f.mtime)) continue;
+        const key = `${f.abs}|${f.size}|${f.mtime}`;
+        try {
+          let lines = this.planCache.get(key);
+          if (!lines) {
+            const ex = await extract(f.abs, f.type);
+            lines = ex.pages.flatMap((pg) => pg.lines.map((l) => l.text));
+            if (this.planCache.size >= 4) this.planCache.delete(this.planCache.keys().next().value!);
+            this.planCache.set(key, lines);
+          }
+          const c = confidentCandidate(candidates(lines, mod.name, f.type === "image" ? "extractedFromImage" : "extractedFromPDF", new Date(), { planFile: true }), { planFile: true });
+          if (c && (!best || c.confidence > best.confidence)) best = c;
+        } catch (e: any) { this.host.log("warn", `Prüfungsplan nicht lesbar: ${e?.message ?? e}`); }
+        const i = scanned.findIndex((s) => s.path === f.abs);
+        const entry = { path: f.abs, size: f.size, modifiedAt: f.mtime };
+        if (i >= 0) scanned[i] = entry; else scanned.push(entry);
+      }
+    }
+    return { best, scanned: scanned.slice(-24) };
+  }
+
   private async analyzeModule(moduleID: string) {
     const mod = this.host.resolveModule(moduleID);
     if (!mod || !fs.existsSync(mod.dir)) throw new Error("Modulordner nicht gefunden");
@@ -94,7 +139,7 @@ export class AnalysisService {
     const mode: ModuleMode = prev?.modeIsUserDefined ? prev.mode : this.modeHints.get(moduleID) ?? detectMode(scanForMode(mod.dir));
     const byPath = new Map((prev?.documents ?? []).map((d) => [d.relativePath, d]));
     const documents: IndexedDocument[] = [];
-    const examLines: { lines: string[]; source: ExamDate["source"] }[] = [];
+    const examLines: { lines: string[]; source: ExamDate["source"]; planFile: boolean }[] = [];
     let done = 0;
     for (const f of files) {
       this.host.emitPhase(moduleID, { state: "running", completed: done, total: files.length, currentFile: f.rel.split("/").pop() });
@@ -104,7 +149,7 @@ export class AnalysisService {
         // Läuft im Analyse-Prozess (utilityProcess), damit der Hauptprozess frei bleibt.
         const r = await analyzeFile({ filePath: f.abs, type: f.type, build: { fileName: path.basename(f.rel), relativePath: f.rel, fileType: f.type, fingerprint: { size: f.size, modifiedAt: f.mtime }, documentID: old?.id, moduleName: mod.name } });
         documents.push(r.document);
-        examLines.push({ lines: r.lines, source: f.type === "image" ? "extractedFromImage" : "extractedFromPDF" });
+        examLines.push({ lines: r.lines, source: f.type === "image" ? "extractedFromImage" : "extractedFromPDF", planFile: isExamPlanName(path.basename(f.rel)) });
       } catch (e: any) {
         // Fehlerhafte Dateien erscheinen ohne Themen (kein Endlos-Retry).
         this.host.log("warn", `Datei nicht lesbar (${f.type}): ${e?.message ?? e}`);
@@ -114,13 +159,16 @@ export class AnalysisService {
       done++;
     }
     let exam = prev?.examDate ?? null;
+    let examScan = prev?.examScan;
     if (!exam) {
-      let best: { exam: ExamDate; confidence: number } | null = null;
-      for (const e of examLines) for (const c of candidates(e.lines, mod.name, e.source).slice(0, 3)) if (!best || c.confidence > best.confidence) best = c;
-      if (best && best.confidence >= 0.6) exam = best.exam;
+      let best: ExamCandidate | null = null;
+      const consider = (c: ExamCandidate | null) => { if (c && (!best || c.confidence > best.confidence)) best = c; };
+      for (const e of examLines) consider(confidentCandidate(candidates(e.lines, mod.name, e.source, new Date(), { planFile: e.planFile }), { planFile: e.planFile }));
+      if (!best) { const r = await this.scanPlanFiles(mod, examScan); examScan = r.scanned; consider(r.best); }
+      if (best) exam = (best as ExamCandidate).exam;
     }
     const idx: ModuleIndex = { schemaVersion: INDEX_SCHEMA_VERSION, moduleNodeID: moduleID, mode, modeIsUserDefined: prev?.modeIsUserDefined ?? false,
-      documents, groups: [], examDate: exam, lastAnalyzedAt: new Date().toISOString() };
+      documents, groups: [], examDate: exam, lastAnalyzedAt: new Date().toISOString(), ...(examScan ? { examScan } : {}) };
     idx.groups = makeGroups(documents, mode, prev?.groups ?? []);
     this.saveIndex(idx);
     this.host.emitIndex(moduleID);

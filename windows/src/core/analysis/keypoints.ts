@@ -1,4 +1,5 @@
 import type { KeyPointKind } from "../types";
+import { isCaptionLine, isNoiseTerm } from "./noise";
 
 export function isFormula(text: string): boolean {
   const math = new Set([..."=≈≠≤≥∑∏∫√∂∆Δπ±×÷^→⇒∞∈"]);
@@ -11,6 +12,9 @@ export function isFormula(text: string): boolean {
 }
 
 export function isDefinition(text: string): boolean {
+  if (isCaptionLine(text)) return false; // „Abb. 1: …“ ist eine Bildunterschrift
+  const label = /^([^:–]{1,40}?)\s*(?::|\s–\s|\s-\s)\s/.exec(text);
+  if (label && isNoiseTerm(label[1])) return false; // „Beispiel 3: …“, „Hinweis: …“
   if (/^(definition|def\.)(\s*\d+(\.\d+)*)?\s*[:\-–.]?\s/i.test(text)) return true;
   let m = /^(?:ein|eine|der|die|das|unter)?\s*([^,.:;]{2,50}?)\s+(ist|sind)\s+(ein|eine|einer|der|die|das|definiert|diejenige|derjenige|dasjenige)\b/i.exec(text);
   if (m && m[1].split(" ").filter(Boolean).length <= 5) return true;

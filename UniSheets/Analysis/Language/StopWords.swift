@@ -47,5 +47,6 @@ enum StopWords {
         "dr", "uni", "universität", "hochschule", "slide", "slides", "page", "figure", "fig", "table", "lecture",
         "example", "source", "chapter", "sose", "wise", "ws", "ss", "semester", "teil", "fortsetzung", "forts",
         "inhalt", "inhalte", "gliederung", "agenda", "überblick", "übersicht", "zusammenfassung", "outline",
+        "hinweis", "hinweise", "quellen", "fortsetzung", "sources", "summary", "overview", "contents", "ergebnis", "beispielsweise",
     ]
 }

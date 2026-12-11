@@ -1,5 +1,6 @@
 import type { ExtractedPage, TextPosition } from "./extracted";
 import { isFormula as kpIsFormula } from "./keypoints";
+import { isCaptionLine, isNoiseTerm } from "./noise";
 import { boilerplateKey, stripBullet } from "./structurer";
 
 export interface FoundFormula { expression: string; label?: string; symbols: string[]; position: TextPosition }
@@ -98,6 +99,7 @@ export function extractFormulas(pages: ExtractedPage[], boiler: Set<string> = ne
 }
 
 export function definitionEntry(text: string): { term: string; explanation: string } | null {
+  if (isCaptionLine(text)) return null;
   const pre = /^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*[-–.:]\s*(.{8,})$/i.exec(text);
   if (pre) { const inner = definitionEntry(pre[1]); if (inner) return { term: inner.term, explanation: text }; }
   const patterns: RegExp[] = [
@@ -116,7 +118,7 @@ export function definitionEntry(text: string): { term: string; explanation: stri
     let term = i === 4 ? m[2] : m[1];
     term = term.replace(/^(ein|eine|einen|einem|einer|der|die|das|den|dem|the|an?)\s+/i, "").replace(/^[\s„“"'»«:,.]+|[\s„“"'»«:,.]+$/g, "");
     const w = term.split(" ").filter(Boolean).length;
-    if (w < 1 || w > 6 || letters(term) < 2) continue;
+    if (w < 1 || w > 6 || letters(term) < 2 || isNoiseTerm(term)) continue;
     if (/^\p{Ll}/u.test(term)) term = term.charAt(0).toUpperCase() + term.slice(1);
     return { term, explanation: text };
   }

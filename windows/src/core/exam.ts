@@ -1,9 +1,10 @@
 import type { ExamDate } from "./types";
+import { isStopWord } from "./analysis/language";
 
 const MONTHS: Record<string, number> = { januar: 1, jan: 1, january: 1, februar: 2, feb: 2, february: 2, märz: 3, maerz: 3, mär: 3, mar: 3, march: 3, april: 4, apr: 4, mai: 5, may: 5, juni: 6, jun: 6, june: 6, juli: 7, jul: 7, july: 7, august: 8, aug: 8, september: 9, sep: 9, sept: 9, oktober: 10, okt: 10, oct: 10, october: 10, november: 11, nov: 11, dezember: 12, dez: 12, december: 12, dec: 12 };
 const MON_ALT = Object.keys(MONTHS).sort((a, b) => b.length - a.length).join("|");
 
-export interface ExamCandidate { exam: ExamDate; confidence: number; context: string }
+export interface ExamCandidate { exam: ExamDate; confidence: number; context: string; moduleMatch: boolean; examKeyword: boolean }
 interface Found { date: Date; start: number; end: number }
 
 function makeDate(day: number, month: number, year: number | undefined, ref: Date): Date | null {
@@ -68,33 +69,87 @@ export function findLocation(text: string): string | undefined {
 
 const examKw = (t: string) => /(klausur|prüfung|pruefung|examen|\bexam\b|examination|\bfinal\b|midterm|testat)/i.test(t);
 const deadlineKw = (t: string) => /(anmeld|abmeld|rücktritt|ruecktritt|frist|deadline|registration|einsicht|abgabe|bekanntgabe|ergebnis)/i.test(t);
-const sigTokens = (n: string) => n.toLowerCase().split(/[^\p{L}]+/u).filter((w) => w.length >= 3 && !["und", "and", "modul", "module", "grundlagen"].includes(w));
+const retakeKw = (t: string) => /(wiederhol|nachklausur|nachprüfung|nachpruefung|zweittermin|zweitversuch|retake|re-?exam|resit|nachholtermin)/i.test(t);
+const STOP_NAME = new Set(["und", "and", "modul", "module", "grundlagen", "der", "die", "das", "für", "von", "des", "the", "of", "für"]);
+const sigTokens = (n: string) => n.toLowerCase().split(/[^\p{L}]+/u).filter((w) => w.length >= 3 && !STOP_NAME.has(w) && !isStopWord(w));
+const compact = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
-export function candidates(lines: string[], moduleName: string, source: ExamDate["source"], ref = new Date()): ExamCandidate[] {
+/** Dateinamen, die auf einen Prüfungsplan hindeuten („Klausurplan“, „Prüfungstermine“, „Exam schedule“ …). */
+export function isExamPlanName(fileName: string): boolean {
+  return /(klausur|pr[üu]e?fung|exam|termin|schedule|stundenplan|semesterplan|pr[üu]fplan|\bplan\b)/i.test(fileName);
+}
+
+/** Abgleich von Modulname und Textstelle: Tokens, Wortteile (auch über Trennstriche) und Initialen („FEE“). */
+function moduleMatcher(moduleName: string) {
   const tokens = sigTokens(moduleName);
-  const out: ExamCandidate[] = [];
-  lines.forEach((line, i) => {
-    const dates = findDates(line, ref);
-    if (!dates.length) return;
-    const near = [lines[i - 1], lines[i + 1]].filter(Boolean).join(" ");
-    for (const f of dates) {
+  const words = moduleName.split(/[^\p{L}]+/u).filter((w) => w.length >= 2 && !STOP_NAME.has(w.toLowerCase()));
+  const initials = words.length >= 2 ? words.map((w) => w[0]).join("").toUpperCase() : "";
+  const need = Math.min(tokens.length, 2);
+  return {
+    has: tokens.length > 0,
+    /** Anteil (0…1) des Modulnamens, der im Text vorkommt. */
+    fraction(text: string): number {
+      if (!tokens.length || !text) return 0;
+      const lower = text.toLowerCase(), c = compact(text);
+      if (initials.length >= 2 && new RegExp(`(?<![\\p{L}])${initials}(?![\\p{L}])`, "u").test(text)) return 1;
+      const hits = tokens.filter((t) => lower.includes(t) || (t.length >= 5 && c.includes(compact(t)))).length;
+      return Math.min(1, hits / need);
+    },
+  };
+}
+
+export interface CandidateOptions { /** Datei sieht wie ein Prüfungsplan aus (Name enthält „Klausur“, „Plan“ …): Zeilen müssen kein Schlüsselwort tragen, dafür muss der Modulname passen. */ planFile?: boolean }
+
+export function candidates(lines: string[], moduleName: string, source: ExamDate["source"], ref = new Date(), opts: CandidateOptions = {}): ExamCandidate[] {
+  const match = moduleMatcher(moduleName);
+  const dated = lines.map((l) => findDates(l, ref));
+  const dateIdx = dated.flatMap((d, i) => (d.length ? [i] : []));
+  // Tabellenzeilen zerfallen in PDF-Text/OCR oft in Zellen (eine Zeile je Zelle): Nicht-Datums-Zeilen gehören
+  // zum nächstgelegenen Datum (höchstens 3 Zeilen weit; bei Gleichstand zu beiden).
+  const owned = new Map<number, number[]>(dateIdx.map((i) => [i, []]));
+  lines.forEach((_, j) => {
+    if (dated[j].length) return;
+    let best = 4; let winners: number[] = [];
+    for (const i of dateIdx) { const d = Math.abs(i - j); if (d < best) { best = d; winners = [i]; } else if (d === best && best < 4) winners.push(i); }
+    if (best <= 3) for (const i of winners) owned.get(i)!.push(j);
+  });
+  const best = new Map<string, ExamCandidate>();
+  for (const i of dateIdx) {
+    const line = lines[i];
+    const mine = owned.get(i)!.sort((a, b) => a - b);
+    const nearIdx = mine.filter((j) => Math.abs(j - i) <= 2);
+    const near = nearIdx.map((j) => lines[j]);
+    const adjacent = nearIdx.filter((j) => Math.abs(j - i) <= 1).map((j) => lines[j]).join(" ");
+    const nearText = near.join(" ");
+    const blank = (t: string, ds: Found[]) => { let r = t; for (const x of [...ds].reverse()) r = r.slice(0, x.start) + " ".repeat(x.end - x.start) + r.slice(x.end); return r; };
+    for (const f of dated[i]) {
+      const ownKw = examKw(line), nearKw = !ownKw && examKw(nearText);
       let score = 0.2;
-      if (examKw(line)) score += 0.35; else if (examKw(near)) score += 0.2;
-      if (deadlineKw(line)) score -= 0.45;
-      const frac = (n: number) => (tokens.length ? Math.min(1, n / Math.min(tokens.length, 2)) : 0);
-      const lineHits = tokens.filter((t) => line.toLowerCase().includes(t)).length;
-      const nearHits = tokens.filter((t) => near.toLowerCase().includes(t)).length;
-      score += lineHits > 0 ? 0.45 * frac(lineHits) : 0.15 * frac(nearHits);
-      const blank = (t: string) => { let r = t; for (const x of findDates(t, ref).reverse()) r = r.slice(0, x.start) + " ".repeat(x.end - x.start) + r.slice(x.end); return r; };
-      const time = findTime(blank(line)) ?? findTime(blank(near));
+      if (ownKw) score += 0.35; else if (nearKw) score += 0.2; else if (opts.planFile) score += 0.3;
+      if (deadlineKw(line) || deadlineKw(adjacent)) score -= 0.6;
+      if (retakeKw(line) || retakeKw(adjacent)) score -= 0.15;
+      const lineFrac = match.fraction(line), nearFrac = lineFrac > 0 ? 0 : match.fraction(nearText);
+      score += lineFrac > 0 ? 0.45 * lineFrac : 0.35 * nearFrac;
+      const moduleMatch = lineFrac > 0 || nearFrac > 0;
+      if (opts.planFile && match.has && !moduleMatch) score -= 0.3; // Termin eines anderen Moduls im Plan
+      const time = findTime(blank(line, dated[i])) ?? near.map((t) => findTime(blank(t, findDates(t, ref)))).find(Boolean) ?? null;
       if (time) score += 0.1;
-      if (dates.length > 1 && !time) score -= 0.05;
+      if (dated[i].length > 1 && !time) score -= 0.05;
       const days = (f.date.getTime() - ref.getTime()) / 86400000;
       if (days >= -1 && days <= 400) score += 0.1; else if (days < -180 || days > 730) score -= 0.3;
       const date = new Date(f.date);
       if (time) date.setHours(time.hour, time.minute, 0, 0);
-      out.push({ exam: { date: date.toISOString(), hasTime: !!time, durationMinutes: time?.duration ?? findDuration(line) ?? findDuration(near), location: findLocation(line) ?? findLocation(near), source }, confidence: Math.min(1, Math.max(0, score)), context: line.trim().slice(0, 140) });
+      const exam: ExamDate = { date: date.toISOString(), hasTime: !!time, durationMinutes: time?.duration ?? findDuration(line) ?? near.map(findDuration).find((x) => x !== undefined), location: findLocation(line) ?? near.map(findLocation).find(Boolean), source };
+      const cand: ExamCandidate = { exam, confidence: Math.min(1, Math.max(0, score)), context: line.trim().slice(0, 140), moduleMatch, examKeyword: ownKw || nearKw || !!opts.planFile };
+      const key = `${date.getTime()}-${exam.hasTime}`;
+      const prev = best.get(key);
+      if (!prev || prev.confidence < cand.confidence) best.set(key, cand);
     }
-  });
-  return out.sort((a, b) => b.confidence - a.confidence);
+  }
+  return [...best.values()].sort((a, b) => b.confidence - a.confidence || a.exam.date.localeCompare(b.exam.date));
+}
+
+/** Bester Kandidat, der sicher genug ist, um ihn automatisch zu übernehmen (Pläne: Modulname muss passen). */
+export function confidentCandidate(list: ExamCandidate[], opts: CandidateOptions = {}, threshold = 0.6): ExamCandidate | null {
+  return list.find((c) => c.confidence >= threshold && c.examKeyword && (!opts.planFile || c.moduleMatch)) ?? null;
 }
