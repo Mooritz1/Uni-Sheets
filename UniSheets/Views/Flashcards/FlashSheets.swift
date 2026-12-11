@@ -296,7 +296,7 @@ struct GenerateSheet: View {
             if let cached = model.analysis.index(for: id) { index = cached } else { index = await model.indexStore.load(moduleNodeID: id) }
             guard let index else { continue }
             let guide = StudyGuide.make(from: index, moduleName: node.title)
-            let suggestions = CardQuality.suggestions(from: guide, moduleID: id.uuidString)
+            let suggestions = CardQuality.suggestions(from: guide, moduleID: id.uuidString.lowercased())
             let parentNode = node.parentID.flatMap { model.graph[$0] }
             let now = model.flashcards.nowMs
             model.flashcards.update { s in
@@ -308,7 +308,7 @@ struct GenerateSheet: View {
                         parentID = s.createDeck(title: p.title, kind: .group, now: now).id
                     }
                 }
-                let r = s.syncModuleDeck(moduleID: id.uuidString, title: node.title, parentID: parentID, suggestions: suggestions, now: now)
+                let r = s.syncModuleDeck(moduleID: id.uuidString.lowercased(), title: node.title, parentID: parentID, suggestions: suggestions, now: now)
                 added += r.added; removed += r.removed
             }
         }

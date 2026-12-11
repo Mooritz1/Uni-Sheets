@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudyGuide } from "../../core/studyguide";
-import { dueCards, taskKey, topicKey, topicProgress } from "../../core/studyguide";
+import { taskKey, topicKey, topicProgress } from "../../core/studyguide";
+import { counts as cardCounts, createDeck, suggestionsFromGuide, syncModuleDeck } from "../../core/cards";
+import { FlashProvider, tzMin, useFlash } from "./cards/useFlash";
 import { flattenTopic, numbered } from "../../core/outline";
-import { newCard, nextStatus, reviewed } from "../../core/srs";
+import { nextStatus } from "../../core/srs";
 import type { StudyProgress, TopicStatus } from "../../core/types";
 import { api } from "../lib/bridge";
 import { useApp } from "../store";
@@ -70,29 +72,44 @@ export function StudyView({ moduleID }: { moduleID: string }) {
           {guide.practice.map((s) => <div key={s.document.id} style={{ marginBottom: 14 }}><h3>{s.document.title}</h3>{s.relatedChapter && <div className="small muted">Passt zu: {s.relatedChapter}</div>}
             {s.tasks.map((t) => { const key = taskKey(s.document.relativePath, t.number), done = progress.doneTasks.includes(key);
               return <label key={t.id} className="row-item"><input type="checkbox" checked={done} onChange={() => update((p) => ({ ...p, doneTasks: done ? p.doneTasks.filter((k) => k !== key) : [...p.doneTasks, key] }))} /><span>Aufgabe {t.number}{t.title ? `: ${t.title}` : ""}{t.points ? ` (${t.points} P.)` : ""}</span><span className="page">S. {t.pageIndex + 1}{t.parts.length ? ` · ${t.parts.join(", ")}` : ""}</span></label>; })}</div>)}</>}
-        {page === "cards" && <Cards guide={guide} progress={progress} update={update} />}
+        {page === "cards" && <Cards guide={guide} moduleID={moduleID} />}
       </div>
     </div>
   );
 }
 
-function Cards({ guide, progress, update }: { guide: StudyGuide; progress: StudyProgress; update: (fn: (p: StudyProgress) => StudyProgress) => void }) {
-  const [flipped, setFlipped] = useState(false);
-  const [tick, setTick] = useState(0);
-  const due = useMemo(() => dueCards(guide.flashcards, progress, Date.now()), [guide, tick]); // eslint-disable-line
-  const card = due[0];
-  const answer = (knew: boolean) => { if (!card) return; update((p) => ({ ...p, cards: { ...p.cards, [card.id]: reviewed(p.cards[card.id] ?? newCard(), knew, Date.now()) } })); setFlipped(false); setTick((t) => t + 1); };
-  useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === " ") { e.preventDefault(); setFlipped((f) => !f); } else if (flipped && (e.key === "ArrowRight" || e.key === "1")) answer(true); else if (flipped && (e.key === "ArrowLeft" || e.key === "2")) answer(false); }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); });
+function Cards({ guide, moduleID }: { guide: StudyGuide; moduleID: string }) {
+  return <FlashProvider><ModuleCards guide={guide} moduleID={moduleID} /></FlashProvider>;
+}
+
+/** Karten-Seite des Lernzettels: Vorschläge (nach Qualitätsfilter) in den Modul-Stapel übernehmen; gelernt wird im Lernkarten-Bereich wie in Anki. */
+function ModuleCards({ guide, moduleID }: { guide: StudyGuide; moduleID: string }) {
+  const app = useApp(); const { store, update } = useFlash();
+  const [msg, setMsg] = useState("");
+  const suggestions = useMemo(() => suggestionsFromGuide(guide, moduleID), [guide, moduleID]);
+  const deck = store.decks.find((d) => d.moduleID === moduleID);
+  const counts = deck ? cardCounts(store, deck.id, Date.now(), tzMin()) : null;
+  const adopt = () => {
+    const node = app.node(moduleID); const parent = node?.parentID ? app.node(node.parentID) : undefined; let res = { added: 0, removed: 0 };
+    update((s) => {
+      let st = s; let parentID: string | null = null;
+      if (parent && (parent.kind === "semester" || parent.kind === "folder")) {
+        let grp = st.decks.find((d) => d.kind === "group" && d.title === parent.title && !d.parentID);
+        if (!grp) { const r = createDeck(st, { title: parent.title, kind: "group" }, Date.now()); st = r.store; grp = r.deck; }
+        parentID = grp.id;
+      }
+      const r = syncModuleDeck(st, moduleID, node?.title ?? guide.moduleName, parentID, suggestions, Date.now()); res = r; return r.store;
+    });
+    setMsg(`${res.added} Karten ergänzt${res.removed ? `, ${res.removed} veraltete entfernt` : ""}.`);
+  };
+  const open = async () => { await api.setFlashcardsEnabled(true); const st = await api.getState(); const n = Object.values(st.graph.nodes).find((x) => x.kind === "flashcards"); if (n) app.open(n.id); };
   return <>
     <h2>Lernkarten</h2>
-    <p className="muted small">{guide.flashcards.length} Karten · {due.length} fällig · Leitner-System (Fächer 1/3/7/16/35 Tage). Leertaste: umdrehen, → gewusst, ← nicht gewusst.</p>
-    {!guide.flashcards.length ? <p className="muted">Keine Karten – es wurden keine Begriffe oder benannten Formeln erkannt.</p> : !card ? <p><b>Alles gelernt!</b> Es sind aktuell keine Karten fällig.</p> : <>
-      <div className="flash-card glass-card" onClick={() => setFlipped((f) => !f)}>
-        <div>{!flipped ? <><div className="small muted" style={{ marginBottom: 8 }}>{card.kind === "formula" ? "Formel" : "Begriff"}</div>{card.front}</>
-          : <><div>{card.kind === "formula" ? <span className="formula">{card.back}</span> : card.back}</div>{card.detail && <div className="small muted" style={{ marginTop: 10, whiteSpace: "pre-line" }}>{card.detail}</div>}<div className="small muted" style={{ marginTop: 10 }}>{card.source} · S. {card.pageIndex + 1}</div></>}</div>
-      </div>
-      <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
-        {!flipped ? <button className="btn primary" onClick={() => setFlipped(true)}>Umdrehen</button> : <><button className="btn" onClick={() => answer(false)}>Nicht gewusst</button><button className="btn primary" onClick={() => answer(true)}>Gewusst</button></>}
-      </div></>}
+    <p className="muted">{suggestions.length} Kartenvorschläge aus deinen Unterlagen: Begriffe mit vollständiger Erklärung und benannte Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernt wird im Bereich „Lernkarten“ wie in Anki (Nochmal, Schwer, Gut, Leicht).</p>
+    {deck && counts && <p><b>Stapel „{deck.title}“:</b> {counts.total} Karten · {counts.new} neu · {counts.learning} lernen · {counts.review} fällig</p>}
+    <div style={{ display: "flex", gap: 8 }}><button className="btn primary" disabled={!suggestions.length} onClick={adopt}>{deck ? "Stapel aktualisieren" : "In Lernkarten übernehmen"}</button>{deck && <button className="btn" onClick={() => void open()}>Lernkarten öffnen</button>}</div>
+    {msg && <p className="muted small">{msg}</p>}
+    {!suggestions.length ? <p className="muted">Keine Vorschläge – es wurden keine Begriffe mit Erklärung oder benannten Formeln erkannt. Eigene Karten legst du im Bereich „Lernkarten“ an.</p>
+      : <div className="glass-card" style={{ padding: 14 }}><div className="muted small">Vorschau</div>{suggestions.slice(0, 8).map((x) => <div key={x.genKey} style={{ padding: "5px 0" }}><b>{x.front}</b><div className="muted small" style={{ whiteSpace: "pre-line" }}>{x.back.slice(0, 160)}</div></div>)}</div>}
   </>;
 }

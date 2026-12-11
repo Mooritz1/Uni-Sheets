@@ -215,6 +215,8 @@ export class AppService implements Omit<Api, never> {
       plans[n.id] = this.store.read<ModulePlan>(`Plans/${n.id}.json`);
     }
     const file = buildTransfer({ graph: this.graph, settings: this.settings, indexes, progress, plans, platform: "Windows", appVersion: this.platform.version });
+    const cards = normalizeStore(this.store.read("flashcards.json"));
+    if (cards.decks.length) file.flashcards = { ...cards, notified: {}, log: cards.log.slice(-5000) };
     const ok = await this.platform.saveBinary("Uni-Sheets-Übertragungsdatei speichern", `Uni-Sheets.${TRANSFER_EXTENSION}`, encodeTransfer(file), [{ name: "Uni-Sheets-Übertragung", extensions: [TRANSFER_EXTENSION] }]);
     if (ok) this.logs.add("info", `Übertragungsdatei exportiert: ${file.nodes.length} Bubbles, ${Object.keys(file.modules).length} Module`);
     return ok;
@@ -226,7 +228,7 @@ export class AppService implements Omit<Api, never> {
     let file;
     try { file = decodeTransfer(fs.readFileSync(picked[0])); }
     catch (e: any) { this.alert("Import nicht möglich", e instanceof TransferError ? e.message : `Die Datei konnte nicht gelesen werden (${e?.message}).`); return false; }
-    const bubbles = file.nodes.filter((n) => n.kind !== "root" && n.kind !== "timer" && n.kind !== "settings" && n.kind !== "documents").length;
+    const bubbles = file.nodes.filter((n) => n.kind !== "root" && n.kind !== "timer" && n.kind !== "settings" && n.kind !== "documents" && n.kind !== "flashcards").length;
     const choice = await this.platform.confirm("Übertragungsdatei importieren?", `Aufbau mit ${bubbles} Bubbles aus ${file.source.platform}-Version ${file.source.appVersion}`,
       "Die aktuelle Bubble-Struktur, der Lernstand und die Planung der enthaltenen Module werden ersetzt. Vorher wird eine Sicherung im Datenordner (Backups) angelegt. Deine Dateien werden nicht verändert.\n\nAls Nächstes wählst du für jeden verknüpften Ordner den passenden Ordner auf diesem Rechner (Abbrechen = ohne Verknüpfung importieren).", ["Importieren", "Abbrechen"]);
     if (choice !== 0) return false;
@@ -239,7 +241,7 @@ export class AppService implements Omit<Api, never> {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const backup = path.join(this.store.root, "Backups", `vor-import-${stamp}`);
     fs.mkdirSync(backup, { recursive: true });
-    for (const rel of ["graph.json", "settings.json", "Detached.json", "Plans", "Progress", "Indexes"]) {
+    for (const rel of ["graph.json", "settings.json", "flashcards.json", "Detached.json", "Plans", "Progress", "Indexes"]) {
       const src = path.join(this.store.root, rel);
       if (fs.existsSync(src)) { try { fs.cpSync(src, path.join(backup, rel), { recursive: true }); } catch (e: any) { this.logs.add("error", `Sicherung ${rel}: ${e?.message}`); } }
     }
@@ -248,6 +250,7 @@ export class AppService implements Omit<Api, never> {
     for (const n of Object.values(nodes)) if (n.link) n.isMissing = !fs.existsSync(this.dirOfLink(n.link));
     this.graph = BubbleGraph.fromJSON({ nodes, rootID: file.rootID });
     this.settings = transferSettings(file, this.settings);
+    if (file.flashcards) { this.store.write("flashcards.json", { ...normalizeStore(file.flashcards), notified: {} }); this.emit({ type: "cards" }); }
     for (const [id, m] of Object.entries(file.modules)) {
       const pr = transferProgress(id, m); if (pr) this.store.write(`Progress/${id}.json`, pr);
       const pl = transferPlan(id, m); if (pl) this.store.write(`Plans/${id}.json`, pl);

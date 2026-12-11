@@ -1,4 +1,5 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import type { FlashStore } from "./cards";
 import type { AppSettings, BubbleKind, BubbleNode, ExamDate, ModuleIndex, ModuleMode, ModulePlan, StudyProgress } from "./types";
 
 /**
@@ -47,6 +48,8 @@ export interface TransferFile {
   nodes: TransferNode[];
   settings: TransferSettings;
   modules: Record<string, TransferModule>;
+  /** Lernkarten (Stapel, Karten, Protokoll der letzten Wiederholungen), optional und ohne Versionssprung. */
+  flashcards?: FlashStore;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");

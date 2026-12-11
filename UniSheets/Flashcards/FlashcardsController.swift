@@ -49,6 +49,23 @@ final class FlashcardsController {
         try? await files.save(store, to: paths.flashcardsFile)
     }
 
+    /// Für die Übertragungsdatei: Stapel und Karten komplett, vom Protokoll nur die letzten 5000 Einträge, ohne Erinnerungsstand.
+    func transferable() -> FlashStore? {
+        guard !store.decks.isEmpty else { return nil }
+        var copy = store
+        copy.notified = [:]
+        if copy.log.count > 5000 { copy.log = Array(copy.log.suffix(5000)) }
+        return copy
+    }
+
+    /// Übernimmt importierte Lernkarten (ersetzt den lokalen Bestand) und sichert sofort.
+    func replace(_ imported: FlashStore) {
+        var copy = imported
+        copy.notified = [:]
+        store = copy
+        scheduleSave()
+    }
+
     /// Alles verwerfen (App zurücksetzen).
     func reset() {
         saveTask?.cancel()
