@@ -12,6 +12,11 @@ struct ModuleSidebar: View {
     @Binding var expanded: Set<String>
     var onSelectDocument: (UUID) -> Void
     var onSelectRow: (OutlineRow) -> Void
+    /// Kontextmenü einer Zeile (Umbenennen, Abschnitt anlegen, ausblenden …); `nil` = keins.
+    var rowMenu: ((OutlineRow) -> [SidebarMenuAction])? = nil
+    var onRename: ((OutlineRow) -> Void)? = nil
+    /// Zusätzliche Einträge im Optionen-Menü der Seitenleiste.
+    var extraOptions: [SidebarMenuAction] = []
 
     @Environment(AppModel.self) private var model
     @Environment(\.themeContext) private var theme
@@ -22,7 +27,7 @@ struct ModuleSidebar: View {
         VStack(spacing: 0) {
             HStack(spacing: Theme.Spacing.xs) {
                 SidebarSearchField(text: $filter)
-                ModuleOptionsMenu(moduleID: moduleID)
+                ModuleOptionsMenu(moduleID: moduleID, extra: extraOptions)
             }
             .padding(.horizontal, Theme.Spacing.s)
             .padding(.top, Theme.Spacing.s)
@@ -85,13 +90,24 @@ struct ModuleSidebar: View {
                 ForEach(section.rows) { row in
                     OutlineRowView(row: row, depth: 0, selectedDocumentID: selectedDocumentID,
                                    selectedTopicID: selectedTopicID, forceOpen: isFiltering,
-                                   expanded: $expanded, onSelect: onSelectRow)
+                                   expanded: $expanded, onSelect: onSelectRow, rowMenu: rowMenu, onRename: onRename)
                 }
                 .transition(.opacity)
             }
         }
         .padding(.bottom, isOpen ? Theme.Spacing.xs : 0)
     }
+}
+
+/// Menüeintrag für Kontextmenü und Optionen der Seitenleiste.
+struct SidebarMenuAction: Identifiable {
+    let id = UUID()
+    var title: String
+    var isDivider = false
+    var isDestructive = false
+    var run: () -> Void = {}
+
+    static var divider: SidebarMenuAction { SidebarMenuAction(title: "", isDivider: true) }
 }
 
 /// Kopf eines Abschnitts: „VL 3“-Marke + Titel, Pfeil zum Auf-/Zuklappen.
@@ -149,6 +165,8 @@ private struct OutlineRowView: View {
     let forceOpen: Bool
     @Binding var expanded: Set<String>
     var onSelect: (OutlineRow) -> Void
+    var rowMenu: ((OutlineRow) -> [SidebarMenuAction])? = nil
+    var onRename: ((OutlineRow) -> Void)? = nil
     @Environment(\.themeContext) private var theme
     @State private var hovering = false
 
@@ -215,6 +233,16 @@ private struct OutlineRowView: View {
                             .foregroundStyle(depth == 0 || isSelected ? .primary : .secondary)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if row.hasAnnotations {
+                            HStack(spacing: 3) {
+                                if row.bookmarkCount > 0 { Image(systemName: "bookmark.fill") }
+                                if row.commentCount > 0 { Image(systemName: "text.bubble") }
+                                if row.handnoteCount > 0 { Image(systemName: "paperclip") }
+                            }
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Mit Lesezeichen, Kommentaren oder Mitschriften")
+                        }
                         if let label = row.pageLabel {
                             Text(label)
                                 .font(.system(size: 10.5).monospacedDigit())
@@ -230,6 +258,15 @@ private struct OutlineRowView: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
+                .simultaneousGesture(TapGesture(count: 2).onEnded { if row.topicID != nil { onRename?(row) } })
+                .contextMenu {
+                    if let actions = rowMenu?(row) {
+                        ForEach(actions) { action in
+                            if action.isDivider { Divider() }
+                            else { Button(action.title, role: action.isDestructive ? .destructive : nil, action: action.run) }
+                        }
+                    }
+                }
             }
             .padding(.leading, CGFloat(depth) * 14 + 6)
             .id(row.id)
@@ -238,7 +275,7 @@ private struct OutlineRowView: View {
                 ForEach(row.children) { child in
                     OutlineRowView(row: child, depth: depth + 1, selectedDocumentID: selectedDocumentID,
                                    selectedTopicID: selectedTopicID, forceOpen: forceOpen,
-                                   expanded: $expanded, onSelect: onSelect)
+                                   expanded: $expanded, onSelect: onSelect, rowMenu: rowMenu, onRename: onRename)
                 }
             }
         }
@@ -291,6 +328,7 @@ private struct SidebarSearchField: View {
 /// Menü: Sortierung (automatisch / Vorlesungen / Themen), Neu analysieren, Im Finder zeigen.
 private struct ModuleOptionsMenu: View {
     let moduleID: UUID
+    var extra: [SidebarMenuAction] = []
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -306,6 +344,12 @@ private struct ModuleOptionsMenu: View {
                 Toggle("Nach Themen gruppiert", isOn: Binding(
                     get: { index?.modeIsUserDefined == true && index?.mode == .unstructured },
                     set: { if $0 { Task { await model.analysis.setMode(.unstructured, for: moduleID) } } }))
+            }
+            if !extra.isEmpty {
+                Divider()
+                ForEach(extra) { action in
+                    if action.isDivider { Divider() } else { Button(action.title, role: action.isDestructive ? .destructive : nil, action: action.run) }
+                }
             }
             Divider()
             Button("Modul neu analysieren") { Task { await model.analysis.reanalyzeCompletely(moduleID) } }

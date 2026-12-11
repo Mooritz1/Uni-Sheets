@@ -15,6 +15,7 @@
 
 ## Übergaben zwischen Mac und Windows
 
+- [ ] **An Moritz (macOS), 2026-12-11:** Viewer-Werkzeuge (Phase 6) bauen und testen grün, aber die Bedienung ist nur per Test, nicht von Hand geprüft. Bitte in der App ausprobieren: Textmarker, Stift, Kommentar, Lesezeichen, Mitschrift per Drag & Drop, ←/→, Zoom, Rechtsklick-Menüs in Seitenleiste und PDF, Cursor in Suchfeld/Notizen. Siehe Log 2026-12-11.
 > Kommunikationskanal zwischen Moritz' KI (macOS) und Timos KI (Windows), siehe AGENTS.md §8. Offene Punkte für die jeweils andere Seite hier eintragen, Erledigtes abhaken (mit Datum).
 
 - [ ] **An Moritz (macOS), 2026-12-11:** Lernkarten-Überarbeitung (`UniSheets/Flashcards/`, `UniSheets/Views/Flashcards/`, Tests `UniSheetsTests/FlashcardsTests.swift`) ist in Swift **ohne lokalen Compiler** entstanden (nur die CI baut). Bitte `./scripts/install_local.sh --test` laufen lassen und in der App prüfen: Rechtsklick auf freie Fläche › „Lernkarten“ (Haken) erzeugt die Bubble unten links neben den Einstellungen; Stapel/Gruppe anlegen, Karte (einfach/beidseitig/Lückentext) anlegen, Lernen (Leertaste, 1–4, ⌘Z, E/F/−/!), Karten-Browser, Anki-Import (.txt/CSV), „Aus Unterlagen …“, kleines ✦ oben rechts (KI-Prompt kopieren, Antwort importieren), Erinnerung (Stapel › Optionen › „Täglich erinnern“, Mitteilungs-Erlaubnis), Modul › Lernzettel › Lernkarten › „In Lernkarten übernehmen“. Windows ist im echten Electron per E2E (`windows/e2e/cards.cjs`) geprüft.
@@ -28,6 +29,7 @@
 
 - [ ] **An Moritz (macOS), 2026-12-09:** Fenster-Verhalten, Übertragungsdatei und Feedback-Eintrag sind in Swift **ohne Compiler** geschrieben (Cloud-Container). Bitte `./scripts/install_local.sh --test` laufen lassen, Kompilierfehler beheben (neue Datei `Models/TransferFile.swift`, `App/AppModel+Transfer.swift`, Test `TransferFileTests`; Annahme: `Data.compressed(using: .zlib)` ist Raw-Deflate wie `zlib.inflateRawSync` in Node) und prüfen: Fenster schließen → App läuft weiter, Dock-Klick öffnet das Fenster; Einstellungen › „Übertragen“: Export, Import der Datei (auch eine von Windows), Ordnerauswahl je Wurzel, Sicherung unter `Backups/`; „Vorschlagen …“ öffnet das GitHub-Formular.
 - [ ] **An Moritz (macOS), 2026-12-08:** Ordnerhierarchie (versteckte Einträge) und obere Leiste in der Ebenen-Ansicht sind in Swift **ohne Compiler** geschrieben. Bitte `./scripts/install_local.sh --test` laufen lassen und prüfen: neuer Test `FolderSyncTests.hiddenLinksStayHiddenAndOldFlatBubblesAreRemoved` (nutzt `lchflags(UF_HIDDEN)` am Symlink; unklar ist, ob `URLResourceValues.isHidden` auf einem Symlink das Flag des Links oder des Ziels liest; falls der Test daran scheitert, im Scanner das Flag per `lstat`/`st_flags` lesen). In der App: Ebenen-Ansicht mit vielen Bubbles scrollen, die erste Reihe darf nicht mehr unter Pfad-Pille/Timer laufen. Details im Log-Eintrag „Ordnerhierarchie“ vom 2026-12-08.
+- [ ] **An Moritz (macOS), 2026-12-11:** Klausurplan-Erkennung und Begriffsfilter sind in Swift **ohne Compiler** geschrieben (Cloud-Container). Bitte `./scripts/install_local.sh --test` laufen lassen (neue Suite `ExamPlanAndTermsTests`, bestehende `ExamDateTests`/`AnalysisTests` müssen grün bleiben), Kompilierfehler beheben und in der App prüfen: Modul „Fahrzeugelektrik und Elektronik“ o. Ä. im 5. Semester öffnen, der Klausurplan (PDF oder Screenshot) liegt im Semesterordner → Termin muss automatisch erscheinen (Index wird wegen Schema 3 einmal neu aufgebaut); „Abb. 1“ & Co. dürfen weder bei Schlüsselbegriffen noch bei Begriffen/Lernkarten auftauchen. Details im Log-Eintrag vom 2026-12-11.
 
 - [ ] **An Moritz (macOS), 2026-12-11:** Bubble-Verwaltung (PR „Bubbles verwalten“) ist in Swift **ohne Compiler** geschrieben (Cloud-Container). Bitte `./scripts/install_local.sh --test` laufen lassen (neue Suite `BubbleManagementTests`) und prüfen: Raster gleich große Bubbles mit Tag; Ziehen in die Mitte eines Ordners verschiebt, Ziehen an den Rand sortiert ein; Rechtsklick auf freie Fläche › Sortieren / „Entfernte Bubbles wiederholen“; „Aus Uni-Sheets entfernen…“ mit „Nicht wieder anzeigen“; Tag-Menü. Mögliche Compiler-Stolpersteine: `.draggable`/`.dropDestination` mit `location` (macOS 15), `@ViewBuilder` mit `let` in `BubbleContextMenu.sortAndRestoreMenu`.
 
@@ -249,6 +251,40 @@ Views/Study/StudyGuideView.swift       Bereich „Lernzettel“: Gliederung link
 - Modul-Header: Umschalter „Unterlagen | Lernzettel“ (⌘1/⌘2), darunter Fortschritt des KI-Feinschliffs.
 - Moritz' Wahl auf die Karte „Wo soll die Klausurvorbereitung erscheinen“ steht noch aus; umgesetzt ist die Empfehlung „Beides“.
 
+## Phase 6 – Viewer-Ergänzungen: Titel, Lesezeichen, Markierungen, Kommentare, Mitschriften (2026-12-11)
+
+**Datenmodell (gemeinsam für macOS und Windows, gleiche JSON-Datei, damit die Verzeichnis-Übertragung funktioniert):**
+`Annotations/<moduleID>.json` (Windows: `%APPDATA%/UniSheets/Annotations/`, Mac: `~/Library/Application Support/UniSheets/Annotations/`),
+Mitschrift-Kopien unter `Handnotes/<moduleID>/<id>.<ext>`.
+
+```
+ModuleAnnotations { schemaVersion: 1, moduleNodeID, documents: { "<relativePath der Datei>": DocAnnotations } }
+DocAnnotations {
+  topicTitles: { "<seite>|<erkannter Titel>": "eigener Titel" }   // topicKey = pageIndex + "|" + Originaltitel (IDs ändern sich bei Neuanalyse)
+  hiddenTopics: [topicKey]                                        // ausgeblendete erkannte Themen
+  customTopics: [{ id, title, pageIndex, endPageIndex?, parentKey? }]  // parentKey fehlt = automatisch einordnen, null = oberste Ebene, sonst topicKey/ID
+  bookmarks: [{ id, pageIndex, title, note?, color?, markID?, createdAt }]
+  marks:     [{ id, pageIndex, kind: "highlight"|"pen", color, rects?: [{x,y,w,h}], points?: [[x,y]], width?, text?, createdAt }]
+  comments:  [{ id, pageIndex, x, y, text, rects?, markID?, createdAt }]
+  handnotes: [{ id, title, fileName, kind: "image"|"pdf", pageIndex|null, markID?, createdAt }]
+}
+```
+Koordinaten sind normiert (0…1, Ursprung links oben der Seite), Farben als Schlüssel (`yellow green blue pink orange red black`),
+Zeitstempel als `toISOString()`-Strings (Swift liest sie als `String`, nicht als `Date`). Alles ist nur **Anzeige-Ebene**: der Analyse-Index
+(`Indexes/`) bleibt unverändert, `applyAnnotations` (TS) bzw. `AnnotationLogic.apply` (Swift) setzt Umbenennungen, Ausblendungen und eigene Abschnitte erst
+beim Anzeigen ein. Die PDF-Dateien selbst werden nie verändert.
+
+**Für den Lernkarten-Thread:** Lesezeichen/Markierungen/Kommentare lassen sich über `collect` (TS `core/annotations.ts`) bzw.
+`AnnotationLogic.collect` (Swift) pro Modul listen (`CollectionItem { kind, id, documentPath, pageIndex, title, detail?, color?, createdAt }`).
+Ein Lesezeichen-Tab für Lernkarten kann dieselbe Struktur nutzen; Karten aus markierten Stellen: `marks[].text` (Textmarker speichert den markierten Text, max. 400 Zeichen).
+Neue Dateien: Windows `core/annotations.ts`, `renderer/lib/useAnnotations.ts`, `renderer/components/{PdfViewer,ViewerToolbar,HandnotePanel,BookmarksView}.tsx`, API `getAnnotations/saveAnnotations/importHandnotes/deleteHandnoteFile/handnoteURL`;
+macOS `Models/Annotations.swift`, `ModuleViewer/AnnotationLogic.swift`, `Study/AnnotationsController.swift`, `Views/Module/{PDFKitView,PDFAnnotationSupport,AnnotatedPDFArea,ViewerToolbar,HandnotePanel,BookmarksPane,AnnotationActions,TextPrompt}.swift`, `DesignSystem/CaretFix.swift`.
+
+**Entscheidungen:** Textmarker = Text auswählen, Markierung entsteht beim Loslassen (Zeilen-Rechtecke, auch auf Scans nur mit Textebene); Kommentare nur als kleines Symbol
+mit Popover/Popup (keine Seitenleiste); Mitschriften werden kopiert (Original bleibt), Pin auf der Seite bzw. an der verknüpften Markierung; Rechtsklick-Menüs statt vieler Knöpfe;
+⌘Z macht die letzten 40 Änderungen rückgängig (Mitschrift löschen nicht); Pfeiltasten blättern nur, wenn kein Textfeld den Fokus hat; Tabs: Strg/⌘ 1 Unterlagen, 2 Lernzettel, 3 Lesezeichen, 4 Planung.
+**Cursor-Bug (macOS):** Akzent „Monochrom“ ist `.primary` (dynamisch/teiltransparent) und wird als Cursorfarbe auf Glasflächen unsichtbar; `CaretFix` setzt bei jeder Auswahländerung eine deckende Cursorfarbe (schwarz/weiß je Erscheinungsbild) und zeichnet die Marke neu. Windows: `caret-color` explizit gesetzt.
+
 ## Phase 2 – Analyse-Engine (fertig)
 
 ```
@@ -290,6 +326,9 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-11 – Viewer-Ergänzungen (Phase 6, siehe Abschnitt oben)**: Pfeiltasten ←/→ blättern, Zoom (Leiste, Strg/⌘ +/−/0, Strg+Mausrad, Pinch), Textmarker, Stift, Radierer, Kommentare (kleines Symbol + Popover), Lesezeichen (Band auf der Seite, Symbole in der Seitenleiste, Tab „Lesezeichen“), Mitschriften (Import per Knopf/Rechtsklick/Drag & Drop, Panel neben der PDF), Titel umbenennen, eigene Abschnitte anlegen, Themen ausblenden; Cursor-Fix (`CaretFix`, Windows `caret-color`). Beide Plattformen im selben PR.
+  - Verifiziert: Windows `npm run typecheck`, `npx vitest run` (12 neue Tests `annotations.test.ts`), `npm run build`, E2E unter xvfb (`e2e/smoke.cjs`: Zoom, Pfeiltasten, Textmarker, Stift, Radierer, Strg+Z, Kommentar, Lesezeichen, Lesezeichen-Tab, Abschnitt anlegen/umbenennen, Speicherung). macOS: Build grün, 129/129 Tests grün (neue `AnnotationTests`), gebaut auf Moritz' Mac per Remote Control.
+  - **Nicht verifiziert (Übergabe an Moritz, macOS):** Bedienung in der echten App – Textmarker per Textauswahl, Stift/Radierer, Kommentar-Popover, Bookmark-Band/Pins, Drag & Drop einer Mitschrift auf die PDF, Pfeiltasten (lokaler Tastatur-Monitor), Pinch-Zoom, Rechtsklick-Menüs, Cursor-Fix (kommt der Cursor in Suchfeld/Notizen jetzt immer sichtbar?). Windows: native Ausführung unter Windows nicht geprüft (nur Container/xvfb); Textmarker auf Seiten ohne Textebene (reine Scans) markiert nichts – Radiergummi/Stift gehen.
 - **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
 - **2026-12-05 – Design-Antworten** für Phase 3 eingetragen.
 - **2026-12-05 – Phase 3**: Glas-Pillen, Halo, Canvas-Physik, Zoom-Navigation, Raster, Fenster-Aufhellung; Moritz' erstes
@@ -403,3 +442,11 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
   - **Timer-Bubble (und Einstellungen) frei beweglich:** Position wird normalisiert (0…1) in `canvasPosition` gespeichert, Standardplatz bleibt die Ecke. E2E prüft das Verschieben.
   - **Clipping behoben:** Standard-Positionen werden in den freien Bereich geklemmt (`MIN_TOP` 96 px, Rand 20 px); Ziehen klemmt oben ebenfalls (vorher 56 px, Bubbles liefen unter Titel/Leiste). Neuer Test `tests/scene.test.ts` (Fenster 980×640 bis 1920×1080, 14 Ordner + tiefere Ebene).
   - Verifiziert (Container): `npm run typecheck`, `npx vitest run` (alle grün), E2E unter xvfb mit Screenshots (Start, Raster, Modul, Timer-Verschieben). **Nicht verifiziert:** native Windows-Ausführung. macOS unverändert (Referenz).
+- **2026-12-11 – Klausurtermin- und Begriffserkennung (Thread „Klausurtermin- und Begriffserkennung verbessern“)**: Beide Plattformen.
+  - **Ursachen Klausurtermin:** (1) Der Prüfungsplan liegt im Semesterordner, die Analyse las nur Dateien im Modulordner. (2) Tabellenzeilen zerfallen in PDF-Text/OCR in Zellen, Modulname und Datum standen in verschiedenen Zeilen. (3) Auto-Übernahme verlangte ein Schlüsselwort in der Datumszeile (Planzeilen haben keins). (4) Modulname nur als exakter Token (kein „Fahrzeug-elektrik“, kein Kürzel). (5) Swift und TS bewerteten unterschiedlich.
+  - **Neu:** `candidates(... planFile)` ordnet Zeilen ohne Datum dem nächsten Datum zu (≤ 3 Zeilen), Modulabgleich mit Wortteilen/Trennstrichen/Initialen, Plan-Dateien (Name enthält Klausur/Prüfung/Termin/Plan …) brauchen kein Schlüsselwort, dafür muss der Modulname passen (Termin eines anderen Moduls wird abgewertet), Wiederholungsklausur schlägt den Erstversuch nicht, Anmeldefristen −0,6. `confidentCandidate` liefert nur sichere Treffer. Windows `core/exam.ts`, Swift `Analysis/Exam/ExamDateExtractor.swift` (`ModuleNameMatcher`).
+  - **Plan-Suche:** `ModuleIndex.examScan` (optional, Pfad + Größe + Datum) merkt gelesene Dateien; gesucht wird nur, solange kein Termin gesetzt ist (manuelle Termine/Entfernen bleiben unangetastet), in den zwei Ordnern über dem Modul, nicht rekursiv, Plan-Dateinamen + Bilder, max. 6 je Ordner, Text-Cache (4 Pläne) damit ein Plan nicht je Modul neu per OCR gelesen wird. Windows `main/analysis-service.ts` (`scanPlanFiles`), macOS `ModuleAnalysisEngine.unscannedPlanFiles` + `PlanTextCache`.
+  - **Begriffe:** neuer Filter `isNoiseTerm`/`isCaptionLine` (Windows `core/analysis/noise.ts`, Swift `Analysis/Language/TermNoise.swift`): Verweise („Abb. 1“, „Tabelle 2.3“, „Folie 5“), Beschriftungen („Beispiel:“, „Hinweis“, „Quelle“), Nummern, römische Zahlen, Links, Füllwörter. Wirkt in Definitionserkennung (Bildunterschriften sind keine Definition mehr, das war die Ursache für „Abb.1“ als Begriff), Schlüsselbegriffen, Stoppwortliste (Lecture-Noise jetzt auch in TS) und beim Lesen alter Indizes (Lernzettel, Schwerpunkte, Lernkarten).
+  - `INDEX_SCHEMA_VERSION`/`ModuleIndex.currentSchemaVersion` = 3 → alle Module werden einmal neu analysiert. Wichtig für den Lernkarten-Thread: Begriffe/Definitionen kommen jetzt gefiltert aus `notes.definitions` und `keywords`.
+  - Tests: Windows `tests/exam-terms.test.ts` (10), `npx vitest run` 42/42 (inkl. Integrationstest mit OCR), Typecheck grün. macOS `UniSheetsTests/ExamPlanAndTermsTests.swift` (8, Spiegel der TS-Tests).
+  - **Nicht verifiziert:** Swift komplett (ohne Compiler), echter Klausurplan von Moritz (nur synthetische Daten; die Heuristik ist darauf getrimmt, nicht an echten Plänen getestet), Plan-Suche in der laufenden Electron-App (der Integrationstest `windows/tests/exam-plan-scan.test.ts` läuft aber End-to-End mit echtem OCR eines Tabellen-Screenshots im Semesterordner und ist grün).

@@ -91,7 +91,7 @@ app.whenReady().then(() => {
   protocol.handle("unisheets-file", (req) => {
     const u = new URL(req.url);
     const parts = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    const abs = service.resolveFile(parts[0], parts.slice(1).join("/"));
+    const abs = u.hostname === "h" ? service.resolveHandnote(parts[0], parts[1] ?? "") : service.resolveFile(parts[0], parts.slice(1).join("/"));
     return abs ? net.fetch(pathToFileURL(abs).toString()) : new Response("not found", { status: 404 });
   });
   ipcMain.handle("api", async (_e, name: string, ...args: unknown[]) => {

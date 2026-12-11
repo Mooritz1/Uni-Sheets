@@ -146,7 +146,7 @@ input, textarea, select { font: inherit; color: inherit; user-select: text; }
 .viewer { flex: 1; min-width: 200px; display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; }
 .viewer-head { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
 .viewer-head .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pdf-scroll { flex: 1; overflow: auto; padding: 14px; background: color-mix(in srgb, var(--bg2) 70%, transparent); }
+.pdf-scroll { position: relative; flex: 1; overflow: auto; padding: 14px; background: color-mix(in srgb, var(--bg2) 70%, transparent); }
 .pdf-page { margin: 0 auto 14px; display: block; box-shadow: 0 2px 14px rgba(0,0,0,.18); background: #fff; max-width: 100%; height: auto; }
 .card { overflow: auto; border-radius: 16px; padding: 18px 20px; font-size: 13.5px; line-height: 1.5; }
 .card h2 { margin: 0 0 2px; font-size: 18px; }
@@ -261,3 +261,59 @@ input, textarea, select { font: inherit; color: inherit; user-select: text; }
 .bars { display: flex; align-items: flex-end; gap: 4px; height: 90px; } .bars div { flex: 1; background: var(--accent); opacity: .65; border-radius: 3px 3px 0 0; min-height: 2px; }
 .cards-loading { padding: 90px; text-align: center; }
 .cards-modal { padding: 22px; }
+
+/* ---------- PDF-Viewer: Seiten, Markierungen, Kommentare ---------- */
+input, textarea { caret-color: var(--fg); }
+.pg { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: 0 2px 14px rgba(0,0,0,.18); }
+.pg.drop { outline: 3px dashed var(--accent); outline-offset: 2px; }
+.pg-canvas { position: absolute; inset: 0; display: block; }
+.pg-marks { position: absolute; inset: 0; pointer-events: none; }
+.pg-marks .hl { opacity: .5; mix-blend-mode: multiply; }
+.pg-marks .cm-under line { stroke: #4D96FF; stroke-width: 2; stroke-dasharray: 1 3; stroke-linecap: round; }
+.textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; z-index: 2; transform-origin: 0 0; }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.textLayer ::selection { background: rgba(77,150,255,.3); }
+.tool-pen .textLayer, .tool-eraser .textLayer { pointer-events: none; }
+.tool-comment .textLayer :is(span, br) { cursor: crosshair; }
+.pg-capture { position: absolute; inset: 0; z-index: 3; touch-action: none; }
+.pg-capture.pen { cursor: crosshair; }
+.pg-capture.eraser { cursor: cell; }
+.pin { position: absolute; z-index: 5; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 1px solid var(--line); background: var(--glass-strong); color: var(--fg2); display: grid; place-items: center; padding: 0; box-shadow: 0 2px 8px rgba(0,0,0,.15); opacity: .85; transition: transform .12s, opacity .12s; }
+.pin:hover { opacity: 1; transform: scale(1.12); color: var(--fg); }
+.pin.comment { background: #FFE9A8; color: #6b4a00; border-color: rgba(0,0,0,.12); }
+.pg-ribbon { position: absolute; z-index: 5; right: 22px; top: -3px; border: 0; background: none; padding: 0; color: #E5383B; filter: drop-shadow(0 2px 3px rgba(0,0,0,.25)); }
+.cm-pop { position: absolute; z-index: 20; width: 270px; padding: 10px; display: grid; gap: 8px; background: var(--glass-strong); color: var(--fg); }
+.cm-pop textarea { resize: vertical; min-height: 64px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font: inherit; }
+.cm-actions { display: flex; gap: 6px; align-items: center; }
+
+/* Werkzeugleiste */
+.vtools { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.vtools .grp { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; border: 1px solid var(--line); background: var(--glass-strong); }
+.vtools .tbtn { height: 28px; min-width: 28px; padding: 0 9px; border-radius: 999px; border: 0; background: none; color: var(--fg2); font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.vtools .tbtn:hover:not(:disabled) { background: var(--line); color: var(--fg); }
+.vtools .tbtn.on { background: var(--accent); color: var(--accent-fg); }
+.vtools .tbtn:disabled { opacity: .4; }
+.vtools .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; padding: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
+.vtools .swatch.on { border-color: var(--fg); }
+.vtools .pageno { font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--fg2); min-width: 54px; text-align: center; }
+
+/* Mitschrift-Panel */
+.handpanel { position: absolute; z-index: 30; right: 14px; top: 56px; bottom: 14px; width: min(46%, 520px); display: flex; flex-direction: column; background: var(--glass-strong); }
+.handpanel .hd { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.handpanel .hd .t { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.handpanel .bd { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.handpanel img { display: block; max-width: none; }
+.handpanel .tabs-s { display: flex; gap: 4px; padding: 6px 10px 0; flex-wrap: wrap; }
+
+/* Lesezeichen-Tab */
+.bm-list { flex: 1; overflow: auto; padding: 16px 22px; }
+.bm-doc { margin: 14px 0 6px; font-weight: 700; font-size: 13px; }
+.bm-item { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+.bm-item:hover { background: var(--line); }
+.bm-item .ic { width: 22px; text-align: center; }
+.bm-item .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-item .pg-n { font-size: 11.5px; color: var(--fg2); white-space: nowrap; }
+.bm-chips { display: flex; gap: 6px; padding: 12px 22px 0; flex-wrap: wrap; }
+.chip.btn-chip { cursor: pointer; }
+.chip.btn-chip.on { background: var(--accent); color: var(--accent-fg); }
+.row-item .mk { font-size: 10.5px; opacity: .75; white-space: nowrap; }

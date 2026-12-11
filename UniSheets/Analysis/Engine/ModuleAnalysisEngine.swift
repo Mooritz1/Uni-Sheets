@@ -56,12 +56,14 @@ struct ModuleAnalysisEngine: Sendable {
 
         let needsRegroup = !pending.isEmpty || removedCount > 0 || index.mode != previousMode
             || (index.groups.isEmpty && !files.isEmpty)
-        guard needsRegroup || existing == nil else {
+        // Prüfungspläne liegen meist neben dem Modulordner (Semesterordner): nur neue/geänderte Dateien lesen.
+        let unscannedPlans = index.examDate == nil ? Self.unscannedPlanFiles(near: moduleURL, scanned: index.examScan ?? []) : []
+        guard needsRegroup || existing == nil || !unscannedPlans.isEmpty else {
             return Result(index: index, changed: false, analyzedFiles: 0, failedFiles: [])
         }
 
         var documents = known.filter { currentPaths.contains($0.key) }
-        var examLines: [String] = []
+        var examSources: [(lines: [String], source: ExamDate.Source, planFile: Bool)] = []
         var failed: [String] = []
         progress(Progress(completed: 0, total: pending.count, currentFile: pending.first?.relativePath))
         for (offset, file) in pending.enumerated() {
@@ -75,7 +77,10 @@ struct ModuleAnalysisEngine: Sendable {
                                                  fileType: file.type, documentID: documentID, moduleName: moduleName)
                 }
                 documents[file.relativePath] = detailed.document
-                examLines += Self.examRelevantLines(detailed, fileName: file.url.lastPathComponent)
+                let name = file.url.lastPathComponent
+                let source: ExamDate.Source = (file.type == .image || detailed.document.usedOCR) ? .extractedFromImage : .extractedFromPDF
+                examSources.append((lines: Self.examRelevantLines(detailed, fileName: name), source: source,
+                                    planFile: ExamDateExtractor.isExamPlanName(name)))
             } catch {
                 Self.logger.error("Analyse fehlgeschlagen: \(file.relativePath, privacy: .private) – \(error.localizedDescription, privacy: .public)")
                 failed.append(file.relativePath)
@@ -93,10 +98,33 @@ struct ModuleAnalysisEngine: Sendable {
         index.documents = ModuleGrouper.sortedNaturally(Array(documents.values))
         index.groups = ModuleGrouper.groups(for: index.documents, mode: index.mode,
                                             previous: index.mode == previousMode ? index.groups : [])
-        if index.examDate == nil, !examLines.isEmpty,
-           let candidate = examExtractor.confidentCandidate(in: examLines, moduleName: moduleName, source: .extractedFromPDF,
-                                                            threshold: examConfidenceThreshold) {
-            index.examDate = candidate.examDate
+        if index.examDate == nil {
+            var best: ExamDateCandidate?
+            for entry in examSources where !entry.lines.isEmpty {
+                if let candidate = examExtractor.confidentCandidate(in: entry.lines, moduleName: moduleName, source: entry.source,
+                                                                    planFile: entry.planFile, threshold: examConfidenceThreshold),
+                   candidate.confidence > (best?.confidence ?? 0) {
+                    best = candidate
+                }
+            }
+            if best == nil, !unscannedPlans.isEmpty {
+                var scanned = index.examScan ?? []
+                for plan in unscannedPlans {
+                    try Task.checkCancellation()
+                    if let lines = PlanTextCache.shared.lines(for: plan, extract: Self.planLines) {
+                        let source: ExamDate.Source = plan.type == .image ? .extractedFromImage : .extractedFromPDF
+                        if let candidate = examExtractor.confidentCandidate(in: lines, moduleName: moduleName, source: source,
+                                                                            planFile: true, threshold: examConfidenceThreshold),
+                           candidate.confidence > (best?.confidence ?? 0) {
+                            best = candidate
+                        }
+                    }
+                    scanned.removeAll { $0.path == plan.url.path }
+                    if let fingerprint = plan.fingerprint { scanned.append(ExamScanEntry(path: plan.url.path, fingerprint: fingerprint)) }
+                }
+                index.examScan = Array(scanned.suffix(24))
+            }
+            if let best { index.examDate = best.examDate }
         }
         index.lastAnalyzedAt = Date()
         index.schemaVersion = ModuleIndex.currentSchemaVersion
@@ -135,6 +163,42 @@ struct ModuleAnalysisEngine: Sendable {
         return result.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
     }
 
+    /// Plan-Kandidaten in den zwei Ordnern oberhalb des Moduls (nicht rekursiv): Dateien mit Prüfungsplan-Namen
+    /// und Bilder (Screenshots). Höchstens 6 je Ordner, neueste zuerst; bereits gelesene, unveränderte fallen heraus.
+    static func unscannedPlanFiles(near moduleURL: URL, scanned: [ExamScanEntry]) -> [DocumentFile] {
+        var result: [DocumentFile] = []
+        var directory = moduleURL.deletingLastPathComponent()
+        for _ in 0..<2 {
+            let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+            var files: [DocumentFile] = []
+            for url in urls {
+                let name = url.lastPathComponent
+                guard !name.hasPrefix("~$"), let type = DocumentFileType.from(url: url),
+                      type == .image || ExamDateExtractor.isExamPlanName(name),
+                      let values = try? url.resourceValues(forKeys: Set(keys)), values.isDirectory != true,
+                      let size = values.fileSize, size <= 40_000_000, let date = values.contentModificationDate else { continue }
+                files.append(DocumentFile(relativePath: name, url: url, type: type,
+                                          fingerprint: FileFingerprint(size: Int64(size), modifiedAt: date)))
+            }
+            files.sort { ($0.fingerprint?.modifiedAt ?? .distantPast) > ($1.fingerprint?.modifiedAt ?? .distantPast) }
+            result += files.prefix(6).filter { file in
+                !scanned.contains { $0.path == file.url.path && $0.fingerprint == file.fingerprint }
+            }
+            let parent = directory.deletingLastPathComponent()
+            if parent == directory { break }
+            directory = parent
+        }
+        return result
+    }
+
+    /// Textzeilen einer Plan-Datei (PDF/Office per Text bzw. OCR, Bild per OCR).
+    static func planLines(for file: DocumentFile) -> [String]? {
+        guard let extracted = try? DocumentAnalyzer.extractor(for: file.type).extract(from: file.url) else { return nil }
+        return extracted.pages.flatMap { $0.lines.map(\.text) }
+    }
+
     /// Zeilen, in denen typischerweise der Klausurtermin steht: alle Seiten von Prüfungsplänen /
     /// Orga-Unterlagen, sonst die ersten drei Seiten (Orga-Folie der ersten Vorlesung).
     static func examRelevantLines(_ detailed: DocumentAnalyzer.Detailed, fileName: String) -> [String] {
@@ -143,5 +207,27 @@ struct ModuleAnalysisEngine: Sendable {
             in: fileName)
         let pages = isOrga ? detailed.pages.prefix(30) : detailed.pages.prefix(3)
         return pages.flatMap { $0.lines.map(\.text) }
+    }
+}
+
+/// Kleiner Zwischenspeicher, damit ein Prüfungsplan im Semesterordner nicht für jedes Modul erneut per OCR
+/// gelesen wird (Schlüssel: Pfad + Größe + Änderungsdatum).
+final class PlanTextCache: @unchecked Sendable {
+    static let shared = PlanTextCache()
+    private let lock = NSLock()
+    private var entries: [(key: String, lines: [String])] = []
+
+    func lines(for file: ModuleAnalysisEngine.DocumentFile,
+               extract: (ModuleAnalysisEngine.DocumentFile) -> [String]?) -> [String]? {
+        let key = "\(file.url.path)|\(file.fingerprint?.size ?? 0)|\(file.fingerprint?.modifiedAt.timeIntervalSince1970 ?? 0)"
+        lock.lock()
+        if let hit = entries.first(where: { $0.key == key }) { lock.unlock(); return hit.lines }
+        lock.unlock()
+        guard let lines = extract(file) else { return nil }
+        lock.lock()
+        entries.append((key, lines))
+        if entries.count > 4 { entries.removeFirst() }
+        lock.unlock()
+        return lines
     }
 }

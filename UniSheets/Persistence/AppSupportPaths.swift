@@ -11,6 +11,8 @@ import Foundation
 ///     ├── Indexes/<id>.json   Analyse-Index pro Modul
 ///     ├── Progress/<id>.json  Lernfortschritt pro Modul (Themen, Lernkarten, Aufgaben)
 ///     ├── Plans/<id>.json     Eigene Notizen + Termine pro Modul
+///     ├── Annotations/<id>.json  Eigene Titel, Lesezeichen, Markierungen, Kommentare, Mitschrift-Verweise pro Modul
+///     ├── Handnotes/<id>/     Importierte handschriftliche Mitschriften (Kopien) pro Modul
 ///     └── Cache/              Abgeleitete Daten (Thumbnails, OCR-Text), jederzeit löschbar
 struct AppSupportPaths: Sendable {
     let base: URL
@@ -29,6 +31,18 @@ struct AppSupportPaths: Sendable {
     var progressDirectory: URL { base.appending(path: "Progress", directoryHint: .isDirectory) }
 
     var plansDirectory: URL { base.appending(path: "Plans", directoryHint: .isDirectory) }
+
+    var annotationsDirectory: URL { base.appending(path: "Annotations", directoryHint: .isDirectory) }
+    var handnotesDirectory: URL { base.appending(path: "Handnotes", directoryHint: .isDirectory) }
+
+    /// Kleingeschrieben, damit Dateien zwischen macOS und Windows übertragbar bleiben.
+    func annotationsFile(for moduleNodeID: UUID) -> URL {
+        annotationsDirectory.appending(path: "\(moduleNodeID.uuidString.lowercased()).json")
+    }
+
+    func handnotesDirectory(for moduleNodeID: UUID) -> URL {
+        handnotesDirectory.appending(path: moduleNodeID.uuidString.lowercased(), directoryHint: .isDirectory)
+    }
 
     func planFile(for moduleNodeID: UUID) -> URL {
         plansDirectory.appending(path: "\(moduleNodeID.uuidString).json")
@@ -53,7 +67,7 @@ struct AppSupportPaths: Sendable {
     /// Legt die Ordnerstruktur an (idempotent).
     func prepare() throws {
         let fm = FileManager.default
-        for dir in [base, indexesDirectory, cacheDirectory, progressDirectory, plansDirectory] {
+        for dir in [base, indexesDirectory, cacheDirectory, progressDirectory, plansDirectory, annotationsDirectory, handnotesDirectory] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }

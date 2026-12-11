@@ -8,6 +8,10 @@ struct ExamDateCandidate: Sendable, Hashable, Identifiable {
     var confidence: Double
     /// Textzeile, in der das Datum gefunden wurde (für die Anzeige „gefunden in …“).
     var snippet: String
+    /// Der Modulname (oder ein Teil davon) steht in der Zeile bzw. der zugehörigen Tabellenzeile.
+    var moduleMatch = false
+    /// Ein Prüfungs-Schlüsselwort steht in der Zeile/Tabellenzeile (oder die Datei ist ein Prüfungsplan).
+    var examKeyword = false
 }
 
 /// Findet Klausurtermine in Text (PDF-Text oder OCR eines Prüfungsplans/Screenshots).
@@ -38,50 +42,68 @@ struct ExamDateExtractor: Sendable {
     // MARK: Kern
 
     func candidates(in lines: [String], moduleName: String, source: ExamDate.Source,
-                    referenceDate: Date = Date()) -> [ExamDateCandidate] {
-        let moduleTokens = Self.significantTokens(moduleName)
+                    referenceDate: Date = Date(), planFile: Bool = false) -> [ExamDateCandidate] {
+        let matcher = ModuleNameMatcher(moduleName)
+        let trimmed = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let dated: [[FoundDate]] = trimmed.map { $0.isEmpty ? [] : findDates(in: $0, referenceDate: referenceDate) }
+        let dateIndices = dated.indices.filter { !dated[$0].isEmpty }
+        // Tabellenzeilen zerfallen in PDF-Text/OCR oft in Zellen (eine Zeile je Zelle): Zeilen ohne Datum
+        // gehören zum nächstgelegenen Datum (höchstens 3 Zeilen weit; bei Gleichstand zu beiden).
+        var owned: [Int: [Int]] = [:]
+        for j in trimmed.indices where dated[j].isEmpty {
+            var bestDistance = 4
+            var winners: [Int] = []
+            for i in dateIndices {
+                let distance = abs(i - j)
+                if distance < bestDistance { bestDistance = distance; winners = [i] }
+                else if distance == bestDistance && bestDistance < 4 { winners.append(i) }
+            }
+            if bestDistance <= 3 { for i in winners { owned[i, default: []].append(j) } }
+        }
+
         var best: [String: ExamDateCandidate] = [:]
-        for (index, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            let dates = findDates(in: line, referenceDate: referenceDate)
-            guard !dates.isEmpty else { continue }
-
-            let neighbourhood = lines[max(0, index - 2)...min(lines.count - 1, index + 2)].joined(separator: " ")
-            let near = lines[max(0, index - 1)...min(lines.count - 1, index + 1)].joined(separator: " ")
-            let multipleDatesInLine = dates.count > 1
-
+        for i in dateIndices {
+            let line = trimmed[i]
+            let nearIndices = (owned[i] ?? []).sorted().filter { abs($0 - i) <= 2 }
+            let near = nearIndices.map { trimmed[$0] }
+            let nearText = near.joined(separator: " ")
+            let adjacent = nearIndices.filter { abs($0 - i) <= 1 }.map { trimmed[$0] }.joined(separator: " ")
+            let dates = dated[i]
             // Datumsangaben ausblenden, damit „12.02“ nicht als Uhrzeit gelesen wird.
-            let masked = String(line.indices.map { i in dates.contains { $0.range.contains(i) } ? " " : line[i] })
+            let masked = String(line.indices.map { index in dates.contains { $0.range.contains(index) } ? " " : line[index] })
+
             for found in dates {
-                let time = Self.findTime(in: masked)
-                let duration = Self.findDuration(in: line) ?? time?.durationMinutes
-                let location = Self.findLocation(in: line)
+                let time = Self.findTime(in: masked) ?? near.lazy.compactMap { Self.findTime(in: $0) }.first
+                let duration = time?.durationMinutes ?? Self.findDuration(in: line)
+                    ?? near.lazy.compactMap { Self.findDuration(in: $0) }.first
+                let location = Self.findLocation(in: line) ?? near.lazy.compactMap { Self.findLocation(in: $0) }.first
 
                 var components = calendar.dateComponents([.year, .month, .day], from: found.date)
                 if let time { components.hour = time.hour; components.minute = time.minute }
                 guard let date = calendar.date(from: components) else { continue }
 
                 var score = 0.2
-                if Self.containsExamKeyword(line) { score += 0.35 } else if Self.containsExamKeyword(neighbourhood) { score += 0.2 }
-                if Self.containsDeadlineKeyword(line) { score -= 0.45 }
-                if !moduleTokens.isEmpty {
-                    // Modulname in derselben Zeile zählt voll (Prüfungsplan-Zeile), in Nachbarzeilen schwach.
-                    let lineLower = line.lowercased(), nearLower = near.lowercased()
-                    let lineHits = moduleTokens.filter { lineLower.contains($0) }.count
-                    let nearHits = moduleTokens.filter { nearLower.contains($0) }.count
-                    let fraction = { (hits: Int) in Double(hits) / Double(moduleTokens.count) }
-                    score += lineHits > 0 ? 0.45 * fraction(lineHits) : 0.15 * fraction(nearHits)
-                }
+                let ownKeyword = Self.containsExamKeyword(line)
+                let nearKeyword = !ownKeyword && Self.containsExamKeyword(nearText)
+                if ownKeyword { score += 0.35 } else if nearKeyword { score += 0.2 } else if planFile { score += 0.3 }
+                if Self.containsDeadlineKeyword(line) || Self.containsDeadlineKeyword(adjacent) { score -= 0.6 }
+                if Self.containsRetakeKeyword(line) || Self.containsRetakeKeyword(adjacent) { score -= 0.15 }
+                let lineFraction = matcher.fraction(in: line)
+                let nearFraction = lineFraction > 0 ? 0 : matcher.fraction(in: nearText)
+                // Modulname in derselben Zeile zählt voll (Prüfungsplan-Zeile), in zugehörigen Zellen etwas weniger.
+                score += lineFraction > 0 ? 0.45 * lineFraction : 0.35 * nearFraction
+                let moduleMatch = lineFraction > 0 || nearFraction > 0
+                if planFile && !matcher.isEmpty && !moduleMatch { score -= 0.3 } // Termin eines anderen Moduls im Plan
                 if time != nil { score += 0.1 }
-                if multipleDatesInLine && time == nil { score -= 0.05 }
+                if dates.count > 1 && time == nil { score -= 0.05 }
                 let days = date.timeIntervalSince(referenceDate) / 86_400
                 if days >= -1 && days <= 400 { score += 0.1 } else if days < -180 || days > 730 { score -= 0.3 }
 
                 let exam = ExamDate(date: date, hasTime: time != nil, durationMinutes: duration,
                                     location: location, source: source, calendarEventIdentifier: nil)
                 let candidate = ExamDateCandidate(examDate: exam, confidence: min(1, max(0, score)),
-                                                  snippet: String(line.prefix(160)))
+                                                  snippet: String(line.prefix(160)),
+                                                  moduleMatch: moduleMatch, examKeyword: ownKeyword || nearKeyword || planFile)
                 if let existing = best[candidate.id], existing.confidence >= candidate.confidence { continue }
                 best[candidate.id] = candidate
             }
@@ -92,11 +114,16 @@ struct ExamDateExtractor: Sendable {
     }
 
     /// Bester Kandidat, wenn er sicher genug ist und ein Prüfungs-Schlüsselwort in der Nähe steht
-    /// (für die automatische Übernahme während der Modul-Analyse).
+    /// (für die automatische Übernahme während der Modul-Analyse). Bei Prüfungsplänen muss der Modulname passen.
     func confidentCandidate(in lines: [String], moduleName: String, source: ExamDate.Source,
-                            referenceDate: Date = Date(), threshold: Double = 0.6) -> ExamDateCandidate? {
-        candidates(in: lines, moduleName: moduleName, source: source, referenceDate: referenceDate)
-            .first { $0.confidence >= threshold && Self.containsExamKeyword($0.snippet) }
+                            referenceDate: Date = Date(), planFile: Bool = false, threshold: Double = 0.6) -> ExamDateCandidate? {
+        candidates(in: lines, moduleName: moduleName, source: source, referenceDate: referenceDate, planFile: planFile)
+            .first { $0.confidence >= threshold && $0.examKeyword && (!planFile || $0.moduleMatch) }
+    }
+
+    /// Dateinamen, die auf einen Prüfungsplan hindeuten („Klausurplan“, „Prüfungstermine“, „Exam schedule“ …).
+    static func isExamPlanName(_ fileName: String) -> Bool {
+        ICURegex.contains(#"(?i)(klausur|pr[üu]e?fung|exam|termin|schedule|stundenplan|semesterplan|pr[üu]fplan|\bplan\b)"#, in: fileName)
     }
 
     // MARK: Datum
@@ -254,6 +281,42 @@ struct ExamDateExtractor: Sendable {
         name.lowercased()
             .split { !$0.isLetter }
             .map(String.init)
-            .filter { $0.count >= 3 && !StopWords.contains($0) && !["und", "and", "modul", "module", "grundlagen"].contains($0) }
+            .filter { $0.count >= 3 && !StopWords.contains($0) && !nameStopWords.contains($0) }
+    }
+
+    static let nameStopWords: Set<String> = ["und", "and", "modul", "module", "grundlagen", "der", "die", "das", "für", "von", "des", "the", "of"]
+
+    /// Wiederholungs-/Nachholtermine sollen den Erstversuch nicht verdrängen.
+    static func containsRetakeKeyword(_ text: String) -> Bool {
+        ICURegex.contains(#"(?i)(wiederhol|nachklausur|nachprüfung|nachpruefung|zweittermin|zweitversuch|retake|re-?exam|resit|nachholtermin)"#, in: text)
+    }
+}
+
+/// Abgleich von Modulname und Textstelle: Tokens, Wortteile (auch über Trennstriche) und Initialen („FE“).
+struct ModuleNameMatcher: Sendable {
+    let tokens: [String]
+    let initials: String
+
+    init(_ name: String) {
+        tokens = ExamDateExtractor.significantTokens(name)
+        let words = name.split { !$0.isLetter }.map(String.init)
+            .filter { $0.count >= 2 && !ExamDateExtractor.nameStopWords.contains($0.lowercased()) }
+        initials = words.count >= 2 ? words.compactMap(\.first).map { String($0).uppercased() }.joined() : ""
+    }
+
+    var isEmpty: Bool { tokens.isEmpty }
+
+    /// Anteil (0…1) des Modulnamens, der im Text vorkommt.
+    func fraction(in text: String) -> Double {
+        guard !tokens.isEmpty, !text.isEmpty else { return 0 }
+        if initials.count >= 2, ICURegex.contains("(?<![\\p{L}])" + initials + "(?![\\p{L}])", in: text) { return 1 }
+        let lower = text.lowercased()
+        let compactText = Self.compact(text)
+        let hits = tokens.filter { lower.contains($0) || ($0.count >= 5 && compactText.contains(Self.compact($0))) }.count
+        return min(1, Double(hits) / Double(min(tokens.count, 2)))
+    }
+
+    static func compact(_ text: String) -> String {
+        String(text.lowercased().filter { $0.isLetter || $0.isNumber })
     }
 }

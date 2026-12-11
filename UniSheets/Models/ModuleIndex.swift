@@ -23,6 +23,12 @@ enum ModuleMode: String, Codable, Sendable {
     case unstructured
 }
 
+/// Eine auf Klausurtermine durchsuchte Datei (Prüfungsplan neben dem Modulordner).
+struct ExamScanEntry: Codable, Sendable, Hashable {
+    var path: String
+    var fingerprint: FileFingerprint
+}
+
 /// Fingerabdruck einer Datei für inkrementelle Analyse (nur geänderte Dateien neu analysieren).
 struct FileFingerprint: Codable, Sendable, Hashable {
     var size: Int64
@@ -137,7 +143,7 @@ struct ExamDate: Codable, Sendable, Hashable {
 /// Vollständiger Analyse-Index eines Moduls. Gespeichert unter
 /// `~/Library/Application Support/UniSheets/Indexes/<moduleNodeID>.json`.
 struct ModuleIndex: Codable, Sendable, Equatable {
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
 
     var schemaVersion = ModuleIndex.currentSchemaVersion
     var moduleNodeID: UUID
@@ -148,6 +154,9 @@ struct ModuleIndex: Codable, Sendable, Equatable {
     var groups: [LectureGroup]
     var examDate: ExamDate?
     var lastAnalyzedAt: Date?
+    /// Bereits nach einem Klausurtermin durchsuchte Plan-Dateien außerhalb des Modulordners (Semesterordner),
+    /// damit unveränderte Dateien nicht erneut gelesen werden.
+    var examScan: [ExamScanEntry]?
 
     init(moduleNodeID: UUID, mode: ModuleMode) {
         self.moduleNodeID = moduleNodeID

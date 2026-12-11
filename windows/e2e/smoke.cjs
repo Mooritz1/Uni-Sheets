@@ -61,6 +61,86 @@ const { BubbleGraph } = require("../dist/core/graph.js");
   await win.waitForTimeout(800);
   await win.screenshot({ path: path.join(shots, "4-split.png") });
   console.log("Klausur-Pill:", await win.locator(".exam-pill").innerText());
+  // ---- Viewer-Werkzeuge: Zoom, Pfeiltasten, Textmarker, Stift, Kommentar, Lesezeichen, Mitschrift ----
+  const check = (ok, what) => { console.log(ok ? "OK " : "FEHLT", what); if (!ok) errors.push("E2E: " + what); };
+  await win.getByRole("button", { name: "Stichpunkte" }).click(); await win.waitForTimeout(300); // Karte wieder aus
+  await win.waitForSelector(".pg .textLayer span", { timeout: 20000 });
+  check((await win.locator(".pg").count()) === 3, "3 Seiten gerendert");
+  const pageNo = () => win.locator(".vtools .pageno").innerText();
+  const zoomBefore = await win.locator('.vtools .tbtn[title^="Auf Seitenbreite"]').innerText();
+  await win.locator('.vtools .tbtn[title^="Vergrößern"]').click(); await win.waitForTimeout(500);
+  const zoomAfter = await win.locator('.vtools .tbtn[title^="Auf Seitenbreite"]').innerText();
+  check(zoomBefore.includes("100") && zoomAfter.includes("115"), `Zoom ${zoomBefore} → ${zoomAfter}`);
+  await win.locator('.vtools .tbtn[title^="Auf Seitenbreite"]').click(); await win.waitForTimeout(400);
+  await win.locator(".viewer-head").click(); // Fokus weg von Eingabefeldern
+  await win.locator(".pdf-scroll").evaluate((el) => el.scrollTo({ top: 0 })); await win.waitForTimeout(500);
+  const p0 = await pageNo();
+  await win.keyboard.press("ArrowRight"); await win.waitForTimeout(900);
+  const p1 = await pageNo();
+  check(p0 !== p1, `Pfeil rechts blättert (${p0} → ${p1})`);
+  await win.keyboard.press("ArrowLeft"); await win.waitForTimeout(900);
+  check((await pageNo()) === p0, "Pfeil links blättert zurück");
+  await win.locator(".pdf-scroll").evaluate((el) => el.scrollTo({ top: 0 })); await win.waitForTimeout(400);
+  // Textmarker: Text der ersten Seite auswählen und loslassen
+  await win.locator(".vtools .tbtn", { hasText: "Textmarker" }).click();
+  await win.evaluate(() => {
+    const spans = [...document.querySelectorAll('.pg[data-page="0"] .textLayer span')].filter((s) => s.textContent.trim());
+    const r = document.createRange(); r.setStartBefore(spans[0]); r.setEndAfter(spans[Math.min(1, spans.length - 1)]);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    document.querySelector(".pdf-scroll").dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+  });
+  await win.waitForTimeout(400);
+  check((await win.locator(".pg-marks .hl rect").count()) >= 1, "Textmarker erzeugt Markierung");
+  // Stift
+  await win.locator(".vtools .tbtn", { hasText: "Stift" }).click();
+  const box = await win.locator('.pg[data-page="0"]').boundingBox();
+  await win.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.6); await win.mouse.down();
+  for (let i = 1; i <= 8; i++) await win.mouse.move(box.x + box.width * (0.2 + i * 0.05), box.y + box.height * (0.6 + (i % 2) * 0.03));
+  await win.mouse.up(); await win.waitForTimeout(300);
+  check((await win.locator(".pg-marks path").count()) >= 1, "Stift zeichnet Strich");
+  // Radierer löscht den Strich
+  await win.locator(".vtools .tbtn", { hasText: "Radierer" }).click();
+  await win.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.6 + 2); await win.mouse.down();
+  await win.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.6 + 4, { steps: 6 }); await win.mouse.up(); await win.waitForTimeout(300);
+  check((await win.locator(".pg-marks path").count()) === 0, "Radierer entfernt Strich");
+  await win.keyboard.press("Control+z"); await win.waitForTimeout(300);
+  check((await win.locator(".pg-marks path").count()) === 1, "Strg+Z stellt Strich wieder her");
+  // Kommentar
+  await win.locator(".vtools .tbtn", { hasText: "Kommentar" }).click();
+  await win.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.3); await win.waitForTimeout(300);
+  await win.locator(".cm-pop textarea").fill("Das nochmal nachlesen");
+  await win.locator(".cm-pop .btn.primary").click(); await win.waitForTimeout(300);
+  check((await win.locator(".pin.comment").count()) === 1, "Kommentar-Pin sichtbar");
+  await win.locator(".vtools .tbtn", { hasText: "Kommentar" }).click(); // Werkzeug aus
+  // Lesezeichen
+  await win.locator(".vtools .tbtn", { hasText: "Lesezeichen" }).click(); await win.waitForTimeout(300);
+  check((await win.locator(".pg-ribbon").count()) === 1, "Lesezeichen-Band sichtbar");
+  // Mitschrift (Foto) per API importieren
+  const png = path.join(tmp, "mitschrift.png");
+  fs.writeFileSync(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+  const modID = await win.evaluate(async () => { const s = await window.unisheets.call("getState"); return Object.values(s.graph.nodes).find((n) => n.kind === "module" && n.title === "Regelungstechnik").id; });
+  const notes = await win.evaluate(([m, f]) => window.unisheets.call("importHandnotes", m, 0, undefined, [f]), [modID, png]);
+  check(notes.length === 1 && notes[0].kind === "image", "Mitschrift importiert");
+  await win.waitForTimeout(800);
+  await win.screenshot({ path: path.join(shots, "3c-werkzeuge.png") });
+  // Lesezeichen-Tab
+  await win.getByRole("button", { name: "Lesezeichen", exact: true }).first().click(); await win.waitForTimeout(600);
+  const bm = await win.locator(".bm-item").count();
+  check(bm >= 3, `Lesezeichen-Tab listet ${bm} Einträge`);
+  await win.screenshot({ path: path.join(shots, "3d-lesezeichen.png") });
+  await win.locator(".bm-item").first().click(); await win.waitForTimeout(800);
+  check((await win.locator(".pg").count()) === 3, "Sprung zurück in die Unterlagen");
+  // Abschnitt anlegen und umbenennen (Titel bearbeiten)
+  await win.locator(".sidebar .icon-btn").click(); await win.getByRole("button", { name: /Abschnitt auf Seite/ }).click(); await win.waitForTimeout(300);
+  await win.locator(".modal input").fill("Mein Abschnitt"); await win.locator(".modal .btn.primary").click(); await win.waitForTimeout(500);
+  check((await win.locator(".sidebar .row-item", { hasText: "Mein Abschnitt" }).count()) === 1, "Eigener Abschnitt in der Seitenleiste");
+  await win.locator(".sidebar .row-item", { hasText: "Mein Abschnitt" }).dblclick(); await win.waitForTimeout(300);
+  await win.locator(".modal input").fill("Umbenannt"); await win.locator(".modal .btn.primary").click(); await win.waitForTimeout(500);
+  check((await win.locator(".sidebar .row-item", { hasText: "Umbenannt" }).count()) === 1, "Abschnitt umbenannt");
+  await win.waitForTimeout(800);
+  const saved = await win.evaluate((m) => window.unisheets.call("getAnnotations", m), modID);
+  const dd = Object.values(saved.documents)[0];
+  check(!!dd && dd.marks.length >= 2 && dd.comments.length === 1 && dd.bookmarks.length === 1 && dd.customTopics.length === 1, "alles gespeichert (Markierungen, Kommentar, Lesezeichen, Abschnitt)");
   await win.getByRole("button", { name: "Lernzettel" }).click(); await win.waitForTimeout(1200);
   await win.screenshot({ path: path.join(shots, "5-lernzettel.png") });
   await win.getByRole("button", { name: "Planung" }).click(); await win.waitForTimeout(600);

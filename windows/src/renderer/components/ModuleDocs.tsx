@@ -3,7 +3,12 @@ import type { IndexedDocument, ModuleIndex, Topic } from "../../core/types";
 import { type OutlineRow, flattenTopic, numbered, sections, topicContaining } from "../../core/outline";
 import { api } from "../lib/bridge";
 import { useApp } from "../store";
-import { PdfViewer, type PageJump } from "./PdfViewer";
+import { PdfViewer, clampZoom, type CommentDraft, type ContextInfo, type PageJump, type Tool } from "./PdfViewer";
+import { applyAnnotations, countIn, docOf, newID, nowISO, topicKey, topicRange, type Handnote, type MarkColor } from "../../core/annotations";
+import type { AnnotationsHandle } from "../lib/useAnnotations";
+import { HandnotePanel } from "./HandnotePanel";
+import { ViewerToolbar } from "./ViewerToolbar";
+import { confirmDialog, promptText, showMenu } from "../ui";
 
 export function KeyPointCard({ doc, topic, onJump }: { doc: IndexedDocument; topic: Topic | null; onJump: (page: number) => void }) {
   const notes = doc.notes;
@@ -38,8 +43,21 @@ export function KeyPointCard({ doc, topic, onJump }: { doc: IndexedDocument; top
 
 type SortMode = "auto" | "lectures" | "topics";
 
-export function ModuleDocs({ moduleID, index }: { moduleID: string; index: ModuleIndex | null }) {
+let lastNavToken = 0; // jeder Sprung aus dem Lesezeichen-Tab wird nur einmal ausgeführt
+export interface DocsNav { path: string; page: number; token: number; handID?: string }
+
+export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { moduleID: string; index: ModuleIndex | null; annotations: AnnotationsHandle; nav?: DocsNav }) {
   const app = useApp();
+  const ann = annotations;
+  // Eigene Titel, ausgeblendete und angelegte Abschnitte – nur in der Anzeige, der Analyse-Index bleibt unberührt.
+  const index = useMemo(() => (rawIndex ? applyAnnotations(rawIndex, ann.ann) : null), [rawIndex, ann.ann]);
+  const [tool, setTool] = useState<Tool>("select");
+  const [color, setColor] = useState<MarkColor>("yellow");
+  const [zoom, setZoom] = useState(1);
+  const [page, setPage] = useState(0);
+  const [pageCount, setPageCount] = useState(0);
+  const [handID, setHandID] = useState<string | null>(null);
+  const [newComment, setNewComment] = useState<{ pageIndex: number; x: number; y: number; token: number } | undefined>();
   const [filter, setFilter] = useState("");
   const [docID, setDocID] = useState<string | null>(null);
   const [topicID, setTopicID] = useState<string | null>(null);
@@ -59,11 +77,32 @@ export function ModuleDocs({ moduleID, index }: { moduleID: string; index: Modul
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setShowCard((v) => !v); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
   useEffect(() => { app.updateSettings({ moduleShowsKeyPointCard: showCard }); }, [showCard]); // eslint-disable-line
 
+  useEffect(() => {
+    if (!index || !nav || nav.token === lastNavToken) return;
+    const d = index.documents.find((x) => x.relativePath === nav.path);
+    if (!d) return;
+    lastNavToken = nav.token;
+    const t = topicContaining(nav.page, d)?.id ?? null;
+    goto(d.id, nav.page, t);
+    if (nav.handID) setHandID(nav.handID);
+  }, [nav?.token, !!index]); // eslint-disable-line
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t?.closest("input, textarea, select") || t?.isContentEditable) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") { if (ann.undo()) e.preventDefault(); }
+      else if (e.key === "Escape") setTool("select");
+    };
+    window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
+  }, [ann]);
+
   const goto = (d: string, page: number | null, t: string | null) => {
+    if (d !== docID) { setPage(0); setHandID(null); }
     setDocID(d); setTopicID(t);
     if (page !== null) { pendingJump.current = page; setJump({ page, token: Date.now() }); }
   };
   const onPage = (p: number) => {
+    setPage(p);
     if (pendingJump.current !== null) { if (Math.abs(p - pendingJump.current) <= 1) pendingJump.current = null; else return; }
     if (!doc) return;
     const t = topicContaining(p, doc, topicID ?? undefined);
@@ -78,6 +117,123 @@ export function ModuleDocs({ moduleID, index }: { moduleID: string; index: Modul
   };
   const toggle = (id: string) => setCollapsed((c) => { const n = new Set(c); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
+
+  // ----- Eigene Ergänzungen -----
+  const path = doc?.relativePath ?? "";
+  const dAnn = docOf(ann.ann, path);
+  const rawTopic = (id: string): Topic | undefined => rawIndex?.documents.flatMap((d) => d.topics.flatMap(flattenTopic)).find((t) => t.id === id);
+  const defaultBookmarkTitle = (p: number) => { const t = doc ? topicContaining(p, doc) : undefined; return t ? `${t.title} (S. ${p + 1})` : `Seite ${p + 1}`; };
+
+  const renameTopic = async (docPath: string, id: string, shown: string) => {
+    const d = docOf(ann.ann, docPath), custom = d.customTopics.find((c) => c.id === id);
+    const v = await promptText("Titel ändern", shown, "Neuer Titel (leer = Originaltitel)", "Speichern");
+    if (v === null) return;
+    const t = v.trim();
+    if (custom) { if (t) ann.change(docPath, (x) => ({ ...x, customTopics: x.customTopics.map((c) => (c.id === id ? { ...c, title: t } : c)) })); return; }
+    const orig = rawTopic(id); if (!orig) return;
+    ann.change(docPath, (x) => {
+      const titles = { ...x.topicTitles }; const key = topicKey(orig);
+      if (t && t !== orig.title) titles[key] = t; else delete titles[key];
+      return { ...x, topicTitles: titles };
+    });
+  };
+  const addSection = async (docPath: string, pageIndex: number, parentKey?: string | null) => {
+    const v = await promptText("Neuer Abschnitt", "", `Beginnt auf Seite ${pageIndex + 1}`, "Anlegen");
+    if (!v?.trim()) return;
+    const id = newID();
+    ann.change(docPath, (x) => ({ ...x, customTopics: [...x.customTopics, { id, title: v.trim(), pageIndex, ...(parentKey !== undefined ? { parentKey } : {}) }] }));
+    setTopicID(id);
+  };
+  const removeTopic = (docPath: string, id: string) => {
+    const d = docOf(ann.ann, docPath);
+    if (d.customTopics.some((c) => c.id === id)) { ann.change(docPath, (x) => ({ ...x, customTopics: x.customTopics.filter((c) => c.id !== id) })); return; }
+    const orig = rawTopic(id); if (!orig) return;
+    ann.change(docPath, (x) => ({ ...x, hiddenTopics: [...new Set([...x.hiddenTopics, topicKey(orig)])] }));
+  };
+  const toggleBookmark = (p: number) => {
+    if (!doc) return;
+    ann.change(doc.relativePath, (x) => x.bookmarks.some((b) => b.pageIndex === p)
+      ? { ...x, bookmarks: x.bookmarks.filter((b) => b.pageIndex !== p) }
+      : { ...x, bookmarks: [...x.bookmarks, { id: newID(), pageIndex: p, title: defaultBookmarkTitle(p), createdAt: nowISO() }] });
+  };
+  const bookmarkMenu = (id: string, e: React.MouseEvent) => {
+    if (!doc) return;
+    const b = dAnn.bookmarks.find((x) => x.id === id); if (!b) return;
+    e.stopPropagation();
+    showMenu(e, [
+      { label: "Lesezeichen umbenennen …", onClick: async () => { const v = await promptText("Lesezeichen", b.title, "Titel", "Speichern"); if (v?.trim()) ann.change(doc.relativePath, (x) => ({ ...x, bookmarks: x.bookmarks.map((y) => (y.id === id ? { ...y, title: v.trim() } : y)) })); } },
+      { label: "Lesezeichen entfernen", onClick: () => ann.change(doc.relativePath, (x) => ({ ...x, bookmarks: x.bookmarks.filter((y) => y.id !== id) })) },
+    ]);
+  };
+  const saveComment = (draft: CommentDraft, text: string) => {
+    if (!doc) return;
+    ann.change(doc.relativePath, (x) => draft.id
+      ? { ...x, comments: x.comments.map((c) => (c.id === draft.id ? { ...c, text } : c)) }
+      : { ...x, comments: [...x.comments, { id: newID(), pageIndex: draft.pageIndex, x: draft.x, y: draft.y, text, rects: draft.rects, markID: draft.markID, createdAt: nowISO() }] });
+  };
+  const addHandnotes = async (pageIndex: number, markID?: string, paths?: string[]) => {
+    if (!doc) return;
+    const list = await api.importHandnotes(moduleID, pageIndex, markID, paths);
+    if (!list.length) return;
+    ann.change(doc.relativePath, (x) => ({ ...x, handnotes: [...x.handnotes, ...list] }));
+    setHandID(list[0].id);
+  };
+  const handnoteActions = {
+    rename: async (h: Handnote) => { const v = await promptText("Mitschrift umbenennen", h.title, "Titel", "Speichern"); if (v?.trim() && doc) ann.change(doc.relativePath, (x) => ({ ...x, handnotes: x.handnotes.map((y) => (y.id === h.id ? { ...y, title: v.trim() } : y)) }), false); },
+    relink: (h: Handnote) => { if (doc) ann.change(doc.relativePath, (x) => ({ ...x, handnotes: x.handnotes.map((y) => (y.id === h.id ? { ...y, pageIndex: page, markID: undefined } : y)) })); },
+    remove: async (h: Handnote) => {
+      if (!doc || !(await confirmDialog("Mitschrift entfernen?", `„${h.title}“ wird aus Uni-Sheets entfernt (die Originaldatei bleibt, wo sie war).`, "Entfernen", true))) return;
+      ann.change(doc.relativePath, (x) => ({ ...x, handnotes: x.handnotes.filter((y) => y.id !== h.id) }), false);
+      void api.deleteHandnoteFile(moduleID, h.fileName); setHandID(null);
+    },
+  };
+  const pageMenu = (c: ContextInfo) => {
+    if (!doc) return;
+    const items = [] as { label?: string; onClick?: () => void; sep?: boolean }[];
+    if (c.markID) {
+      items.push({ label: "Markierung entfernen", onClick: () => ann.change(doc.relativePath, (x) => ({ ...x, marks: x.marks.filter((m) => m.id !== c.markID) })) });
+      items.push({ label: "Mitschrift mit Markierung verknüpfen …", onClick: () => void addHandnotes(c.pageIndex, c.markID) });
+      items.push({ sep: true });
+    }
+    items.push({ label: "Kommentar hier einfügen", onClick: () => setNewComment({ pageIndex: c.pageIndex, x: c.x, y: c.y, token: Date.now() }) });
+    items.push({ label: dAnn.bookmarks.some((b) => b.pageIndex === c.pageIndex) ? `Lesezeichen von Seite ${c.pageIndex + 1} entfernen` : `Lesezeichen auf Seite ${c.pageIndex + 1} setzen`, onClick: () => toggleBookmark(c.pageIndex) });
+    items.push({ label: "Mitschrift zu dieser Seite hinzufügen …", onClick: () => void addHandnotes(c.pageIndex) });
+    items.push({ sep: true });
+    items.push({ label: `Abschnitt ab Seite ${c.pageIndex + 1} anlegen …`, onClick: () => void addSection(doc.relativePath, c.pageIndex) });
+    showMenu({ clientX: c.clientX, clientY: c.clientY }, items);
+  };
+  const rowMenu = (e: React.MouseEvent, r: OutlineRow) => {
+    const docRel = index?.documents.find((d) => d.id === r.documentID)?.relativePath; if (!docRel) return;
+    const d = docOf(ann.ann, docRel);
+    if (r.kind === "document") {
+      showMenu(e, [{ label: `Abschnitt auf Seite ${page + 1} anlegen …`, onClick: () => void addSection(docRel, page), disabled: r.documentID !== docID }]);
+      return;
+    }
+    const id = r.topicID!, isCustom = d.customTopics.some((c) => c.id === id);
+    const orig = isCustom ? undefined : rawTopic(id);
+    const hasOverride = !!orig && topicKey(orig) in d.topicTitles;
+    const start = r.pageIndex ?? 0;
+    showMenu(e, [
+      { label: "Umbenennen …", onClick: () => void renameTopic(docRel, id, r.title) },
+      ...(hasOverride ? [{ label: "Originaltitel wiederherstellen", onClick: () => ann.change(docRel, (x) => { const t = { ...x.topicTitles }; delete t[topicKey(orig!)]; return { ...x, topicTitles: t }; }) }] : []),
+      { sep: true },
+      { label: "Unterabschnitt anlegen …", onClick: () => void addSection(docRel, start, isCustom ? id : topicKey(orig!)) },
+      { label: "Abschnitt darunter anlegen …", onClick: () => { const t = index?.documents.flatMap((d) => d.topics.flatMap(flattenTopic)).find((x) => x.id === id); const pc = index?.documents.find((d) => d.relativePath === docRel)?.pageCount ?? start + 1; void addSection(docRel, Math.min(pc - 1, (t?.endPageIndex ?? start) + 1), null); } },
+      { label: dAnn.bookmarks.some((b) => b.pageIndex === start) ? "Lesezeichen entfernen" : "Lesezeichen auf Startseite setzen", onClick: () => ann.change(docRel, (x) => x.bookmarks.some((b) => b.pageIndex === start) ? { ...x, bookmarks: x.bookmarks.filter((b) => b.pageIndex !== start) } : { ...x, bookmarks: [...x.bookmarks, { id: newID(), pageIndex: start, title: r.title, createdAt: nowISO() }] }) },
+      { sep: true },
+      { label: isCustom ? "Abschnitt löschen" : "Aus der Liste ausblenden", onClick: () => removeTopic(docRel, id) },
+    ]);
+  };
+  const hiddenCount = dAnn.hiddenTopics.length, renamedCount = Object.keys(dAnn.topicTitles).length + dAnn.customTopics.length;
+  const markerFor = (r: OutlineRow): string => {
+    const d = index?.documents.find((x) => x.id === r.documentID); if (!d) return "";
+    const a = ann.ann.documents[d.relativePath]; if (!a) return "";
+    let range: [number, number] = [0, d.pageCount];
+    if (r.topicID) { const t = d.topics.flatMap(flattenTopic).find((x) => x.id === r.topicID); if (t) range = topicRange(t); }
+    const c = countIn(a, range[0], range[1]);
+    return `${c.bookmarks ? "🔖" : ""}${c.comments ? "💬" : ""}${c.handnotes ? "📎" : ""}`;
+  };
+
   const renderRow = (r: OutlineRow, depth: number): React.ReactNode => {
     const key = r.id, kids = r.children;
     const selected = r.kind === "document" ? r.documentID === docID && !topicID : r.topicID === topicID;
@@ -85,9 +241,12 @@ export function ModuleDocs({ moduleID, index }: { moduleID: string; index: Modul
     return (
       <div key={key}>
         <div className={`row-item ${selected ? "sel" : ""}`} style={{ paddingLeft: 8 + depth * 14 }}
-          onClick={() => goto(r.documentID, r.kind === "topic" ? r.pageIndex : null, r.topicID ?? null)}>
+          onClick={() => goto(r.documentID, r.kind === "topic" ? r.pageIndex : null, r.topicID ?? null)}
+          onDoubleClick={() => r.kind === "topic" && void renameTopic(index!.documents.find((d) => d.id === r.documentID)!.relativePath, r.topicID!, r.title)}
+          onContextMenu={(e) => rowMenu(e, r)} title={r.kind === "topic" ? "Doppelklick: umbenennen · Rechtsklick: weitere Optionen" : undefined}>
           {kids.length ? <span onClick={(e) => { e.stopPropagation(); toggle(key); }} style={{ width: 12, opacity: .6 }}>{closed ? "▸" : "▾"}</span> : <span style={{ width: 12 }} />}
           <span style={{ flex: 1 }}>{r.title}</span>
+          {markerFor(r) && <span className="mk">{markerFor(r)}</span>}
           {r.badge && <span className="badge">{r.badge}</span>}
           {r.pageIndex !== null && <span className="page">S. {r.pageIndex + 1}</span>}
         </div>
@@ -116,6 +275,10 @@ export function ModuleDocs({ moduleID, index }: { moduleID: string; index: Modul
             {sortMenu && (
               <div className="ctx" style={{ position: "absolute", right: 0, top: 34 }} onMouseLeave={() => setSortMenu(false)}>
                 {(["auto", "lectures", "topics"] as SortMode[]).map((m) => <button key={m} onClick={() => { setSortMenu(false); void api.setMode(moduleID, m === "auto" ? null : m === "lectures" ? "structured" : "unstructured"); }}>{m === "auto" ? `Automatisch (${index.mode === "structured" ? "Vorlesungen" : "Themen"})` : m === "lectures" ? "Nach Vorlesungen" : "Nach Themen"}{(m === "auto" ? !index.modeIsUserDefined : index.modeIsUserDefined && index.mode === (m === "lectures" ? "structured" : "unstructured")) ? " ✓" : ""}</button>)}
+                <hr />
+                <button disabled={!doc} onClick={() => { setSortMenu(false); if (doc) void addSection(doc.relativePath, page); }}>Abschnitt auf Seite {page + 1} anlegen …</button>
+                {hiddenCount > 0 && <button onClick={() => { setSortMenu(false); ann.change(path, (x) => ({ ...x, hiddenTopics: [] })); }}>Ausgeblendete Abschnitte zeigen ({hiddenCount})</button>}
+                {renamedCount > 0 && <button onClick={async () => { setSortMenu(false); if (await confirmDialog("Eigene Titel zurücksetzen?", "Umbenennungen, ausgeblendete und selbst angelegte Abschnitte dieser Datei werden entfernt.", "Zurücksetzen", true)) ann.change(path, (x) => ({ ...x, topicTitles: {}, hiddenTopics: [], customTopics: [] })); }}>Eigene Titel dieser Datei zurücksetzen</button>}
                 <hr /><button onClick={() => { setSortMenu(false); void api.analyze(moduleID, true); }}>Neu analysieren</button>
               </div>)}
           </span>
@@ -138,23 +301,42 @@ export function ModuleDocs({ moduleID, index }: { moduleID: string; index: Modul
           {doc && <button className="btn small" onClick={() => void api.openFile(moduleID, doc.relativePath)}>Extern öffnen</button>}
           <button className={`btn small ${showCard ? "primary" : ""}`} onClick={() => setShowCard((v) => !v)} title="Strg+K">Stichpunkte</button>
         </div>
-        <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        {doc && isPdf && (
+          <ViewerToolbar tool={tool} setTool={setTool} color={color} setColor={setColor} zoom={zoom} setZoom={(z) => setZoom(clampZoom(z))}
+            page={page} pageCount={pageCount || doc.pageCount} goto={(p) => { pendingJump.current = p; setJump({ page: p, token: Date.now() }); }}
+            bookmarked={dAnn.bookmarks.some((b) => b.pageIndex === page)} onBookmark={() => toggleBookmark(page)}
+            onHandnote={() => void addHandnotes(page)} canUndo={ann.canUndo} onUndo={() => ann.undo()} />
+        )}
+        <div style={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            {doc && isPdf && <ViewerPdf moduleID={moduleID} rel={doc.relativePath} jump={jump} onPage={onPage} />}
+            {doc && isPdf && (
+              <ViewerPdf moduleID={moduleID} rel={doc.relativePath} jump={jump} onPage={onPage} onPageCount={setPageCount}
+                zoom={zoom} onZoom={(z) => setZoom(clampZoom(z))} tool={tool} color={color} annotations={dAnn}
+                onAddMark={(m) => ann.change(doc.relativePath, (x) => ({ ...x, marks: [...x.marks, m] }))}
+                onRemoveMark={(id) => ann.change(doc.relativePath, (x) => ({ ...x, marks: x.marks.filter((m) => m.id !== id), handnotes: x.handnotes.map((h) => (h.markID === id ? { ...h, markID: undefined } : h)) }))}
+                onSaveComment={saveComment}
+                onDeleteComment={(id) => ann.change(doc.relativePath, (x) => ({ ...x, comments: x.comments.filter((c) => c.id !== id) }))}
+                onOpenHandnote={setHandID} onBookmarkClick={bookmarkMenu} onContext={pageMenu}
+                onFiles={(paths, p) => void addHandnotes(p, undefined, paths)} newComment={newComment} />
+            )}
             {doc && doc.fileType === "image" && <ViewerImage moduleID={moduleID} rel={doc.relativePath} />}
             {doc && (doc.fileType === "docx" || doc.fileType === "pptx") && <div className="empty"><div><div>Diese Datei wird extern geöffnet (Word/PowerPoint).</div><div className="muted small">Themen und Stichpunkte stehen trotzdem links und rechts zur Verfügung.</div><button className="btn primary" onClick={() => void api.openFile(moduleID, doc.relativePath)}>Datei öffnen</button></div></div>}
           </div>
           {showCard && doc && (<><div className="divider" onPointerDown={dragDivider("card")} /><div style={{ width: `${cardFrac * 100}%`, minWidth: 260, padding: "10px 10px 10px 0" }}><KeyPointCard doc={doc} topic={topic} onJump={(p) => goto(doc.id, p, topicID)} /></div></>)}
+          {doc && handID && dAnn.handnotes.length > 0 && (
+            <HandnotePanel moduleID={moduleID} doc={dAnn} activeID={handID} setActive={setHandID} onClose={() => setHandID(null)} currentPage={page}
+              onRename={handnoteActions.rename} onRelink={handnoteActions.relink} onDelete={handnoteActions.remove} />
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-function ViewerPdf({ moduleID, rel, jump, onPage }: { moduleID: string; rel: string; jump?: PageJump; onPage: (p: number) => void }) {
+function ViewerPdf({ moduleID, rel, ...rest }: { moduleID: string; rel: string } & Omit<React.ComponentProps<typeof PdfViewer>, "url" | "keyboard">) {
   const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => { let c = false; api.fileURL(moduleID, rel).then((u) => !c && setUrl(u)); return () => { c = true; }; }, [moduleID, rel]);
-  return url ? <PdfViewer url={url} jump={jump} onPage={onPage} /> : null;
+  useEffect(() => { let c = false; setUrl(null); api.fileURL(moduleID, rel).then((u) => !c && setUrl(u)); return () => { c = true; }; }, [moduleID, rel]);
+  return url ? <PdfViewer url={url} keyboard {...rest} /> : null;
 }
 function ViewerImage({ moduleID, rel }: { moduleID: string; rel: string }) {
   const [url, setUrl] = useState<string | null>(null);
