@@ -10,6 +10,7 @@ import { extract } from "./extraction-client";
 import { collectionMarkdown, makeStudyGuide, studyGuideMarkdown } from "../core/studyguide";
 import { LogBuffer, buildReport, issueURL } from "../core/bugreport";
 import { emptyProgress } from "../core/srs";
+import { handnoteKind, newID, nowISO, normalizeAnnotations, type Handnote, type ModuleAnnotations } from "../core/annotations";
 import { mergeSettings, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
@@ -279,6 +280,40 @@ export class AppService implements Omit<Api, never> {
     return abs.startsWith(path.resolve(dir) + path.sep) && fs.existsSync(abs) ? abs : null;
   }
   async openFile(moduleID: string, rel: string) { const f = this.resolveFile(moduleID, rel); if (f) await this.platform.openPath(f); }
+
+  // ----- Eigene Ergänzungen im Viewer (Titel, Lesezeichen, Markierungen, Kommentare, Mitschriften) -----
+  async getAnnotations(moduleID: string): Promise<ModuleAnnotations> {
+    return normalizeAnnotations(this.store.read(`Annotations/${moduleID}.json`), moduleID);
+  }
+  async saveAnnotations(a: ModuleAnnotations) {
+    if (!/^[\w-]+$/.test(a.moduleNodeID)) return;
+    this.store.write(`Annotations/${a.moduleNodeID}.json`, a);
+  }
+  /** Mitschrift-Dateien (Fotos, Scans, PDF) in den App-Ordner kopieren. Ohne `paths` öffnet sich die Dateiauswahl. */
+  async importHandnotes(moduleID: string, pageIndex: number | null, markID?: string, paths?: string[]): Promise<Handnote[]> {
+    if (!/^[\w-]+$/.test(moduleID)) return [];
+    const files = paths ?? (await this.platform.pickFile("Handschriftliche Mitschrift importieren", [{ name: "Fotos, Scans, PDF", extensions: ["png", "jpg", "jpeg", "heic", "tif", "tiff", "webp", "gif", "bmp", "pdf"] }], true)) ?? [];
+    const out: Handnote[] = [];
+    for (const f of files) {
+      const kind = handnoteKind(f);
+      if (!kind || !fs.existsSync(f)) continue;
+      const id = newID();
+      const fileName = `${id}${path.extname(f).toLowerCase()}`;
+      fs.mkdirSync(this.store.file(`Handnotes/${moduleID}`), { recursive: true });
+      fs.copyFileSync(f, this.store.file(`Handnotes/${moduleID}/${fileName}`));
+      out.push({ id, title: path.basename(f, path.extname(f)), fileName, kind, pageIndex, markID, createdAt: nowISO() });
+    }
+    return out;
+  }
+  async deleteHandnoteFile(moduleID: string, fileName: string) {
+    if (/^[\w-]+$/.test(moduleID) && /^[\w-]+\.\w+$/.test(fileName)) this.store.delete(`Handnotes/${moduleID}/${fileName}`);
+  }
+  async handnoteURL(moduleID: string, fileName: string) { return `unisheets-file://h/${encodeURIComponent(moduleID)}/${encodeURIComponent(fileName)}`; }
+  resolveHandnote(moduleID: string, fileName: string): string | null {
+    if (!/^[\w-]+$/.test(moduleID) || !/^[\w-]+\.\w+$/.test(fileName)) return null;
+    const f = this.store.file(`Handnotes/${moduleID}/${fileName}`);
+    return fs.existsSync(f) ? f : null;
+  }
 
   async getStudyGuide(moduleID: string) {
     const idx = this.analysis.loadIndex(moduleID), n = this.graph.get(moduleID);

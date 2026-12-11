@@ -1,4 +1,5 @@
 import type { AnalysisPhase, AppSettings, BubbleNode, ExamDate, ModuleEvent, ModuleIndex, ModulePlan, StudyProgress } from "../core/types";
+import type { Handnote, ModuleAnnotations } from "../core/annotations";
 import type { StudyGuide } from "../core/studyguide";
 
 export interface AppState {
@@ -46,6 +47,12 @@ export interface Api {
   exportExam(moduleID: string): Promise<boolean>;
   fileURL(moduleID: string, relativePath: string): Promise<string>;
   openFile(moduleID: string, relativePath: string): Promise<void>;
+  // Viewer-Ergänzungen
+  getAnnotations(moduleID: string): Promise<ModuleAnnotations>;
+  saveAnnotations(a: ModuleAnnotations): Promise<void>;
+  importHandnotes(moduleID: string, pageIndex: number | null, markID?: string, paths?: string[]): Promise<Handnote[]>;
+  deleteHandnoteFile(moduleID: string, fileName: string): Promise<void>;
+  handnoteURL(moduleID: string, fileName: string): Promise<string>;
   getStudyGuide(moduleID: string): Promise<StudyGuide | null>;
   exportGuide(moduleID: string, kind: "guide" | "collection"): Promise<boolean>;
   // Planung
@@ -72,5 +79,5 @@ export type AppEvent =
   | { type: "scanning"; ids: string[] }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
 export type _Unused = ModuleEvent;
