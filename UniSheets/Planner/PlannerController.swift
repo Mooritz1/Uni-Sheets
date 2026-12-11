@@ -177,6 +177,11 @@ final class PlannerController {
         saveTasks = [:]
     }
 
+    /// Ersetzt den Stand eines Moduls komplett (Übertragungsdatei-Import).
+    func replace(_ value: ModulePlan) {
+        mutate(value.moduleNodeID) { $0 = value }
+    }
+
     private func mutate(_ moduleID: UUID, _ change: (inout ModulePlan) -> Void) {
         var value = plan(for: moduleID)
         change(&value)

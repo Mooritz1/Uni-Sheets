@@ -1,0 +1,28 @@
+name: Verbesserungsvorschlag
+description: Du hast eine Idee, was in Uni-Sheets besser werden kann? Hier vorschlagen. Vorschläge fließen in die nächsten Builds ein.
+title: "Vorschlag: "
+labels: ["vorschlag", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Danke für deine Idee! Bitte **keine** persönlichen Daten, Uni-Unterlagen, Dateinamen oder Pfade eintragen (das Repository ist öffentlich).
+        Vorschläge werden vor jedem Release durchgesehen, umgesetzt (immer für macOS **und** Windows) oder mit Begründung beantwortet.
+  - type: dropdown
+    id: plattform
+    attributes:
+      label: Betrifft
+      options: [macOS und Windows, nur macOS, nur Windows]
+    validations: { required: true }
+  - type: textarea
+    id: problem
+    attributes:
+      label: Was stört dich oder was fehlt?
+      description: Beschreibe die Situation beim Lernen, nicht nur die Lösung.
+    validations: { required: true }
+  - type: textarea
+    id: idee
+    attributes:
+      label: Wie könnte es aussehen?
+      description: Dein Lösungsvorschlag, gern mit Skizze oder Beispiel (ohne persönliche Daten).
+    validations: { required: false }

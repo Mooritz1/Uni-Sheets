@@ -76,6 +76,11 @@ final class StudyController {
         saveTasks = [:]
     }
 
+    /// Ersetzt den Stand eines Moduls komplett (Übertragungsdatei-Import).
+    func replace(_ value: StudyProgress) {
+        mutate(value.moduleNodeID) { $0 = value }
+    }
+
     private func mutate(_ moduleID: UUID, _ change: (inout StudyProgress) -> Void) {
         var value = progress(for: moduleID)
         change(&value)

@@ -55,5 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Das Schließen des Fensters beendet die App nicht (Moritz, 2026-12-09); Beenden über ⌘Q.
+    /// Ein Klick auf das Dock-Symbol öffnet das Fenster wieder (SwiftUI-`WindowGroup`).
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

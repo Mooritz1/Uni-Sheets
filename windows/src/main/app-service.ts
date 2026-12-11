@@ -9,8 +9,10 @@ import { candidates } from "../core/exam";
 import { extract } from "./extraction-client";
 import { collectionMarkdown, makeStudyGuide, studyGuideMarkdown } from "../core/studyguide";
 import { LogBuffer, buildReport, issueURL } from "../core/bugreport";
+import { TRANSFER_EXTENSION, TransferError, buildTransfer, decodeTransfer, encodeTransfer, transferPlan, transferProgress, transferSettings, transferToNodes } from "../core/transfer";
 import { emptyProgress } from "../core/srs";
-import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModulePlan, type StudyProgress } from "../core/types";
+import { INDEX_SCHEMA_VERSION } from "../core/types";
+import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { JSONStore } from "./store";
@@ -26,6 +28,9 @@ export interface Platform {
   openPath(p: string): Promise<void>;
   reveal(p: string): Promise<void>;
   openExternal(url: string): Promise<void>;
+  saveBinary(title: string, defaultName: string, data: Buffer, filters?: { name: string; extensions: string[] }[]): Promise<boolean>;
+  /** Frage mit Schaltflächen; liefert den Index der gewählten Schaltfläche (letzte = Abbrechen). */
+  confirm(title: string, message: string, detail: string, buttons: string[]): Promise<number>;
   /** App beenden und neu starten (nach dem Zurücksetzen), ohne vorher zu speichern. */
   relaunch(): void;
   confirmReport(summary: string): Promise<"issue" | "file" | "no">;
@@ -212,6 +217,71 @@ export class AppService implements Omit<Api, never> {
     }
     this.platform.relaunch();
   }
+
+  // ----- Übertragungsdatei (macOS <-> Windows) -----
+  async exportTransfer(): Promise<boolean> {
+    const indexes: Record<string, ModuleIndex | null> = {}, progress: Record<string, StudyProgress | null> = {}, plans: Record<string, ModulePlan | null> = {};
+    for (const n of Object.values(this.graph.nodes)) {
+      if (n.kind !== "module") continue;
+      indexes[n.id] = this.analysis.loadIndex(n.id);
+      progress[n.id] = this.store.read<StudyProgress>(`Progress/${n.id}.json`);
+      plans[n.id] = this.store.read<ModulePlan>(`Plans/${n.id}.json`);
+    }
+    const file = buildTransfer({ graph: this.graph, settings: this.settings, indexes, progress, plans, platform: "Windows", appVersion: this.platform.version });
+    const ok = await this.platform.saveBinary("Uni-Sheets-Übertragungsdatei speichern", `Uni-Sheets.${TRANSFER_EXTENSION}`, encodeTransfer(file), [{ name: "Uni-Sheets-Übertragung", extensions: [TRANSFER_EXTENSION] }]);
+    if (ok) this.logs.add("info", `Übertragungsdatei exportiert: ${file.nodes.length} Bubbles, ${Object.keys(file.modules).length} Module`);
+    return ok;
+  }
+
+  async importTransfer(): Promise<boolean> {
+    const picked = await this.platform.pickFile("Uni-Sheets-Übertragungsdatei öffnen", [{ name: "Uni-Sheets-Übertragung", extensions: [TRANSFER_EXTENSION] }]);
+    if (!picked?.[0]) return false;
+    let file;
+    try { file = decodeTransfer(fs.readFileSync(picked[0])); }
+    catch (e: any) { this.alert("Import nicht möglich", e instanceof TransferError ? e.message : `Die Datei konnte nicht gelesen werden (${e?.message}).`); return false; }
+    const bubbles = file.nodes.filter((n) => n.kind !== "root" && n.kind !== "timer" && n.kind !== "settings" && n.kind !== "documents").length;
+    const choice = await this.platform.confirm("Übertragungsdatei importieren?", `Aufbau mit ${bubbles} Bubbles aus ${file.source.platform}-Version ${file.source.appVersion}`,
+      "Die aktuelle Bubble-Struktur, der Lernstand und die Planung der enthaltenen Module werden ersetzt. Vorher wird eine Sicherung im Datenordner (Backups) angelegt. Deine Dateien werden nicht verändert.\n\nAls Nächstes wählst du für jeden verknüpften Ordner den passenden Ordner auf diesem Rechner (Abbrechen = ohne Verknüpfung importieren).", ["Importieren", "Abbrechen"]);
+    if (choice !== 0) return false;
+    const rootMap: Record<string, string | null> = {};
+    for (const r of file.roots) {
+      const sel = r.target === "file" ? (await this.platform.pickFile(`Datei für „${r.name}“ wählen`))?.[0] : await this.platform.pickFolder(`Ordner für „${r.name}“ wählen`);
+      rootMap[r.id] = sel ?? null;
+    }
+    // Sicherung
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backup = path.join(this.store.root, "Backups", `vor-import-${stamp}`);
+    fs.mkdirSync(backup, { recursive: true });
+    for (const rel of ["graph.json", "settings.json", "Detached.json", "Plans", "Progress", "Indexes"]) {
+      const src = path.join(this.store.root, rel);
+      if (fs.existsSync(src)) { try { fs.cpSync(src, path.join(backup, rel), { recursive: true }); } catch (e: any) { this.logs.add("error", `Sicherung ${rel}: ${e?.message}`); } }
+    }
+    // Anwenden
+    const nodes = transferToNodes(file, rootMap);
+    for (const n of Object.values(nodes)) if (n.link) n.isMissing = !fs.existsSync(this.dirOfLink(n.link));
+    this.graph = BubbleGraph.fromJSON({ nodes, rootID: file.rootID });
+    this.settings = transferSettings(file, this.settings);
+    for (const [id, m] of Object.entries(file.modules)) {
+      const pr = transferProgress(id, m); if (pr) this.store.write(`Progress/${id}.json`, pr);
+      const pl = transferPlan(id, m); if (pl) this.store.write(`Plans/${id}.json`, pl);
+      if (m.mode || m.exam) {
+        const idx: ModuleIndex = this.analysis.loadIndex(id) ?? { schemaVersion: INDEX_SCHEMA_VERSION, moduleNodeID: id, mode: "unstructured", modeIsUserDefined: false, documents: [], groups: [], examDate: null, lastAnalyzedAt: null };
+        if (m.mode) { idx.mode = m.mode; idx.modeIsUserDefined = true; }
+        if (m.exam) idx.examDate = { date: m.exam.date, hasTime: m.exam.hasTime, ...(m.exam.durationMinutes != null ? { durationMinutes: m.exam.durationMinutes } : {}), ...(m.exam.location != null ? { location: m.exam.location } : {}), source: m.exam.source };
+        this.analysis.saveIndex(idx);
+      }
+    }
+    this.phases = {};
+    this.restartWatchers();
+    this.pushGraph();
+    this.emit({ type: "settings", settings: this.settings });
+    this.flush();
+    this.logs.add("info", `Übertragungsdatei importiert: ${file.nodes.length} Bubbles, ${Object.keys(file.modules).length} Module`);
+    for (const n of Object.values(this.graph.nodes)) if (n.autoSyncEnabled && n.link?.target === "folder" && !n.isMissing) void this.syncNode(n.id);
+    void this.analyzeEverything();
+    return true;
+  }
+  private dirOfLink(l: { rootPath: string; relativePath: string }) { return l.relativePath ? path.join(l.rootPath, ...l.relativePath.split("/")) : l.rootPath; }
 
   async syncNode(id: string) {
     const n = this.graph.get(id);

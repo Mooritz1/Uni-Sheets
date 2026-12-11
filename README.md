@@ -58,6 +58,9 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Lernkarten** | Karten aus Begriffen und benannten Formeln, Wiederholung nach dem Leitner-System (1/3/7/16/35 Tage) |
 | **Learning Timer** | Frei wählbare Lern- und Pausenzeit, optional lange Pause, Signal visuell (Fenster hellt auf), akustisch oder audiovisuell, kompakte Anzeige mit Pause/Play/Skip |
 | **Einstellungen** | Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
+| **Übertragen** | Einstellungen › „Übertragen“: kompakte `.unisheets`-Datei mit Aufbau, Lernstand, Planung, Klausurterminen und Einstellungen, in beide Richtungen zwischen macOS und Windows. Beim Import wählst du die passenden Ordner auf dem neuen Rechner, vorher wird eine Sicherung angelegt. Ohne Pfade und ohne Dateiinhalte, Analysen werden neu erzeugt ([Format](docs/transfer-format.md)) |
+| **Fenster (macOS)** | Das Schließen des Fensters beendet die App nicht (Beenden mit ⌘Q, Dock-Klick öffnet das Fenster wieder). Windows beendet sich beim Schließen, wie dort üblich |
+| **Vorschläge** | Einstellungen › „Verbesserung vorschlagen“ öffnet das GitHub-Formular. Vorschläge werden vor jedem Release durchgesehen und fließen in die nächsten Builds ein (siehe unten) |
 | **Fehlerberichte** | Bei Fehlern fragt die App, ob ein **anonymer** Bericht erstellt werden soll (ohne Pfade, Dateinamen, Modulnamen, E-Mail-Adressen). Er öffnet sich als vorbefülltes GitHub-Ticket oder wird als Datei gespeichert. Es wird nie automatisch etwas gesendet |
 | **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optionale Feinpolitur durch Apples lokales Modell (FoundationModels), Export direkt in den Apple Kalender |
 
@@ -71,6 +74,13 @@ Alle Nutzerdaten (Bubble-Graph, Verknüpfungen, Analyse-Indizes, Lernfortschritt
 Uni-Sheets liest deine Uni-Ordner und verändert dort nur etwas, wenn du es selbst auslöst
 (zum Beispiel Dateien einem Termin zuordnen, mit „Rückgängig“). Das Repository enthält keine Nutzerdaten;
 `.gitignore` schließt Datenbanken, Verknüpfungen, Indizes und Dokumente aus.
+
+## Verbesserungen vorschlagen
+
+Du hast eine Idee oder einen Fehler gefunden? Öffne ein [Ticket mit der Vorlage „Verbesserungsvorschlag“](../../issues/new?template=verbesserungsvorschlag.yml)
+(in der App unter Einstellungen › „Verbesserung vorschlagen“). Bitte keine persönlichen Daten oder Uni-Unterlagen eintragen, das Repository ist öffentlich.
+Vorschläge werden vor jedem Release durchgesehen, für macOS **und** Windows umgesetzt oder mit Begründung beantwortet und erscheinen danach in den Release Notes
+unter „Vorschläge aus der Community“. Der Ablauf steht in [AGENTS.md](AGENTS.md#9-verbesserungsvorschläge-aus-der-community).
 
 ## Selbst bauen
 
