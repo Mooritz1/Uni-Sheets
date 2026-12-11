@@ -60,6 +60,17 @@ struct BubbleGraph: Codable, Sendable, Equatable {
         root.childIDs.lazy.compactMap { nodes[$0] }.first { $0.kind == kind }
     }
 
+    /// Lernkarten-Bubble ein- oder ausschalten (optionale Systembubble unter der Wurzel).
+    mutating func setFlashcardsEnabled(_ enabled: Bool) {
+        let existing = systemNode(.flashcards)
+        if enabled, existing == nil {
+            insert(BubbleNode(title: "Lernkarten", kind: .flashcards), under: rootID)
+        } else if !enabled, let node = existing {
+            nodes[rootID]?.childIDs.removeAll { $0 == node.id }
+            nodes[node.id] = nil
+        }
+    }
+
     /// Kinder in gespeicherter Reihenfolge.
     func children(of id: UUID) -> [BubbleNode] {
         nodes[id]?.childIDs.compactMap { nodes[$0] } ?? []

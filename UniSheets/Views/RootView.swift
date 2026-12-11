@@ -105,6 +105,8 @@ struct RootView: View {
                     .padding(.bottom, Theme.Spacing.xl)
                     .frame(maxWidth: .infinity)
             }
+        case .flashcards:
+            FlashcardsView()
         case .module:
             ModuleView(node: node)
         case .file:

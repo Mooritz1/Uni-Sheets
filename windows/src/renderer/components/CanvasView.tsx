@@ -214,12 +214,15 @@ export function CanvasView() {
     const docs = items.find((i) => i.main);
     if (!docs?.id) return;
     const node = app.node(docs.id)!;
+    const hasCards = items.some((i) => i.kind === "flashcards");
     showMenu(e, [
       { label: "Neue Bubble (virtuell) …", onClick: async () => { const t = await promptText("Neue Bubble", "", "Name", "Anlegen"); if (t) await api.addBubble(node.id, t); } },
       { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(node.id, "folder") },
       { sep: true },
       { label: node.link ? "Uni-Ordner wechseln …" : "Uni-Ordner verknüpfen …", onClick: () => void api.linkFolder(node.id, true) },
       ...(detachableRoots(node, app.children(node.id)).length ? [{ label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) }] : []),
+      { sep: true },
+      { label: `${hasCards ? "☑" : "☐"} Lernkarten`, onClick: () => void api.setFlashcardsEnabled(!hasCards) },
       { sep: true },
       { label: "Alle Bubbles zeigen", onClick: fitAll },
       { label: "Zoom auf 100 %", onClick: () => setView(IDENTITY) },
@@ -234,7 +237,7 @@ export function CanvasView() {
         style={{ width: i.r * 2, height: i.r * 2, fontSize: i.main ? 18 : i.kind === "settings" ? 10.5 : i.r < 45 ? 12 : 14, padding: i.kind === "settings" ? 4 : undefined }}
         onPointerDown={(e) => onDown(e, i)} onPointerMove={onMove} onPointerUp={(e) => onUp(e, i)}
         onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id), hidden: app.hiddenChildren(n.id) })); }}>
-        <div className="label">{i.kind === "timer" ? "⏱ Timer" : i.kind === "settings" ? "⚙ Einstellungen" : i.title}</div>
+        <div className="label">{i.kind === "timer" ? "⏱ Timer" : i.kind === "settings" ? "⚙ Einstellungen" : i.kind === "flashcards" ? "🗂 Lernkarten" : i.title}</div>
         {i.sub && <div className="sub">{i.sub}</div>}
         {app.scanning.includes(i.id ?? "") && <div className="sub">synchronisiert …</div>}
       </div>

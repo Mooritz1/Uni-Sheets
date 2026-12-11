@@ -45,8 +45,6 @@ struct StudyGuideView: View {
     // MARK: Gliederung
 
     private func navigation(_ guide: StudyGuide) -> some View {
-        let progress = model.study.progress(for: moduleID)
-        let due = StudyGuide.dueCards(guide.flashcards, progress: progress, at: Date()).count
         return VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -70,7 +68,6 @@ struct StudyGuideView: View {
                                isSelected: page == .practice) { page = .practice }
                     }
                     NavRow(title: "Lernkarten", systemImage: "rectangle.on.rectangle.angled",
-                           count: due > 0 ? due : nil, countLabel: "fällig",
                            isSelected: page == .flashcards) { page = .flashcards }
                 }
                 .padding(Theme.Spacing.xs)
@@ -189,8 +186,10 @@ private struct OverviewPage: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
-                let due = StudyGuide.dueCards(guide.flashcards, progress: progress, at: Date()).count
-                Text(due > 0 ? "\(due) Lernkarten fällig" : "Keine Lernkarten fällig")
+                let cardStore = model.flashcards.store
+                let moduleDue = cardStore.decks.first { $0.moduleID == moduleID.uuidString.lowercased() }
+                    .map { cardStore.counts($0.id, now: Flash.nowMs(), tzMin: model.flashcards.tzMin).due } ?? 0
+                Text(moduleDue > 0 ? "\(moduleDue) Lernkarten fällig" : "Keine Lernkarten fällig")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -538,174 +537,83 @@ private struct PracticePage: View {
     }
 }
 
-// MARK: - Lernkarten (Leitner)
+// MARK: - Lernkarten (Stapel dieses Moduls)
 
+/// Karten-Seite des Lernzettels: Vorschläge aus den Unterlagen (nach Qualitätsfilter) in den Modul-Stapel des
+/// Lernkarten-Bereichs übernehmen; gelernt wird dort wie in Anki.
 private struct FlashcardPage: View {
     let moduleID: UUID
     let guide: StudyGuide
     var onOpen: (UUID, Int, UUID?) -> Void
     @Environment(AppModel.self) private var model
-    @Environment(\.themeContext) private var theme
-    @State private var revealed = false
-    @State private var practiceAll = false
-    @State private var session: [String] = []
+    @State private var message: String?
 
     var body: some View {
-        let progress = model.study.progress(for: moduleID)
-        let due = StudyGuide.dueCards(guide.flashcards, progress: progress, at: Date())
-        let pool = practiceAll ? guide.flashcards : due
-        let current = pool.first { !session.contains($0.id) } ?? (practiceAll ? nil : pool.first)
-        VStack(spacing: Theme.Spacing.l) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Lernkarten").font(.system(size: 19, weight: .semibold))
-                    Text("\(guide.flashcards.count) Karten · \(due.count) fällig · Begriffe und benannte Formeln aus deinen Unterlagen")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("Alle üben", isOn: $practiceAll)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.system(size: 11.5))
-                    .onChange(of: practiceAll) { _, _ in session = []; revealed = false }
-                Menu {
-                    Button("Lernstand der Karten zurücksetzen", role: .destructive) { model.study.resetCards(in: moduleID) }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            }
-            BoxStrip(cards: guide.flashcards, progress: progress)
-
-            if guide.flashcards.isEmpty {
-                EmptyHint(text: "Lernkarten entstehen automatisch aus erkannten Begriffen und benannten Formeln.")
-                Spacer()
-            } else if let card = current {
-                Spacer(minLength: 0)
-                CardFace(card: card, revealed: revealed) { revealed = true }
-                    .frame(maxWidth: 560)
-                    .id(card.id)
-                    .transition(.opacity)
-                HStack(spacing: Theme.Spacing.s) {
-                    if revealed {
-                        Button { answer(card, knewIt: false) } label: { Text("Nochmal").frame(minWidth: 110) }
-                            .keyboardShortcut("1", modifiers: [])
-                        Button { answer(card, knewIt: true) } label: { Text("Gewusst").frame(minWidth: 110) }
-                            .keyboardShortcut("2", modifiers: [])
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        Button { revealed = true } label: { Text("Aufdecken").frame(minWidth: 140) }
-                            .keyboardShortcut(.space, modifiers: [])
-                    }
-                    Button { onOpen(card.documentID, card.pageIndex, nil) } label: {
-                        Label("Quelle", systemImage: "doc.text.magnifyingglass")
-                    }
-                    .buttonStyle(.plain)
+        let key = moduleID.uuidString.lowercased()
+        let suggestions = CardQuality.suggestions(from: guide, moduleID: key)
+        let store = model.flashcards.store
+        let deck = store.decks.first { $0.moduleID == key }
+        let counts = deck.map { store.counts($0.id, now: Flash.nowMs(), tzMin: model.flashcards.tzMin) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Spacing.m) {
+                Text("Lernkarten").font(.system(size: 22, weight: .semibold))
+                Text("\(suggestions.count) Kartenvorschläge aus deinen Unterlagen: Begriffe mit vollständiger Erklärung und benannte Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernt wird im Bereich „Lernkarten“ wie in Anki (Nochmal, Schwer, Gut, Leicht).")
                     .foregroundStyle(.secondary)
-                    .help("\(card.source), S. \(card.pageIndex + 1)")
+                if let counts, let deck {
+                    Text("Stapel „\(deck.title)“: \(counts.total) Karten · \(counts.new) neu · \(counts.learning) lernen · \(counts.review) fällig")
+                        .font(.system(size: 13, weight: .medium))
                 }
-                .controlSize(.large)
-                Text(revealed ? "Tasten: 1 = Nochmal, 2 = Gewusst" : "Leertaste = Aufdecken")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                Spacer(minLength: 0)
-            } else {
-                Spacer()
-                VStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle").font(.system(size: 28)).foregroundStyle(.secondary)
-                    Text("Alles wiederholt").font(.system(size: 15, weight: .semibold))
-                    Text("Die nächsten Karten werden nach dem Leitner-System wieder fällig.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                HStack {
+                    Button(deck == nil ? "In Lernkarten übernehmen" : "Stapel aktualisieren") { adopt(key: key, suggestions: suggestions) }
+                        .buttonStyle(.borderedProminent).disabled(suggestions.isEmpty)
+                    if deck != nil {
+                        Button("Lernkarten öffnen") { openCards() }
+                    }
                 }
-                Spacer()
-            }
-        }
-        .padding(Theme.Spacing.l)
-        .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: revealed)
-    }
-
-    private func answer(_ card: StudyGuide.Flashcard, knewIt: Bool) {
-        model.study.review(card: card.id, knewIt: knewIt, in: moduleID)
-        session.append(card.id)
-        revealed = false
-    }
-}
-
-private struct CardFace: View {
-    let card: StudyGuide.Flashcard
-    let revealed: Bool
-    var onReveal: () -> Void
-    @Environment(\.themeContext) private var theme
-
-    var body: some View {
-        VStack(spacing: Theme.Spacing.m) {
-            Text(card.kind == .definition ? "BEGRIFF" : "FORMEL")
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(.tertiary)
-            Text(card.front)
-                .font(.system(size: 22, weight: .semibold))
-                .multilineTextAlignment(.center)
-            if revealed {
-                Rectangle().fill(.primary.opacity(theme.hairline)).frame(height: 0.75)
-                Text(card.back)
-                    .font(card.kind == .formula ? .system(size: 18, design: .serif).italic() : .system(size: 14))
-                    .lineSpacing(3)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                if let detail = card.detail {
-                    Text(detail)
-                        .font(.system(size: 12))
+                if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
+                if suggestions.isEmpty {
+                    Text("Keine Vorschläge – es wurden keine Begriffe mit Erklärung oder benannten Formeln erkannt. Eigene Karten legst du im Bereich „Lernkarten“ an.")
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                } else {
+                    CardSection(title: "Vorschau") {
+                        ForEach(Array(suggestions.prefix(8).enumerated()), id: \.offset) { _, sg in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sg.front).font(.system(size: 13, weight: .semibold))
+                                Text(sg.back).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
                 }
-                Text("\(card.source) · S. \(card.pageIndex + 1)")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
             }
-        }
-        .padding(Theme.Spacing.xl)
-        .frame(maxWidth: .infinity, minHeight: 220)
-        .glassSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .softHalo(Theme.Halo.lifted)
-        .contentShape(Rectangle())
-        .onTapGesture { if !revealed { onReveal() } }
-    }
-}
-
-/// Verteilung der Karten auf die Leitner-Fächer.
-private struct BoxStrip: View {
-    let cards: [StudyGuide.Flashcard]
-    let progress: StudyProgress
-    @Environment(\.themeContext) private var theme
-
-    var body: some View {
-        let counts = (0..<CardState.intervals.count).map { box in
-            cards.filter { (progress.cards[$0.id]?.box ?? 0) == box && (box > 0 || progress.cards[$0.id] != nil) }.count
-        }
-        let fresh = cards.filter { progress.cards[$0.id] == nil }.count
-        HStack(spacing: 6) {
-            BoxCell(title: "Neu", count: fresh)
-            ForEach(0..<counts.count, id: \.self) { box in
-                BoxCell(title: box == 0 ? "Fach 0" : "Fach \(box)", count: counts[box])
-            }
-        }
-    }
-
-    private struct BoxCell: View {
-        let title: String
-        let count: Int
-        @Environment(\.themeContext) private var theme
-        var body: some View {
-            VStack(spacing: 2) {
-                Text("\(count)").font(.system(size: 13, weight: .semibold).monospacedDigit())
-                Text(title).font(.system(size: 9.5)).foregroundStyle(.tertiary)
-            }
+            .padding(Theme.Spacing.l)
+            .frame(maxWidth: 720, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(.primary.opacity(theme.hairline), lineWidth: 0.75))
         }
+    }
+
+    private func adopt(key: String, suggestions: [CardSuggestion]) {
+        let title = model.graph[moduleID]?.title ?? guide.moduleName
+        let parent = model.graph[moduleID]?.parentID.flatMap { model.graph[$0] }
+        let now = model.flashcards.nowMs
+        var result: (deckID: String, added: Int, removed: Int) = ("", 0, 0)
+        model.flashcards.update { s in
+            var parentID: String?
+            if let p = parent, p.kind == .semester || p.kind == .folder {
+                if let grp = s.decks.first(where: { $0.kind == .group && $0.title == p.title && $0.parentID == nil }) {
+                    parentID = grp.id
+                } else {
+                    parentID = s.createDeck(title: p.title, kind: .group, now: now).id
+                }
+            }
+            result = s.syncModuleDeck(moduleID: key, title: title, parentID: parentID, suggestions: suggestions, now: now)
+        }
+        message = "\(result.added) Karten ergänzt" + (result.removed > 0 ? ", \(result.removed) veraltete entfernt" : "") + "."
+    }
+
+    private func openCards() {
+        if model.graph.systemNode(.flashcards) == nil { model.setFlashcardsEnabled(true) }
+        if let node = model.graph.systemNode(.flashcards) { model.open(node.id) }
     }
 }
 

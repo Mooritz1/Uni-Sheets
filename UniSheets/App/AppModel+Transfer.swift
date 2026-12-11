@@ -27,8 +27,9 @@ extension AppModel {
             }
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        let file = TransferFile.build(graph: graph, settings: settings, rootNames: rootNames, indexes: indexes,
+        var file = TransferFile.build(graph: graph, settings: settings, rootNames: rootNames, indexes: indexes,
                                       progress: progress, plans: plans, appVersion: version)
+        file.flashcards = flashcards.transferable()
         let panel = NSSavePanel()
         panel.title = "Uni-Sheets-Übertragungsdatei speichern"
         panel.nameFieldStringValue = "Uni-Sheets.\(TransferFile.fileExtension)"
@@ -92,6 +93,7 @@ extension AppModel {
             if let mode = module.mode.flatMap(ModuleMode.init(rawValue:)) { await analysis.setMode(mode, for: id) }
             if let exam = module.examDate { await analysis.setExamDate(exam, for: id) }
         }
+        if let cards = file.flashcards { flashcards.replace(cards) }
         ErrorReporter.shared.log("INFO", "Übertragungsdatei importiert: \(file.nodes.count) Bubbles, \(file.modules.count) Module")
         await flush()
         for node in graph.allNodes where node.autoSyncEnabled && node.link?.target == .folder {
@@ -106,7 +108,7 @@ extension AppModel {
         let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
         let target = paths.base.appending(path: "Backups/vor-import-\(stamp)", directoryHint: .isDirectory)
         try? fm.createDirectory(at: target, withIntermediateDirectories: true)
-        for url in [paths.graphFile, paths.settingsFile, paths.detachedFile, paths.plansDirectory, paths.progressDirectory, paths.indexesDirectory]
+        for url in [paths.graphFile, paths.settingsFile, paths.flashcardsFile, paths.detachedFile, paths.plansDirectory, paths.progressDirectory, paths.indexesDirectory]
         where fm.fileExists(atPath: url.path(percentEncoded: false)) {
             try? fm.copyItem(at: url, to: target.appending(path: url.lastPathComponent))
         }

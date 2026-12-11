@@ -1,4 +1,5 @@
 import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, ModuleEvent, ModuleIndex, ModulePlan, StudyProgress } from "../core/types";
+import type { FlashStore } from "../core/cards";
 import type { StudyGuide } from "../core/studyguide";
 
 export interface AppState {
@@ -74,6 +75,15 @@ export interface Api {
   // Lernfortschritt
   getProgress(moduleID: string): Promise<StudyProgress>;
   saveProgress(p: StudyProgress): Promise<void>;
+  // Lernkarten
+  getCards(): Promise<FlashStore>;
+  saveCards(s: FlashStore): Promise<void>;
+  setFlashcardsEnabled(enabled: boolean): Promise<void>;
+  /** Textdatei wählen (Anki-Export, CSV, KI-Antwort) und lesen. */
+  readTextFile(title: string): Promise<{ name: string; text: string } | null>;
+  saveTextFile(title: string, defaultName: string, content: string, ext: string): Promise<boolean>;
+  /** Lesezeichen des Modul-Viewers (`marks.json`, siehe PROGRESS.md › Übergaben); leer, solange keine existieren. */
+  getBookmarks(): Promise<unknown[]>;
   // Berichte
   reportProblem(title: string, message: string, stack?: string): Promise<void>;
   openExternal(url: string): Promise<void>;
@@ -85,7 +95,8 @@ export type AppEvent =
   | { type: "phase"; moduleID: string; phase: AnalysisPhase | null; overall: AppState["overall"] }
   | { type: "index"; moduleID: string }
   | { type: "scanning"; ids: string[] }
+  | { type: "cards" }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal"];
 export type _Unused = ModuleEvent;

@@ -10,6 +10,8 @@ enum BubbleKind: String, Codable, Sendable, CaseIterable {
     case documents
     /// Systembubble „App-Einstellungen“ (unten links).
     case settings
+    /// Systembubble „Lernkarten“ (optional, per Rechtsklick auf dem Start-Canvas ein-/ausschaltbar).
+    case flashcards
     /// Gruppierender Ordner (z. B. „Inhalt“, „Praxissemester“, „Sonstiges“).
     case folder
     /// Semester-Ebene (z. B. „5. Semester“) – zeigt Module im 5er-Raster.
@@ -22,7 +24,7 @@ enum BubbleKind: String, Codable, Sendable, CaseIterable {
     /// Systembubbles dürfen nicht gelöscht oder umgehängt werden.
     var isSystem: Bool {
         switch self {
-        case .root, .timer, .documents, .settings: true
+        case .root, .timer, .documents, .settings, .flashcards: true
         default: false
         }
     }

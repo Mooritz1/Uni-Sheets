@@ -13,10 +13,12 @@ export function buildScene(nodes: Record<string, BubbleNode>, rootID: string, se
   const items: SceneItem[] = [];
   if (!docs) return items;
   const timer = root.childIDs.map((c) => nodes[c]).find((n) => n?.kind === "timer");
+  const cardsNode = root.childIDs.map((c) => nodes[c]).find((n) => n?.kind === "flashcards");
   const sets = root.childIDs.map((c) => nodes[c]).find((n) => n?.kind === "settings");
   items.push({ key: docs.id, id: docs.id, title: docs.title, kind: "documents", parentKey: null, r: 92, main: true, missing: docs.isMissing, canvasPosition: docs.canvasPosition, seed: hash(docs.id) });
   if (timer) items.push({ key: timer.id, id: timer.id, title: timer.title, kind: "timer", parentKey: null, r: 40, fixed: { x: 74, y: 48 }, canvasPosition: null, seed: hash(timer.id) });
   if (sets) items.push({ key: sets.id, id: sets.id, title: sets.title, kind: "settings", parentKey: null, r: 46, canvasPosition: null, fixed: { x: 70, y: -70 }, seed: hash(sets.id) });
+  if (cardsNode) items.push({ key: cardsNode.id, id: cardsNode.id, title: cardsNode.title, kind: "flashcards", parentKey: null, r: 46, canvasPosition: null, fixed: { x: 190, y: -70 }, seed: hash(cardsNode.id) });
   const visible = (n: BubbleNode, parentVisible: boolean): boolean => n.showsOnCanvas ?? (parentVisible && !isHiddenByDefault(n));
   const walk = (parentKey: string, parentID: string, parentIsDocs: boolean) => {
     for (const cid of nodes[parentID].childIDs) {
