@@ -21,6 +21,7 @@ interface Ctx {
   nav: Nav;
   open(id: string, origin?: { x: number; y: number }): void;
   back(): void;
+  canBack: boolean;
   node(id: string | null | undefined): BubbleNode | undefined;
   path(id: string): BubbleNode[];
   children(id: string): BubbleNode[];
@@ -141,7 +142,7 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
   if (!state || !stack.length) return null;
   const value: Ctx = {
     ready: true, nodes, rootID: state.graph.rootID, settings, phases: state.phases, scanning: state.scanning, overall: state.overall, version: state.version,
-    nav: stack[stack.length - 1], open, back, node, path, children,
+    nav: stack[stack.length - 1], open, back, canBack: stack.length > 1, node, path, children,
     updateSettings: (p) => { void api.updateSettings(p); }, timer, timerCtl, flash, toast, toasts, indexVersion,
     alert: alertState, dismissAlert: () => setAlert(null),
   };
