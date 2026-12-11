@@ -76,10 +76,18 @@ export class BubbleGraph {
     this.nodes[newParent].childIDs.push(id);
   }
 
+  get flashcardsNode(): BubbleNode | undefined { return Object.values(this.nodes).find((n) => n.kind === "flashcards"); }
+  /** Lernkarten-Bubble ein- bzw. ausschalten (Rechtsklick auf dem Start-Canvas). */
+  setFlashcardsEnabled(enabled: boolean): void {
+    const ex = this.flashcardsNode;
+    if (enabled && !ex) { const root = this.nodes[this.rootID]; const nn = makeNode({ title: "Lernkarten", kind: "flashcards", parentID: root.id }); this.nodes[nn.id] = nn; root.childIDs.push(nn.id); }
+    if (!enabled && ex) { const root = this.nodes[this.rootID]; root.childIDs = root.childIDs.filter((c) => c !== ex.id); delete this.nodes[ex.id]; }
+  }
+
   /** Entfernt den Knoten samt Unterbaum; liefert alle entfernten IDs. System-Knoten bleiben. */
   remove(id: string): string[] {
     const n = this.nodes[id];
-    if (!n || n.id === this.rootID || n.kind === "documents" || n.kind === "timer" || n.kind === "settings") return [];
+    if (!n || n.id === this.rootID || n.kind === "documents" || n.kind === "timer" || n.kind === "settings" || n.kind === "flashcards") return [];
     const removed: string[] = [];
     const walk = (nid: string) => { const x = this.nodes[nid]; if (!x) return; x.childIDs.forEach(walk); removed.push(nid); delete this.nodes[nid]; };
     if (n.parentID) { const p = this.nodes[n.parentID]; if (p) p.childIDs = p.childIDs.filter((c) => c !== id); }

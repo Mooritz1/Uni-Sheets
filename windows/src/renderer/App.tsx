@@ -8,6 +8,7 @@ import { ModuleView } from "./components/ModuleView";
 import { SettingsView } from "./components/SettingsView";
 import { TimerOptionsView, TimerPill } from "./components/Timer";
 import { UIHost } from "./ui";
+import { CardsView } from "./components/cards/CardsView";
 
 function Breadcrumbs() {
   const app = useApp();
@@ -32,6 +33,7 @@ function CurrentView() {
     case "root": return <CanvasView />;
     case "timer": return <TimerOptionsView />;
     case "settings": return <SettingsView />;
+    case "flashcards": return <CardsView />;
     case "module": return <ModuleView id={n.id} />;
     case "file": return <FileView id={n.id} />;
     default: return <GridView id={n.id} />;
