@@ -124,6 +124,8 @@ struct LectureGroup: Identifiable, Codable, Sendable, Hashable {
     var documentIDs: [UUID]
     /// Art des Abschnitts (Vorlesung, Übungen, Altklausuren, …). `nil` = Vorlesung/Themengruppe.
     var kind: DocumentKind? = nil
+    /// Nur Anzeige: selbst angelegter Abschnitt (darf leer sein, wird nie im Index gespeichert).
+    var isCustom: Bool? = nil
 }
 
 /// Klausurtermin eines Moduls.

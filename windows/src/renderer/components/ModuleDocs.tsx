@@ -4,6 +4,7 @@ import { type OutlineRow, flattenTopic, numbered, sections, topicContaining } fr
 import { api } from "../lib/bridge";
 import { useApp } from "../store";
 import { PdfViewer, clampZoom, type CommentDraft, type ContextInfo, type PageJump, type Tool } from "./PdfViewer";
+import { addCustomSection, hideDocument, hiddenItems, moveDocument, moveSection, removeSection, renameDocument, renameSection, resetOrder, resolvedSections, restoreDocument, restoreSection, shiftDocument, shiftSection, emptyLayout, isEmptyLayout, type ModuleLayout } from "../../core/layout";
 import { applyAnnotations, countIn, docOf, newID, nowISO, topicKey, topicRange, type Handnote, type MarkColor } from "../../core/annotations";
 import type { AnnotationsHandle } from "../lib/useAnnotations";
 import { HandnotePanel } from "./HandnotePanel";
@@ -68,6 +69,8 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
   const [cardFrac, setCardFrac] = useState(app.settings.moduleCardFraction);
   const [sortMenu, setSortMenu] = useState(false);
   const pendingJump = useRef<number | null>(null);
+  const dragRef = useRef<{ kind: "doc" | "sec"; id: string } | null>(null);
+  const [dropMark, setDropMark] = useState<{ key: string; pos: "before" | "after" | "into" } | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const secs = useMemo(() => (index ? sections(index, filter) : []), [index, filter]);
   const doc = index?.documents.find((d) => d.id === docID) ?? null;
@@ -206,7 +209,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
     const docRel = index?.documents.find((d) => d.id === r.documentID)?.relativePath; if (!docRel) return;
     const d = docOf(ann.ann, docRel);
     if (r.kind === "document") {
-      showMenu(e, [{ label: `Abschnitt auf Seite ${page + 1} anlegen …`, onClick: () => void addSection(docRel, page), disabled: r.documentID !== docID }]);
+      showMenu(e, [...docItems(docRel), { sep: true }, { label: `Abschnitt auf Seite ${page + 1} anlegen …`, onClick: () => void addSection(docRel, page), disabled: r.documentID !== docID }]);
       return;
     }
     const id = r.topicID!, isCustom = d.customTopics.some((c) => c.id === id);
@@ -224,6 +227,89 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
       { label: isCustom ? "Abschnitt löschen" : "Aus der Liste ausblenden", onClick: () => removeTopic(docRel, id) },
     ]);
   };
+
+  // ----- Anordnung der Seitenleiste: Dateien/Abschnitte verschieben, umbenennen, entfernen -----
+  const layout = ann.ann.layout;
+  const hidden = useMemo(() => (rawIndex ? hiddenItems(rawIndex, layout) : { documents: [], sections: [] }), [rawIndex, layout]);
+  const L = (fn: (l: ModuleLayout | undefined) => ModuleLayout) => ann.changeLayout(fn);
+  const secInfo = useMemo(() => (index ? resolvedSections(index) : []), [index]);
+  const pathOf = (documentID: string) => index?.documents.find((d) => d.id === documentID)?.relativePath;
+  const docTitleOf = (p: string) => { const d = index?.documents.find((x) => x.relativePath === p); return d ? (d.displayTitle?.trim() || d.title || p) : p; };
+  const sectionOfPath = (p: string) => secInfo.find((x) => x.paths.includes(p));
+  const renameDoc = async (p: string) => {
+    const v = await promptText("Datei umbenennen", docTitleOf(p), "Titel in der Zusammenfassung (leer = Originaltitel)", "Speichern");
+    if (v !== null) L((l) => renameDocument(l, p, v));
+  };
+  const moveDocTo = (p: string, sectionID: string) => { if (index) L((l) => moveDocument(l, index, p, sectionID, null)); };
+  const moveDocToNew = async (p: string) => {
+    if (!index) return;
+    const v = await promptText("Neuer Abschnitt", "", "Titel des Abschnitts", "Anlegen");
+    if (!v?.trim()) return;
+    L((l) => { const r = addCustomSection(l, index, v); return moveDocument(r.layout, applyAnnotations(rawIndex!, { ...ann.ann, layout: r.layout }), p, r.id, null); });
+  };
+  const docItems = (p: string) => {
+    const cur = sectionOfPath(p);
+    const targets = secInfo.filter((x) => x.id !== cur?.id).slice(0, 14);
+    return [
+      { label: "Datei umbenennen …", onClick: () => void renameDoc(p) },
+      { label: "Nach oben", onClick: () => index && L((l) => shiftDocument(l, index, p, -1)), disabled: !cur || cur.paths.indexOf(p) <= 0 },
+      { label: "Nach unten", onClick: () => index && L((l) => shiftDocument(l, index, p, 1)), disabled: !cur || cur.paths.indexOf(p) >= cur.paths.length - 1 },
+      { sep: true },
+      ...targets.map((t) => ({ label: `Verschieben nach „${numbered(t.title, t.number)}“`, onClick: () => moveDocTo(p, t.id) })),
+      { label: "In neuen Abschnitt verschieben …", onClick: () => void moveDocToNew(p) },
+      { sep: true },
+      { label: "Aus der Zusammenfassung entfernen", onClick: () => L((l) => hideDocument(l, p)) },
+    ];
+  };
+  const newSection = async (beforeID: string | null = null) => {
+    if (!index) return;
+    const v = await promptText("Neuer Abschnitt", "", "Titel (z. B. „Praktikum“ oder „Altklausuren“)", "Anlegen");
+    if (v?.trim()) L((l) => addCustomSection(l, index, v, beforeID).layout);
+  };
+  const sectionMenu = (e: React.MouseEvent, id: string) => {
+    const info = secInfo.find((x) => x.id === id.toLowerCase()); if (!info || !index) return;
+    const single = info.paths.length === 1 && !info.kind ? info.paths[0] : null;
+    const pos = secInfo.findIndex((x) => x.id === info.id);
+    showMenu(e, [
+      { label: "Abschnitt umbenennen …", onClick: async () => { const v = await promptText("Abschnitt umbenennen", info.title, "Neuer Titel (leer = Originaltitel)", "Speichern"); if (v !== null) L((l) => renameSection(l, info.id, v)); } },
+      { label: "Nach oben", onClick: () => L((l) => shiftSection(l, index, info.id, -1)), disabled: pos <= 0 },
+      { label: "Nach unten", onClick: () => L((l) => shiftSection(l, index, info.id, 1)), disabled: pos >= secInfo.length - 1 },
+      { label: "Neuen Abschnitt davor anlegen …", onClick: () => void newSection(info.id) },
+      ...(single ? [{ sep: true }, ...docItems(single)] : []),
+      { sep: true },
+      { label: info.custom ? "Abschnitt löschen" : "Abschnitt aus der Zusammenfassung entfernen", onClick: () => L((l) => removeSection(l, info.id)) },
+    ]);
+  };
+  const markFor = (e: React.DragEvent, key: string, allowInto: boolean) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const f = (e.clientY - r.top) / Math.max(1, r.height);
+    const pos = allowInto && f > 0.3 && f < 0.7 ? "into" : f < 0.5 ? "before" : "after";
+    setDropMark((m) => (m?.key === key && m.pos === pos ? m : { key, pos }));
+    return pos;
+  };
+  const dropClass = (key: string) => (dropMark?.key === key ? ` drop-${dropMark.pos}` : "");
+  const endDrag = () => { dragRef.current = null; setDropMark(null); };
+  const dropOnSection = (e: React.DragEvent, id: string) => {
+    e.preventDefault(); const d = dragRef.current; const pos = dropMark?.pos ?? "into"; endDrag();
+    if (!d || !index) return;
+    const key = id.toLowerCase();
+    if (d.kind === "sec") {
+      if (d.id === key) return;
+      const i = secInfo.findIndex((x) => x.id === key);
+      const beforeID = pos === "after" ? (secInfo[i + 1]?.id ?? null) : key;
+      if (beforeID === d.id) return;
+      L((l) => moveSection(l, index, d.id, beforeID));
+    } else if (sectionOfPath(d.id)?.id !== key) moveDocTo(d.id, key);
+    else { const info = secInfo.find((x) => x.id === key)!; L((l) => moveDocument(l, index, d.id, key, pos === "before" ? info.paths[0] ?? null : null)); }
+  };
+  const dropOnDoc = (e: React.DragEvent, targetPath: string) => {
+    e.preventDefault(); const d = dragRef.current; const pos = dropMark?.pos ?? "before"; endDrag();
+    if (!d || d.kind !== "doc" || !index || d.id === targetPath) return;
+    const sec = sectionOfPath(targetPath); if (!sec) return;
+    const i = sec.paths.indexOf(targetPath);
+    const before = pos === "after" ? (sec.paths.slice(i + 1).find((p) => p !== d.id) ?? null) : targetPath;
+    L((l) => moveDocument(l, index, d.id, sec.id, before));
+  };
   const hiddenCount = dAnn.hiddenTopics.length, renamedCount = Object.keys(dAnn.topicTitles).length + dAnn.customTopics.length;
   const markerFor = (r: OutlineRow): string => {
     const d = index?.documents.find((x) => x.id === r.documentID); if (!d) return "";
@@ -240,7 +326,13 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
     const closed = collapsed.has(key);
     return (
       <div key={key}>
-        <div className={`row-item ${selected ? "sel" : ""}`} style={{ paddingLeft: 8 + depth * 14 }}
+        <div className={`row-item ${selected ? "sel" : ""}${r.kind === "document" ? dropClass(`d:${pathOf(r.documentID)}`) : ""}`} style={{ paddingLeft: 8 + depth * 14 }}
+          draggable={r.kind === "document"}
+          onDragStart={(e) => { const p = pathOf(r.documentID); if (r.kind !== "document" || !p) return; dragRef.current = { kind: "doc", id: p }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p); }}
+          onDragOver={(e) => { const p = pathOf(r.documentID); if (r.kind === "document" && p && dragRef.current?.kind === "doc" && dragRef.current.id !== p) { e.preventDefault(); markFor(e, `d:${p}`, false); } }}
+          onDragLeave={() => setDropMark(null)}
+          onDrop={(e) => { const p = pathOf(r.documentID); if (r.kind === "document" && p) dropOnDoc(e, p); }}
+          onDragEnd={endDrag}
           onClick={() => goto(r.documentID, r.kind === "topic" ? r.pageIndex : null, r.topicID ?? null)}
           onDoubleClick={() => r.kind === "topic" && void renameTopic(index!.documents.find((d) => d.id === r.documentID)!.relativePath, r.topicID!, r.title)}
           onContextMenu={(e) => rowMenu(e, r)} title={r.kind === "topic" ? "Doppelklick: umbenennen · Rechtsklick: weitere Optionen" : undefined}>
@@ -276,7 +368,15 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
               <div className="ctx" style={{ position: "absolute", right: 0, top: 34 }} onMouseLeave={() => setSortMenu(false)}>
                 {(["auto", "lectures", "topics"] as SortMode[]).map((m) => <button key={m} onClick={() => { setSortMenu(false); void api.setMode(moduleID, m === "auto" ? null : m === "lectures" ? "structured" : "unstructured"); }}>{m === "auto" ? `Automatisch (${index.mode === "structured" ? "Vorlesungen" : "Themen"})` : m === "lectures" ? "Nach Vorlesungen" : "Nach Themen"}{(m === "auto" ? !index.modeIsUserDefined : index.modeIsUserDefined && index.mode === (m === "lectures" ? "structured" : "unstructured")) ? " ✓" : ""}</button>)}
                 <hr />
-                <button disabled={!doc} onClick={() => { setSortMenu(false); if (doc) void addSection(doc.relativePath, page); }}>Abschnitt auf Seite {page + 1} anlegen …</button>
+                <button onClick={() => { setSortMenu(false); void newSection(); }}>Neuen Abschnitt anlegen …</button>
+                <button disabled={!layout || (!layout.sectionOrder.length && !Object.keys(layout.docOrder).length)} onClick={() => { setSortMenu(false); L((l) => resetOrder(l)); }}>Reihenfolge zurücksetzen</button>
+                {(hidden.documents.length > 0 || hidden.sections.length > 0) && <button onClick={() => { setSortMenu(false); showMenu({ clientX: window.innerWidth / 2 - 100, clientY: 120 }, [
+                  ...hidden.sections.map((h) => ({ label: `Abschnitt „${h.title}“ wieder einblenden`, onClick: () => L((l) => restoreSection(l, h.id)) })),
+                  ...hidden.documents.map((h) => ({ label: `„${h.title}“ wieder einblenden`, onClick: () => L((l) => restoreDocument(l, h.path)) })),
+                ]); }}>Entfernte Dateien & Abschnitte ({hidden.documents.length + hidden.sections.length}) …</button>}
+                {!isEmptyLayout(layout) && <button onClick={async () => { setSortMenu(false); if (await confirmDialog("Anordnung zurücksetzen?", "Verschiebungen, eigene Abschnitte, Umbenennungen und entfernte Dateien dieses Moduls werden zurückgesetzt. Die Dateien selbst bleiben unverändert.", "Zurücksetzen", true)) L(() => emptyLayout()); }}>Gesamte Anordnung zurücksetzen</button>}
+                <hr />
+                <button disabled={!doc} onClick={() => { setSortMenu(false); if (doc) void addSection(doc.relativePath, page); }}>Themen-Abschnitt auf Seite {page + 1} anlegen …</button>
                 {hiddenCount > 0 && <button onClick={() => { setSortMenu(false); ann.change(path, (x) => ({ ...x, hiddenTopics: [] })); }}>Ausgeblendete Abschnitte zeigen ({hiddenCount})</button>}
                 {renamedCount > 0 && <button onClick={async () => { setSortMenu(false); if (await confirmDialog("Eigene Titel zurücksetzen?", "Umbenennungen, ausgeblendete und selbst angelegte Abschnitte dieser Datei werden entfernt.", "Zurücksetzen", true)) ann.change(path, (x) => ({ ...x, topicTitles: {}, hiddenTopics: [], customTopics: [] })); }}>Eigene Titel dieser Datei zurücksetzen</button>}
                 <hr /><button onClick={() => { setSortMenu(false); void api.analyze(moduleID, true); }}>Neu analysieren</button>
@@ -287,7 +387,14 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
         <div className="scroll">
           {secs.map((s) => (
             <div key={s.id}>
-              <div className="sec-title" onClick={() => toggle(s.id)}><span style={{ width: 12, opacity: .6 }}>{collapsed.has(s.id) ? "▸" : "▾"}</span>{numbered(s.title, s.number)}</div>
+              <div className={`sec-title${dropClass(`s:${s.id.toLowerCase()}`)}`} draggable onClick={() => toggle(s.id)} onContextMenu={(e) => sectionMenu(e, s.id)}
+                title="Ziehen: Abschnitt verschieben · Datei hierher ziehen: in den Abschnitt · Rechtsklick: weitere Optionen"
+                onDragStart={(e) => { dragRef.current = { kind: "sec", id: s.id.toLowerCase() }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", s.title); }}
+                onDragOver={(e) => { if (dragRef.current) { e.preventDefault(); markFor(e, `s:${s.id.toLowerCase()}`, dragRef.current.kind === "doc"); } }}
+                onDragLeave={() => setDropMark(null)} onDrop={(e) => dropOnSection(e, s.id)} onDragEnd={endDrag}>
+                <span style={{ width: 12, opacity: .6 }}>{collapsed.has(s.id) ? "▸" : "▾"}</span>{numbered(s.title, s.number)}
+              </div>
+              {s.custom && !s.rows.length && <div className="muted small" style={{ padding: "2px 14px 6px 26px" }}>Leer – Dateien hierher ziehen.</div>}
               {!collapsed.has(s.id) && s.rows.map((r) => renderRow(r, 0))}
             </div>
           ))}

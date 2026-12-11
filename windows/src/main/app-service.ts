@@ -13,7 +13,7 @@ import { TRANSFER_EXTENSION, TransferError, buildTransfer, decodeTransfer, encod
 import { emptyProgress } from "../core/srs";
 import { markNotified, normalizeStore, pendingReminders, type FlashStore } from "../core/cards";
 import { INDEX_SCHEMA_VERSION } from "../core/types";
-import { handnoteKind, newID, nowISO, normalizeAnnotations, type Handnote, type ModuleAnnotations } from "../core/annotations";
+import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, type Handnote, type ModuleAnnotations } from "../core/annotations";
 import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
@@ -409,12 +409,23 @@ export class AppService implements Omit<Api, never> {
 
   async getStudyGuide(moduleID: string) {
     const idx = this.analysis.loadIndex(moduleID), n = this.graph.get(moduleID);
-    return idx && n ? makeStudyGuide(idx, n.title) : null;
+    // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
+    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title) : null;
   }
   async exportGuide(moduleID: string, kind: "guide" | "collection") {
     const g = await this.getStudyGuide(moduleID);
     if (!g) return false;
     return this.platform.saveFile("Lernzettel exportieren", `${kind === "guide" ? "Lernzettel" : "Formeln und Inhalte"} ${g.moduleName}.md`, kind === "guide" ? studyGuideMarkdown(g) : collectionMarkdown(g), [{ name: "Markdown", extensions: ["md"] }]);
+  }
+
+  /** Formelsammlung bzw. Lernzettel als `.md` in den Modulordner schreiben (überschreibt die eigene frühere Datei). */
+  async saveGuideToModule(moduleID: string, kind: "guide" | "collection"): Promise<string | null> {
+    const g = await this.getStudyGuide(moduleID), dir = this.dirOf(moduleID);
+    if (!g || !dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+    const safe = g.moduleName.replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim() || "Modul";
+    const name = `${kind === "guide" ? "Lernzettel" : "Formelsammlung"} ${safe}.md`;
+    try { fs.writeFileSync(path.join(dir, name), kind === "guide" ? studyGuideMarkdown(g) : collectionMarkdown(g), "utf8"); return name; }
+    catch (e: any) { this.logs.add("error", `Datei nicht gespeichert: ${e?.message ?? e}`); this.alert("Nicht gespeichert", "Im Modulordner konnte keine Datei angelegt werden."); return null; }
   }
 
   // ----- Planung -----
@@ -485,6 +496,11 @@ export class AppService implements Omit<Api, never> {
     return { name: path.basename(p[0]), text: fs.readFileSync(p[0], "utf8") };
   }
   async saveTextFile(title: string, defaultName: string, content: string, ext: string) { return this.platform.saveFile(title, defaultName, content, [{ name: ext.toUpperCase(), extensions: [ext] }]); }
+  /** Gibt es mindestens einen Stapel mit eingeschalteter täglicher Erinnerung? (Dann bleibt die App beim Schließen im Infobereich.) */
+  hasCardReminders(): boolean {
+    if (this.resetting) return false;
+    return normalizeStore(this.store.read("flashcards.json")).decks.some((d) => d.config.notify.enabled);
+  }
   /** Prüft Erinnerungen der Stapel (jede Minute vom Hauptprozess aufgerufen): zur eingestellten Uhrzeit, nur bei fälligen Karten, einmal am Tag. */
   checkCardReminders(now = Date.now()) {
     if (this.resetting) return;

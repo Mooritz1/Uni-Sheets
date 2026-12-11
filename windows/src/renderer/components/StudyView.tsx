@@ -42,6 +42,7 @@ export function StudyView({ moduleID }: { moduleID: string }) {
           <div className="progress" style={{ margin: "6px 0" }}><div style={{ width: `${pct}%` }} /></div>
           <button className="btn small" style={{ width: "100%", marginBottom: 6 }} onClick={() => void api.exportGuide(moduleID, "guide").then((ok) => ok && app.toast("Lernzettel gespeichert"))}>Lernzettel exportieren</button>
           <button className="btn small" style={{ width: "100%" }} onClick={() => void api.exportGuide(moduleID, "collection").then((ok) => ok && app.toast("Sammlung gespeichert"))}>Formeln & Inhalte</button>
+          <button className="btn small" style={{ width: "100%", marginTop: 6 }} title="Legt „Formelsammlung <Modul>.md“ direkt im Modulordner ab" onClick={() => void api.saveGuideToModule(moduleID, "collection").then((n) => n && app.toast(`Im Modulordner abgelegt: ${n}`))}>Formelsammlung im Modulordner ablegen</button>
         </div>
       </div>
       <div className="page glass-card">

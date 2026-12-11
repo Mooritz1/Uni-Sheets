@@ -71,6 +71,8 @@ export interface Api {
   handnoteURL(moduleID: string, fileName: string): Promise<string>;
   getStudyGuide(moduleID: string): Promise<StudyGuide | null>;
   exportGuide(moduleID: string, kind: "guide" | "collection"): Promise<boolean>;
+  /** Lernzettel bzw. Formelsammlung als Markdown-Datei direkt im Modulordner ablegen; gibt den Dateinamen zurück. */
+  saveGuideToModule(moduleID: string, kind: "guide" | "collection"): Promise<string | null>;
   // Planung
   getPlan(moduleID: string): Promise<ModulePlan>;
   savePlan(plan: ModulePlan): Promise<void>;
@@ -105,5 +107,5 @@ export type AppEvent =
   | { type: "cards" }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal"];
 export type _Unused = ModuleEvent;

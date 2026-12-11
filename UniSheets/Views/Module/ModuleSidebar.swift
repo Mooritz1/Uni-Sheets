@@ -17,6 +17,8 @@ struct ModuleSidebar: View {
     var onRename: ((OutlineRow) -> Void)? = nil
     /// Zusätzliche Einträge im Optionen-Menü der Seitenleiste.
     var extraOptions: [SidebarMenuAction] = []
+    /// Anordnung per Ziehen und Rechtsklick (Dateien/Abschnitte verschieben, umbenennen, entfernen); `nil` = starr.
+    var layoutHandlers: SidebarLayoutHandlers? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.themeContext) private var theme
@@ -79,24 +81,47 @@ struct ModuleSidebar: View {
         let isOpen = isFiltering || expanded.contains(key)
         let containsSelection = selectedDocumentID.map { section.documentIDs.contains($0) } ?? false
         VStack(alignment: .leading, spacing: 1) {
-            SectionHeader(section: section, isOpen: isOpen, containsSelection: containsSelection) {
+            SectionHeader(section: section, isOpen: isOpen, containsSelection: containsSelection, layoutHandlers: layoutHandlers) {
                 let willOpen = !expanded.contains(key)
                 withAnimation(theme.reduceMotion ? nil : Theme.Motion.hover) {
                     if willOpen { expanded.insert(key) } else { expanded.remove(key) }
                 }
                 if willOpen, !containsSelection, let first = section.primaryDocumentID { onSelectDocument(first) }
             }
+            if isOpen, section.rows.isEmpty, section.isCustom {
+                Text("Leer – Dateien hierher ziehen")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, Theme.Spacing.m)
+                    .padding(.vertical, 4)
+            }
             if isOpen {
                 ForEach(section.rows) { row in
                     OutlineRowView(row: row, depth: 0, selectedDocumentID: selectedDocumentID,
                                    selectedTopicID: selectedTopicID, forceOpen: isFiltering,
-                                   expanded: $expanded, onSelect: onSelectRow, rowMenu: rowMenu, onRename: onRename)
+                                   expanded: $expanded, onSelect: onSelectRow, rowMenu: rowMenu, onRename: onRename,
+                                   layoutHandlers: layoutHandlers)
                 }
                 .transition(.opacity)
             }
         }
         .padding(.bottom, isOpen ? Theme.Spacing.xs : 0)
     }
+}
+
+/// Wohin beim Ablegen einsortiert wird.
+enum SidebarDropPlacement { case before, after, into }
+
+/// Rückrufe für Ziehen und Rechtsklick auf Abschnitte und Dateien der Seitenleiste.
+struct SidebarLayoutHandlers {
+    /// Rechtsklick auf einen Abschnitt.
+    var sectionMenu: (OutlineSection) -> [SidebarMenuAction]
+    /// Rechtsklick auf eine Datei-Zeile.
+    var documentMenu: (UUID) -> [SidebarMenuAction]
+    /// Ablage auf einem Abschnitt (`payload` = „sec:<id>“ oder „doc:<UUID>“).
+    var dropOnSection: (String, OutlineSection, SidebarDropPlacement) -> Bool
+    /// Ablage auf einer Datei-Zeile.
+    var dropOnDocument: (String, UUID, SidebarDropPlacement) -> Bool
 }
 
 /// Menüeintrag für Kontextmenü und Optionen der Seitenleiste.
@@ -115,6 +140,7 @@ private struct SectionHeader: View {
     let section: OutlineSection
     let isOpen: Bool
     let containsSelection: Bool
+    var layoutHandlers: SidebarLayoutHandlers? = nil
     var action: () -> Void
     @Environment(\.themeContext) private var theme
     @State private var hovering = false
@@ -153,6 +179,7 @@ private struct SectionHeader: View {
         .onHover { hovering = $0 }
         .accessibilityLabel(section.number.map { "Vorlesung \($0): \(section.title)" } ?? section.title)
         .accessibilityValue(isOpen ? "ausgeklappt" : "eingeklappt")
+        .modifier(SectionLayoutModifier(section: section, handlers: layoutHandlers))
     }
 }
 
@@ -167,6 +194,7 @@ private struct OutlineRowView: View {
     var onSelect: (OutlineRow) -> Void
     var rowMenu: ((OutlineRow) -> [SidebarMenuAction])? = nil
     var onRename: ((OutlineRow) -> Void)? = nil
+    var layoutHandlers: SidebarLayoutHandlers? = nil
     @Environment(\.themeContext) private var theme
     @State private var hovering = false
 
@@ -267,6 +295,7 @@ private struct OutlineRowView: View {
                         }
                     }
                 }
+                .modifier(DocumentRowLayoutModifier(row: row, handlers: layoutHandlers))
             }
             .padding(.leading, CGFloat(depth) * 14 + 6)
             .id(row.id)
@@ -275,7 +304,8 @@ private struct OutlineRowView: View {
                 ForEach(row.children) { child in
                     OutlineRowView(row: child, depth: depth + 1, selectedDocumentID: selectedDocumentID,
                                    selectedTopicID: selectedTopicID, forceOpen: forceOpen,
-                                   expanded: $expanded, onSelect: onSelect, rowMenu: rowMenu, onRename: onRename)
+                                   expanded: $expanded, onSelect: onSelect, rowMenu: rowMenu, onRename: onRename,
+                                   layoutHandlers: layoutHandlers)
                 }
             }
         }
@@ -405,6 +435,74 @@ struct AnalysisStatusRow: View {
             .padding(.horizontal, Theme.Spacing.s)
             .padding(.vertical, Theme.Spacing.xs)
             .transition(.opacity)
+        }
+    }
+}
+
+// MARK: Ziehen & Ablegen, Rechtsklick (Anordnung)
+
+/// Zeichnet die Ablage-Markierung und ordnet je nach Trefferhöhe davor, darauf oder danach ein.
+private struct ReorderDropModifier: ViewModifier {
+    var allowsInto: Bool
+    var perform: (String, SidebarDropPlacement) -> Bool
+    @State private var height: CGFloat = 24
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { height = $0 })
+            .dropDestination(for: String.self, action: { items, location in
+                guard let payload = items.first else { return false }
+                let fraction = height > 0 ? location.y / height : 0.5
+                let placement: SidebarDropPlacement
+                if allowsInto { placement = fraction < 0.3 ? .before : (fraction > 0.7 ? .after : .into) }
+                else { placement = fraction < 0.5 ? .before : .after }
+                return perform(payload, placement)
+            }, isTargeted: { targeted = $0 })
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.accentColor.opacity(targeted ? 0.7 : 0), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            )
+    }
+}
+
+private struct SectionLayoutModifier: ViewModifier {
+    let section: OutlineSection
+    let handlers: SidebarLayoutHandlers?
+
+    func body(content: Content) -> some View {
+        if let handlers {
+            content
+                .draggable("sec:\(section.id.uuidString.lowercased())")
+                .modifier(ReorderDropModifier(allowsInto: true) { payload, placement in
+                    handlers.dropOnSection(payload, section, placement)
+                })
+                .contextMenu {
+                    ForEach(handlers.sectionMenu(section)) { action in
+                        if action.isDivider { Divider() }
+                        else { Button(action.title, role: action.isDestructive ? .destructive : nil, action: action.run) }
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+private struct DocumentRowLayoutModifier: ViewModifier {
+    let row: OutlineRow
+    let handlers: SidebarLayoutHandlers?
+
+    func body(content: Content) -> some View {
+        if let handlers, case .document = row.kind {
+            content
+                .draggable("doc:\(row.documentID.uuidString.lowercased())")
+                .modifier(ReorderDropModifier(allowsInto: false) { payload, placement in
+                    handlers.dropOnDocument(payload, row.documentID, placement)
+                })
+        } else {
+            content
         }
     }
 }

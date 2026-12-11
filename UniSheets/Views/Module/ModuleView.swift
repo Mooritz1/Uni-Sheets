@@ -195,7 +195,8 @@ struct ModuleView: View {
                                         let document = index.documents.first(where: { $0.id == row.documentID }) else { return }
                                   annotationActions.renameTopic(path: document.relativePath, topicID: topicID, shownTitle: row.title)
                               },
-                              extraOptions: optionActions())
+                              extraOptions: optionActions(),
+                              layoutHandlers: layoutActions(for: index).handlers())
             } else {
                 fallbackFileList
             }
@@ -238,14 +239,21 @@ struct ModuleView: View {
 
     private var annotationActions: AnnotationActions { AnnotationActions(model: model, moduleID: node.id) }
 
+    private func layoutActions(for index: ModuleIndex) -> LayoutActions {
+        LayoutActions(model: model, moduleID: node.id, index: index)
+    }
+
     private func rowMenuActions(for row: OutlineRow, in index: ModuleIndex) -> [SidebarMenuAction] {
         guard let document = index.documents.first(where: { $0.id == row.documentID }) else { return [] }
         let path = document.relativePath
         let actions = annotationActions
         guard let topicID = row.topicID else {
-            return [SidebarMenuAction(title: "Abschnitt auf Seite \((currentPage ?? 0) + 1) anlegen …") {
+            var docItems: [SidebarMenuAction] = layoutActions(for: index).documentActions(path: path)
+            docItems.append(.divider)
+            docItems.append(SidebarMenuAction(title: "Abschnitt auf Seite \((currentPage ?? 0) + 1) anlegen …") {
                 actions.addSection(path: path, page: currentPage ?? 0)
-            }]
+            })
+            return docItems
         }
         let isCustom = actions.isCustomTopic(path: path, topicID: topicID)
         let start = row.pageIndex ?? 0
@@ -276,12 +284,15 @@ struct ModuleView: View {
     }
 
     private func optionActions() -> [SidebarMenuAction] {
-        guard let path = selectedPath, let document = selectedDocument else { return [] }
+        let layoutItems: [SidebarMenuAction] = index.map { layoutActions(for: $0).optionItems() } ?? []
+        guard let path = selectedPath, let document = selectedDocument else { return layoutItems }
         let actions = annotationActions
         let doc = model.annotations.annotations(for: node.id).doc(path)
-        var items = [SidebarMenuAction(title: "Abschnitt auf Seite \((currentPage ?? 0) + 1) anlegen …") {
+        var items: [SidebarMenuAction] = layoutItems
+        if !layoutItems.isEmpty { items.append(.divider) }
+        items.append(SidebarMenuAction(title: "Themen-Abschnitt auf Seite \((currentPage ?? 0) + 1) anlegen …") {
             actions.addSection(path: path, page: min(currentPage ?? 0, max(0, document.pageCount - 1)))
-        }]
+        })
         if !doc.hiddenTopics.isEmpty {
             items.append(SidebarMenuAction(title: "Ausgeblendete Abschnitte zeigen (\(doc.hiddenTopics.count))") { actions.restoreHidden(path: path) })
         }

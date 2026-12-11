@@ -93,6 +93,37 @@ struct StudyGuideView: View {
             }
             .buttonStyle(.plain)
             .help("Inhaltsverzeichnis und Formelsammlung als kompakte Markdown-Datei speichern")
+            Button { saveToModuleFolder(guide) } label: {
+                Label("Formelsammlung im Modulordner ablegen", systemImage: "folder.badge.plus")
+                    .font(.system(size: 12))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.Spacing.s)
+                    .padding(.bottom, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Legt „Formelsammlung <Modul>.md“ direkt im Modulordner ab")
+        }
+    }
+
+    /// Schreibt die Formelsammlung als Markdown-Datei in den Modulordner (überschreibt die eigene frühere Datei).
+    private func saveToModuleFolder(_ guide: StudyGuide) {
+        guard let folder = model.resolveURL(for: moduleID) else {
+            model.report(CocoaError(.fileNoSuchFile), title: "Modulordner nicht erreichbar")
+            return
+        }
+        let access = folder.startAccessingSecurityScopedResource()
+        defer { if access { folder.stopAccessingSecurityScopedResource() } }
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|")
+        let safe = moduleTitle.components(separatedBy: invalid).joined(separator: " ")
+            .split(separator: " ").joined(separator: " ")
+        let name = "Formelsammlung \(safe.isEmpty ? "Modul" : safe).md"
+        do {
+            let file = folder.appending(path: name)
+            try StudyGuideExport.collectionMarkdown(guide).write(to: file, atomically: true, encoding: .utf8)
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } catch {
+            model.report(error, title: "Datei konnte nicht im Modulordner gespeichert werden")
         }
     }
 

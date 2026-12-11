@@ -18,6 +18,10 @@ enum AnnotationLogic {
 
     /// Index mit eigenen Titeln, ausgeblendeten und selbst angelegten Themen.
     static func apply(_ annotations: ModuleAnnotations, to index: ModuleIndex) -> ModuleIndex {
+        ModuleLayoutLogic.apply(annotations.layout, to: applyTopics(annotations, to: index))
+    }
+
+    private static func applyTopics(_ annotations: ModuleAnnotations, to index: ModuleIndex) -> ModuleIndex {
         guard !annotations.documents.isEmpty else { return index }
         var result = index
         result.documents = index.documents.map { document in

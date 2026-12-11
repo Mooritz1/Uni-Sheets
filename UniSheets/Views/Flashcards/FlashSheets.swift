@@ -294,8 +294,11 @@ struct GenerateSheet: View {
             guard let node = model.graph[id] else { continue }
             let index: ModuleIndex?
             if let cached = model.analysis.index(for: id) { index = cached } else { index = await model.indexStore.load(moduleNodeID: id) }
-            guard let index else { continue }
-            let guide = StudyGuide.make(from: index, moduleName: node.title)
+            guard let rawIndex = index else { continue }
+            // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
+            await model.annotations.load(id)
+            let appliedIndex = AnnotationLogic.apply(model.annotations.annotations(for: id), to: rawIndex)
+            let guide = StudyGuide.make(from: appliedIndex, moduleName: node.title)
             let suggestions = CardQuality.suggestions(from: guide, moduleID: id.uuidString.lowercased())
             let parentNode = node.parentID.flatMap { model.graph[$0] }
             let now = model.flashcards.nowMs

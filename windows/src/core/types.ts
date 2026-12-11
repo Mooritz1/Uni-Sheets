@@ -94,7 +94,11 @@ export interface IndexedDocument {
   failed?: string;
 }
 
-export interface LectureGroup { id: string; number: number | null; title: string; documentIDs: string[]; kind?: DocumentKind }
+export interface LectureGroup {
+  id: string; number: number | null; title: string; documentIDs: string[]; kind?: DocumentKind;
+  /** Nur Anzeige: selbst angelegter Abschnitt (darf leer sein, wird nie im Index gespeichert). */
+  custom?: boolean;
+}
 
 export interface ExamDate {
   date: string; // ISO

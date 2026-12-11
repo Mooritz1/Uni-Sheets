@@ -317,3 +317,9 @@ input, textarea { caret-color: var(--fg); }
 .chip.btn-chip { cursor: pointer; }
 .chip.btn-chip.on { background: var(--accent); color: var(--accent-fg); }
 .row-item .mk { font-size: 10.5px; opacity: .75; white-space: nowrap; }
+
+/* Anordnung der Modul-Seitenleiste: Ablage-Markierung beim Ziehen */
+.sec-title[draggable="true"], .row-item[draggable="true"] { user-select: none; }
+.sec-title.drop-before, .row-item.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.sec-title.drop-after, .row-item.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.sec-title.drop-into { background: var(--line); box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: 8px; }
