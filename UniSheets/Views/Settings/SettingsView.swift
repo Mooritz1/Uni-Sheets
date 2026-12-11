@@ -83,12 +83,57 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Bubbles") {
+                Toggle("Vor „Aus Uni-Sheets entfernen“ nachfragen", isOn: $model.settings.confirmBubbleRemoval)
+                    .help("Entfernte Bubbles lassen sich per Rechtsklick auf freie Fläche wiederholen. Dateien im Finder bleiben immer unberührt.")
+            }
+
             Section("Datenschutz & Fehlerberichte") {
                 Toggle("Bei Fehlern nach einem anonymen Bericht fragen", isOn: $model.settings.askToReportErrors)
                     .help("Es wird nie automatisch etwas gesendet. Berichte enthalten keine Pfade, Dateinamen oder Modulnamen.")
                 Text("Alle Daten bleiben lokal auf deinem Mac.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("Feedback") {
+                LabeledContent {
+                    Button("Vorschlagen …") {
+                        if let url = URL(string: "https://github.com/Mooritz1/Uni-Sheets/issues/new?template=verbesserungsvorschlag.yml") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Verbesserung vorschlagen")
+                        Text("Öffnet das GitHub-Formular im Browser. Es wird nichts automatisch gesendet oder vorausgefüllt. Bitte keine persönlichen Daten eintragen (öffentliches Repository).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section("Übertragen (macOS ⇄ Windows)") {
+                LabeledContent {
+                    Button("Exportieren …") { Task { await model.exportTransfer() } }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Aufbau exportieren")
+                        Text("Speichert Bubble-Struktur, Lernstand, Planung, Klausurtermine und Einstellungen in einer kompakten .unisheets-Datei (ohne Pfade und ohne Dateiinhalte). Die Datei enthält deine Modulnamen: nur selbst weitergeben.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent {
+                    Button("Importieren …") { Task { await model.importTransfer() } }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Aufbau importieren")
+                        Text("Liest eine .unisheets-Datei von macOS oder Windows. Du wählst die passenden Ordner auf diesem Mac, vorher wird eine Sicherung angelegt.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section("Zurücksetzen") {

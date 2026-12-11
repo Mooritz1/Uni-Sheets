@@ -28,6 +28,21 @@ enum BubbleKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// Sortierung der Unter-Bubbles einer Ebene (Rechtsklick auf freie Fläche).
+enum ChildSortMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case name, nameDescending, kind, newest, manual
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .name: "Alphabetisch (A–Z)"
+        case .nameDescending: "Alphabetisch (Z–A)"
+        case .kind: "Nach Art (Semester, Module, Ordner, Dateien)"
+        case .newest: "Neueste zuerst"
+        case .manual: "Manuell (per Ziehen)"
+        }
+    }
+}
+
 /// Verknüpfung einer Bubble mit dem Finder.
 /// Gespeichert wird immer eine Bookmark-ID (Root-Bookmark) plus relativer Pfad,
 /// damit beim Auto-Scan nicht für jeden Unterordner ein eigenes Bookmark nötig ist.
@@ -73,6 +88,12 @@ struct BubbleNode: Identifiable, Codable, Sendable, Hashable {
     /// `true` für Verknüpfungs-Wurzeln, deren Unterordner per Auto-Scan + FSEvents synchron gehalten werden.
     var autoSyncEnabled: Bool
     var createdAt: Date
+    /// „Aus Uni-Sheets entfernt“: ausgeblendet, per Rechtsklick auf freie Fläche wiederholbar. Dateien bleiben unberührt.
+    var isHidden: Bool?
+    /// Sortierung der Unter-Bubbles. `nil` = alphabetisch.
+    var sortMode: ChildSortMode?
+    /// Tag unter dem Namen: `nil` = automatisch aus der Art, leer = kein Tag, sonst eigener Text.
+    var tag: String?
 
     init(
         id: UUID = UUID(),
@@ -103,6 +124,18 @@ struct BubbleNode: Identifiable, Codable, Sendable, Hashable {
     }
 
     var isVirtual: Bool { link == nil }
+
+    /// Kleiner Tag unter dem Namen (gleiche Texte wie unter Windows, `tagLabel` in `core/graph.ts`).
+    var tagLabel: String {
+        if let tag { return tag }
+        switch kind {
+        case .module: return "Modul"
+        case .semester: return "Semester"
+        case .file: return "Datei"
+        case .folder: return link == nil ? "Bubble" : "Ordner"
+        default: return ""
+        }
+    }
 }
 
 /// Codierbarer Punkt (CGPoint ist nicht `Codable` + `Sendable` in allen SDKs gleich).

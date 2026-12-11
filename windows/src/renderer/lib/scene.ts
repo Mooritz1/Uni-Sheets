@@ -26,7 +26,7 @@ export function buildScene(nodes: Record<string, BubbleNode>, rootID: string, se
   const walk = (parentKey: string, parentID: string, parentIsDocs: boolean, depth = 1) => {
     for (const cid of nodes[parentID].childIDs) {
       const n = nodes[cid];
-      if (!n) continue;
+      if (!n || n.isHidden) continue;
       const shown = parentIsDocs ? visible(n, true) : n.showsOnCanvas === true;
       if (shown && n.kind !== "file") {
         items.push({ key: n.id, id: n.id, title: n.title, kind: n.kind, parentKey, r: depth <= 1 ? RADIUS.regular : RADIUS.compact, missing: n.isMissing, canvasPosition: n.canvasPosition, sub: n.kind === "module" ? "Modul" : n.kind === "semester" ? "Semester" : undefined, seed: hash(n.id) });
@@ -35,7 +35,7 @@ export function buildScene(nodes: Record<string, BubbleNode>, rootID: string, se
     }
   };
   walk(docs.id, docs.id, true);
-  const loose = docs.childIDs.map((c) => nodes[c]).filter((n) => n?.kind === "file");
+  const loose = docs.childIDs.map((c) => nodes[c]).filter((n) => n?.kind === "file" && !n.isHidden);
   if (settings.canvasShowsLooseFiles && loose.length)
     items.push({ key: "__looseFiles", id: null, title: "Dateien", sub: `${loose.length}`, kind: "looseFiles", parentKey: docs.id, r: RADIUS.regular, canvasPosition: settings.canvasLooseFilesOffset, seed: 0.37 });
   return items;

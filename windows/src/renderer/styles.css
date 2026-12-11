@@ -87,6 +87,12 @@ input, textarea, select { font: inherit; color: inherit; user-select: text; }
   box-shadow: 0 0 calc(var(--glow) * 28px) color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow); transition: transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .25s; cursor: pointer; }
 .orb:hover { transform: translateY(-5px) scale(1.03); }
 .orb.missing { opacity: .45; border-style: dashed; }
+.orb { overflow: hidden; }
+.orb .label { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.orb.dragging { opacity: .4; }
+.orb.drop-into { outline: 2px solid var(--accent); outline-offset: 4px; transform: scale(1.05); }
+.orb.drop-before { box-shadow: -10px 0 0 -4px var(--accent), var(--shadow); }
+.orb.drop-after { box-shadow: 10px 0 0 -4px var(--accent), var(--shadow); }
 .orb .label { font-weight: 500; font-size: 13px; line-height: 1.25; word-break: normal; overflow-wrap: break-word; }
 .orb .orb-icon { margin-bottom: 1px; }
 .orb .sub { font-size: 10px; color: var(--fg3); }

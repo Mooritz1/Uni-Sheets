@@ -1,30 +1,41 @@
+import { useState } from "react";
+import { BubbleGraph, tagLabel } from "../../core/graph";
 import { bubbleMenu } from "../bubbleMenu";
 import { api } from "../lib/bridge";
+import { restoreItems, sortItems } from "../lib/bubbleOps";
 import { useApp } from "../store";
 import { promptText, showMenu } from "../ui";
-import { Icon, nodeIcon, nodeTag } from "../icons";
+import { Icon, nodeIcon } from "../icons";
 
-// Durchmesser wächst in Stufen mit dem Titel, bis er ohne Wortumbruch mitten im Wort vollständig hineinpasst (wie GridOrbSizing auf macOS).
-const STEPS = [112, 128, 144, 160, 176, 192, 212];
-let ctx: CanvasRenderingContext2D | null = null;
-function textWidth(t: string) { ctx ??= document.createElement("canvas").getContext("2d"); if (!ctx) return t.length * 7; ctx.font = '500 13px "Segoe UI Variable", "Segoe UI", system-ui, sans-serif'; return ctx.measureText(t).width; }
-export function orbDiameter(title: string): number {
-  for (const d of STEPS) {
-    const w = d * 0.74;
-    if (title.split(/\s+/).some((x) => textWidth(x) > w)) continue;
-    // grobe Zeilenzahl: Text darf etwa die untere Hälfte füllen (wie macOS)
-    const lines = Math.max(1, Math.ceil(textWidth(title) / w) + (title.includes(" ") ? 0 : 0));
-    if (lines * 16.5 <= d * 0.46) return d;
-  }
-  return STEPS[STEPS.length - 1];
-}
-
-
+/** Alle Bubbles einer Ebene sind gleich groß (Moritz, 2026-12-09). */
+const DIAMETER = 150;
+type Zone = "before" | "after" | "into";
 
 export function GridView({ id }: { id: string }) {
   const app = useApp();
   const node = app.node(id)!;
-  const kids = app.children(id).slice().sort((a, b) => (a.kind === "file" ? 1 : 0) - (b.kind === "file" ? 1 : 0) || a.title.localeCompare(b.title, "de", { numeric: true }));
+  const kids = app.sortedChildren(id);
+  const hidden = app.hiddenChildren(id);
+  const [drag, setDrag] = useState<string | null>(null);
+  const [over, setOver] = useState<{ id: string; zone: Zone } | null>(null);
+  const graph = () => Object.assign(new BubbleGraph(), { nodes: app.nodes, rootID: app.rootID });
+  const zoneOf = (e: React.DragEvent, target: string): Zone | null => {
+    if (!drag || drag === target) return null;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    if (graph().canDropInto(drag, target) && x >= 0.28 && x <= 0.72) return "into";
+    return x < 0.5 ? "before" : "after";
+  };
+  const drop = async (e: React.DragEvent, target: string) => {
+    e.preventDefault();
+    const z = over?.id === target ? over.zone : null;
+    const dragged = drag;
+    setDrag(null); setOver(null);
+    if (!dragged || !z) return;
+    if (z === "into") {
+      if (await api.moveBubble(dragged, target)) app.toast(`„${app.node(dragged)?.title}“ nach „${app.node(target)?.title}“ verschoben`);
+    } else await api.reorderBubble(dragged, target, z === "after");
+  };
   const fullPath = node.link ? [node.link.rootPath, node.link.relativePath].filter(Boolean).join("\\").replace(/[\\/]+/g, "\\") : "";
   const settingsNode = Object.values(app.nodes).find((x) => x.kind === "settings");
   const menu = (e: React.MouseEvent) => showMenu(e, [
@@ -32,20 +43,30 @@ export function GridView({ id }: { id: string }) {
     { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(id, "folder") },
     { label: "Neue Bubble mit Datei verknüpfen …", onClick: () => void api.addLinkedChild(id, "file") },
     { sep: true },
+    ...sortItems(node),
+    ...restoreItems(hidden),
+    { sep: true },
     { label: node.link ? "Jetzt synchronisieren" : "Mit Finder-Ordner verknüpfen …", onClick: () => (node.link ? void api.syncNode(id) : void api.linkFolder(id, true)) },
   ]);
   return (
     <div className="grid-view" onContextMenu={menu}>
       <div className="grid-head"><h1>{node.title}</h1>{node.link && <div className="path" title={fullPath}>{fullPath}</div>}</div>
       {kids.map((k) => {
-        const d = orbDiameter(k.title);
+        const d = DIAMETER;
+        const tag = tagLabel(k);
+        const zone = over?.id === k.id ? over.zone : null;
         return (
-          <div key={k.id} className={`orb ${k.isMissing ? "missing" : ""}`} style={{ width: d, height: d }}
+          <div key={k.id} className={`orb ${k.isMissing ? "missing" : ""} ${drag === k.id ? "dragging" : ""} ${zone ? `drop-${zone}` : ""}`} style={{ width: d, height: d }}
+            draggable onDragStart={(e) => { setDrag(k.id); e.dataTransfer.setData("text/x-unisheets-bubble", k.id); e.dataTransfer.effectAllowed = "move"; }}
+            onDragEnd={() => { setDrag(null); setOver(null); }}
+            onDragOver={(e) => { const z = zoneOf(e, k.id); if (z) { e.preventDefault(); if (over?.id !== k.id || over.zone !== z) setOver({ id: k.id, zone: z }); } }}
+            onDragLeave={() => setOver((o) => (o?.id === k.id ? null : o))}
+            onDrop={(e) => void drop(e, k.id)}
             onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); app.open(k.id, { x: ((r.left + r.width / 2) / innerWidth) * 100, y: ((r.top + r.height / 2) / innerHeight) * 100 }); }}
-            onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id), children: app.children(k.id) })); }}>
+            onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id), children: app.children(k.id), hidden: app.hiddenChildren(k.id) })); }}>
             <Icon name={nodeIcon(k)} size={Math.round(d * 0.17)} weight={1.2} className="orb-icon" />
             <div className="label" style={{ width: d * 0.74 }}>{k.title}</div>
-            <div className="sub">{nodeTag(k)}{k.isMissing ? " · fehlt" : ""}</div>
+            {(tag || k.isMissing) && <div className="sub">{tag}{k.isMissing ? `${tag ? " · " : ""}fehlt` : ""}</div>}
           </div>
         );
       })}

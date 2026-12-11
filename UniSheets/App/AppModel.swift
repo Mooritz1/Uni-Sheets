@@ -279,6 +279,26 @@ final class AppModel {
         ErrorReporter.shared.log("INFO", "Uni-Ordner getrennt: \(result.removed.count) Bubbles entfernt, \(rememberedCount) IDs gemerkt")
     }
 
+    /// Legt ein Bookmark für einen gewählten Ordner/eine Datei an (Übertragungsdatei-Import).
+    func registerBookmark(_ url: URL) throws -> UUID {
+        let id = try bookmarks.register(url)
+        scheduleSave(.bookmarks)
+        return id
+    }
+
+    /// Ersetzt Graph und Einstellungen durch den Inhalt einer Übertragungsdatei.
+    /// Die Datei-Stände (Index, Lernstand, Planung) liegen je Modul-ID und passen weiter.
+    func replaceStructure(with newGraph: BubbleGraph, settings newSettings: AppSettings) {
+        graph = newGraph
+        settings = newSettings
+        currentNodeID = graph.rootID
+        history.removeAll()
+        pendingAnalysis = [:]
+        pruneUnusedBookmarks()
+        scheduleSave(.graph, .bookmarks, .settings)
+        restartWatchers()
+    }
+
     /// „App komplett zurücksetzen“: löscht alles in `~/Library/Application Support/UniSheets`
     /// und startet die App neu. Dateien in den Uni-Ordnern bleiben unverändert.
     func resetApp() {
@@ -361,7 +381,46 @@ final class AppModel {
         scheduleSave(.graph)
     }
 
-    /// Entfernt die Bubble aus der App. Dateien im Finder werden niemals gelöscht.
+    /// „Aus Uni-Sheets entfernen“: blendet die Bubble samt Unterbaum aus (wiederholbar per Rechtsklick auf freie
+    /// Fläche). Analysen, Notizen und Dateien bleiben erhalten.
+    func hide(_ nodeID: UUID) {
+        guard let node = graph[nodeID], !node.kind.isSystem else { return }
+        if path(contains: nodeID) { currentNodeID = node.parentID ?? graph.rootID }
+        graph.setHidden(nodeID, true)
+        scheduleSave(.graph)
+    }
+
+    func restore(_ nodeID: UUID) {
+        graph.setHidden(nodeID, false)
+        scheduleSave(.graph)
+    }
+
+    func setSortMode(_ nodeID: UUID, _ mode: ChildSortMode) {
+        try? graph.update(nodeID) { $0.sortMode = mode }
+        scheduleSave(.graph)
+    }
+
+    /// `id` vor/hinter `targetID` setzen (schaltet die Ebene auf „manuell“).
+    func reorder(_ id: UUID, relativeTo targetID: UUID, after: Bool) {
+        graph.reorder(id, relativeTo: targetID, after: after)
+        scheduleSave(.graph)
+    }
+
+    /// In einen Ordner/ein Semester ziehen (nur im Uni-Sheets-Graphen; der Sync erkennt die Bubble graph-weit wieder).
+    @discardableResult
+    func moveBubble(_ id: UUID, into targetID: UUID) -> Bool {
+        guard graph.canDropInto(id, target: targetID), (try? graph.move(id, to: targetID)) != nil else { return false }
+        scheduleSave(.graph)
+        return true
+    }
+
+    /// `nil` = automatisch, leer = kein Tag, sonst eigener Text.
+    func setTag(_ nodeID: UUID, _ tag: String?) {
+        try? graph.update(nodeID) { $0.tag = tag?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        scheduleSave(.graph)
+    }
+
+    /// Entfernt die Bubble endgültig aus der App. Dateien im Finder werden niemals gelöscht.
     func remove(_ nodeID: UUID) {
         guard let node = graph[nodeID] else { return }
         let removedModules = ([node] + graph.descendants(of: nodeID)).filter { $0.kind == .module }.map(\.id)

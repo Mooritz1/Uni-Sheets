@@ -77,8 +77,10 @@ enum GraphSynchronizer {
     ) {
         let existing = graph.children(of: parentID)
         var existingByPath: [String: BubbleNode] = [:]
-        for child in existing {
-            if let link = child.link, link.bookmarkID == bookmarkID {
+        // Graph-weit suchen: vom Nutzer verschobene (oder entfernte/ausgeblendete) Bubbles bleiben, wo sie sind,
+        // und werden nicht neu angelegt (gleiche Regel wie unter Windows, `core/sync.ts`).
+        for child in graph.nodes.values {
+            if let link = child.link, link.bookmarkID == bookmarkID, child.kind != .documents {
                 existingByPath[link.relativePath] = child
             }
         }

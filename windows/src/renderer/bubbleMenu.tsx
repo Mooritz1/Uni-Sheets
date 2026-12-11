@@ -3,8 +3,9 @@ import type { BubbleNode } from "../core/types";
 import { confirmDialog, promptText, type MenuItem } from "./ui";
 import { confirmDetach } from "./lib/reset";
 import { detachableRoots } from "../core/detach";
+import { removeFromUniSheets, restoreItems, sortItems, tagItems } from "./lib/bubbleOps";
 
-export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; canvas?: boolean; open?: () => void; children?: BubbleNode[] }): MenuItem[] {
+export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label: string; run: () => void }) => void; hidden?: BubbleNode[]; canvas?: boolean; open?: () => void; children?: BubbleNode[] }): MenuItem[] {
   const system = ["root", "timer", "documents", "settings"].includes(node.kind);
   const items: MenuItem[] = [];
   if (o.open) items.push({ label: "Öffnen", onClick: o.open }, { sep: true });
@@ -17,6 +18,7 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; ca
     );
   }
   if (!["timer", "settings", "root"].includes(node.kind)) {
+    if (node.kind !== "file" && node.kind !== "module") items.push(...sortItems(node), ...restoreItems(o.hidden ?? []), { sep: true });
     items.push({ label: "Umbenennen …", onClick: async () => { const t = await promptText("Umbenennen", node.title, "Name", "Speichern"); if (t) await api.renameBubble(node.id, t); } });
     if (!system) items.push(
       { label: "Als Ordner markieren", onClick: () => void api.setBubbleKind(node.id, "folder"), disabled: node.kind === "folder" },
@@ -43,7 +45,9 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string) => void; ca
         { label: "Standardsichtbarkeit", onClick: () => void api.setShowsOnCanvas(node.id, null) },
       );
       items.push({ label: "Position zurücksetzen", onClick: () => void api.setCanvasPosition(node.id, null) });
-      items.push({ sep: true }, { label: "Löschen …", onClick: async () => { if (await confirmDialog("Bubble löschen?", `„${node.title}“ und alle Unterbubbles werden entfernt. Dateien im Ordner bleiben unberührt.`, "Löschen", true)) await api.removeBubble(node.id); } });
+      items.push(...tagItems(node));
+      items.push({ sep: true }, { label: "Aus Uni-Sheets entfernen …", onClick: () => void removeFromUniSheets(node, o.toast) });
+      if (!node.link) items.push({ label: "Endgültig löschen …", onClick: async () => { if (await confirmDialog("Bubble endgültig löschen?", `„${node.title}“ und alle Unterbubbles werden gelöscht (nicht wiederholbar). Dateien im Ordner bleiben unberührt.`, "Löschen", true)) await api.removeBubble(node.id); } });
     } else if (node.kind === "documents") items.push({ label: "Position zurücksetzen", onClick: () => void api.setCanvasPosition(node.id, null) });
   }
   return items;

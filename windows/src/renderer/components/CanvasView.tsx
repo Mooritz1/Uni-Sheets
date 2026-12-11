@@ -240,7 +240,7 @@ export function CanvasView() {
         style={{ width: d, height: d, fontSize: Math.max(11, d * (i.main ? 0.12 : 0.115)), ["--pad" as string]: `${Math.round(d * 0.07)}px` }}
         title={i.title}
         onPointerDown={(e) => onDown(e, i)} onPointerMove={onMove} onPointerUp={(e) => onUp(e, i)}
-        onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id) })); }}>
+        onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id), hidden: app.hiddenChildren(n.id) })); }}>
         <div className="orb-body">
           <Icon name={icon} size={Math.round(d * 0.2)} weight={1.2} className="orb-icon" />
           <div className="label">{i.title}</div>
@@ -260,7 +260,7 @@ export function CanvasView() {
 
   const docs = items.find((i) => i.main);
   const docsNode = docs?.id ? app.node(docs.id) : undefined;
-  const looseFiles = docsNode ? app.children(docsNode.id).filter((n) => n.kind === "file") : [];
+  const looseFiles = docsNode ? app.children(docsNode.id).filter((n) => n.kind === "file" && !n.isHidden) : [];
 
   return (
     <div className={`canvas ${panning ? "panning" : ""}`} ref={wrap} onContextMenu={onBgMenu} onPointerDown={onBgDown} onPointerMove={onBgMove} onPointerUp={onBgUp} onPointerCancel={onBgUp}>

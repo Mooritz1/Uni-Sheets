@@ -53,14 +53,3 @@ export function nodeIcon(n: Pick<BubbleNode, "kind" | "title" | "link">): IconNa
     }
   }
 }
-
-/** Kleines Typ-Tag unter dem Titel (wie auf macOS), `undefined` = keins. */
-export function nodeTag(n: Pick<BubbleNode, "kind" | "link">): string | undefined {
-  switch (n.kind) {
-    case "module": return "Modul";
-    case "semester": return "Semester";
-    case "file": return "Datei";
-    case "folder": return n.link ? "Ordner" : "Bubble";
-    default: return undefined;
-  }
-}

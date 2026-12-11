@@ -46,6 +46,7 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 |---|---|
 | **Bubble-Graph** | Eigenes Bubble-Netzwerk, Verbindungen mit leichter Schwingung, Bubbles frei verschiebbar (Position wird gemerkt), Eltern ziehen Unter-Bubbles federnd mit, Zoom-Übergang beim Öffnen, Haupt-Bubble = Uni-Ordner |
 | **Optik Windows = macOS** | Die Windows-App folgt dem macOS-Look: Symbole für Ordner, Semester, Module und Dateitypen auf den Bubbles, kleines Typ-Tag darunter, Startseite mit großem Titel, Timer-Bubble oben links (frei beweglich, mit Start-Knopf und Restzeit) und Einstellungen unten links, runde Ebenen-Bubbles mit Überschrift und Pfad, keine Bubble wird unter Titel oder Leiste abgeschnitten |
+| **Bubbles verwalten** | Alle Bubbles einer Ebene sind gleich groß, darunter ein kleiner Tag („Modul“, „Semester“, „Ordner“ …), den man per Rechtsklick auf automatisch, aus oder eigenen Text stellen kann. Sortierung je Ebene (A–Z, Z–A, nach Art, neueste zuerst, manuell) per Rechtsklick auf freie Fläche. Bubbles lassen sich ziehen: in die Mitte eines Ordners/Semesters = verschieben, an den Rand einer Bubble = einsortieren (schaltet auf „manuell“). „Aus Uni-Sheets entfernen“ blendet aus (Rückfrage mit „Nicht wieder anzeigen“, in den Einstellungen wieder einschaltbar), per Rechtsklick auf freie Fläche „Entfernte Bubbles wiederholen“. Dateien im Ordner bleiben immer unberührt, der Auto-Scan legt verschobene oder entfernte Bubbles nicht neu an |
 | **Zoom auf dem Start-Canvas** | Mausrad zoomt zur Mausposition (30–250 %), Ziehen auf freier Fläche verschiebt die Ansicht, Leiste unten rechts mit −, +, 100 % und „Alles zeigen“, Strg/⌘ + / − / 0, Zoomstufe wird gemerkt. macOS zusätzlich: Pinch zum Zoomen, Wischen mit zwei Fingern zum Verschieben |
 | **Zurücksetzen** | „Uni-Ordner trennen“ (Rechtsklick auf die Haupt-Bubble oder Einstellungen): Verknüpfung lösen, Analysen und Lernstand bleiben gespeichert und sind beim erneuten Verknüpfen desselben Ordners wieder da. „App komplett zurücksetzen“ (Einstellungen): löscht alle Daten der App und startet neu. Deine Dateien bleiben immer unverändert |
 | **Ordnerverknüpfung** | Manuell oder per Auto-Scan mit echten Ordnern/Dateien verknüpfen, Rechtsklick legt neue (virtuelle oder verknüpfte) Bubbles an, Semester/Module werden erkannt, die Ordnerstruktur wird so übernommen, wie sie auf der Platte liegt (versteckte Einträge wie versteckte Junctions/Links auf alte Pfade werden ignoriert, sichtbare Links verfolgt), fehlende Ordner bleiben als „fehlt“ markiert, Live-Überwachung neuer Dateien |
@@ -58,6 +59,9 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Lernkarten** | Karten aus Begriffen und benannten Formeln, Wiederholung nach dem Leitner-System (1/3/7/16/35 Tage) |
 | **Learning Timer** | Frei wählbare Lern- und Pausenzeit, optional lange Pause, Signal visuell (Fenster hellt auf), akustisch oder audiovisuell, kompakte Anzeige mit Pause/Play/Skip |
 | **Einstellungen** | Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
+| **Übertragen** | Einstellungen › „Übertragen“: kompakte `.unisheets`-Datei mit Aufbau, Lernstand, Planung, Klausurterminen und Einstellungen, in beide Richtungen zwischen macOS und Windows. Beim Import wählst du die passenden Ordner auf dem neuen Rechner, vorher wird eine Sicherung angelegt. Ohne Pfade und ohne Dateiinhalte, Analysen werden neu erzeugt ([Format](docs/transfer-format.md)) |
+| **Fenster (macOS)** | Das Schließen des Fensters beendet die App nicht (Beenden mit ⌘Q, Dock-Klick öffnet das Fenster wieder). Windows beendet sich beim Schließen, wie dort üblich |
+| **Vorschläge** | Einstellungen › „Verbesserung vorschlagen“ öffnet das GitHub-Formular. Vorschläge werden vor jedem Release durchgesehen und fließen in die nächsten Builds ein (siehe unten) |
 | **Fehlerberichte** | Bei Fehlern fragt die App, ob ein **anonymer** Bericht erstellt werden soll (ohne Pfade, Dateinamen, Modulnamen, E-Mail-Adressen). Er öffnet sich als vorbefülltes GitHub-Ticket oder wird als Datei gespeichert. Es wird nie automatisch etwas gesendet |
 | **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optionale Feinpolitur durch Apples lokales Modell (FoundationModels), Export direkt in den Apple Kalender |
 
@@ -71,6 +75,13 @@ Alle Nutzerdaten (Bubble-Graph, Verknüpfungen, Analyse-Indizes, Lernfortschritt
 Uni-Sheets liest deine Uni-Ordner und verändert dort nur etwas, wenn du es selbst auslöst
 (zum Beispiel Dateien einem Termin zuordnen, mit „Rückgängig“). Das Repository enthält keine Nutzerdaten;
 `.gitignore` schließt Datenbanken, Verknüpfungen, Indizes und Dokumente aus.
+
+## Verbesserungen vorschlagen
+
+Du hast eine Idee oder einen Fehler gefunden? Öffne ein [Ticket mit der Vorlage „Verbesserungsvorschlag“](../../issues/new?template=verbesserungsvorschlag.yml)
+(in der App unter Einstellungen › „Verbesserung vorschlagen“). Bitte keine persönlichen Daten oder Uni-Unterlagen eintragen, das Repository ist öffentlich.
+Vorschläge werden vor jedem Release durchgesehen, für macOS **und** Windows umgesetzt oder mit Begründung beantwortet und erscheinen danach in den Release Notes
+unter „Vorschläge aus der Community“. Der Ablauf steht in [AGENTS.md](AGENTS.md#9-verbesserungsvorschläge-aus-der-community).
 
 ## Selbst bauen
 
