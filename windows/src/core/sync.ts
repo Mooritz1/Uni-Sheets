@@ -39,7 +39,8 @@ function mergeChildren(items: ScannedItem[], parentID: string, parentIsSemester:
                        basePath: string, graph: BubbleGraph, report: SyncReport, reuse: Record<string, string>, hidden: Set<string>) {
   const existing = graph.children(parentID);
   const byPath = new Map<string, string>();
-  for (const c of existing) if (c.link && c.link.rootPath === rootPath) byPath.set(c.link.relativePath, c.id);
+  // Graph-weit suchen: Vom Nutzer verschobene (oder entfernte/ausgeblendete) Bubbles bleiben, wo sie sind, und werden nicht neu angelegt.
+  for (const c of Object.values(graph.nodes)) if (c.link && c.link.rootPath === rootPath && c.kind !== "documents") byPath.set(c.link.relativePath, c.id);
   const seen = new Set<string>();
   for (const item of items) {
     const full = join(basePath, item.relativePath);

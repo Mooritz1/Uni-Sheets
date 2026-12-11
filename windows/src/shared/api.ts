@@ -1,4 +1,4 @@
-import type { AnalysisPhase, AppSettings, BubbleNode, ExamDate, ModuleEvent, ModuleIndex, ModulePlan, StudyProgress } from "../core/types";
+import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, ModuleEvent, ModuleIndex, ModulePlan, StudyProgress } from "../core/types";
 import type { StudyGuide } from "../core/studyguide";
 
 export interface AppState {
@@ -21,7 +21,18 @@ export interface Api {
   addBubble(parentID: string, title: string, kind?: BubbleNode["kind"]): Promise<string | null>;
   renameBubble(id: string, title: string): Promise<void>;
   setBubbleKind(id: string, kind: BubbleNode["kind"]): Promise<void>;
+  /** Endgültig löschen (nur sinnvoll für virtuelle Bubbles); Dateien auf der Platte bleiben. */
   removeBubble(id: string): Promise<void>;
+  /** „Aus Uni-Sheets entfernen“: ausblenden, wiederholbar. Analysen und Notizen bleiben erhalten. */
+  hideBubble(id: string): Promise<void>;
+  restoreBubble(id: string): Promise<void>;
+  setSortMode(id: string, mode: ChildSortMode): Promise<void>;
+  /** `id` vor/hinter `targetID` setzen; schaltet die Ebene auf manuelle Sortierung. */
+  reorderBubble(id: string, targetID: string, after: boolean): Promise<void>;
+  /** In einen anderen Ordner/ein Semester ziehen (nur im Uni-Sheets-Graphen, Dateien auf der Platte bleiben). */
+  moveBubble(id: string, newParentID: string): Promise<boolean>;
+  /** undefined = automatisch, "" = kein Tag, sonst eigener Text. */
+  setBubbleTag(id: string, tag: string | undefined): Promise<void>;
   setCanvasPosition(id: string, pos: { x: number; y: number } | null): Promise<void>;
   setShowsOnCanvas(id: string, shows: boolean | null): Promise<void>;
   linkFolder(id: string, autoScan: boolean): Promise<boolean>;
@@ -72,5 +83,5 @@ export type AppEvent =
   | { type: "scanning"; ids: string[] }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "reportProblem", "openExternal"];
 export type _Unused = ModuleEvent;

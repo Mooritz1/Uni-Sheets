@@ -83,6 +83,11 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Bubbles") {
+                Toggle("Vor „Aus Uni-Sheets entfernen“ nachfragen", isOn: $model.settings.confirmBubbleRemoval)
+                    .help("Entfernte Bubbles lassen sich per Rechtsklick auf freie Fläche wiederholen. Dateien im Finder bleiben immer unberührt.")
+            }
+
             Section("Datenschutz & Fehlerberichte") {
                 Toggle("Bei Fehlern nach einem anonymen Bericht fragen", isOn: $model.settings.askToReportErrors)
                     .help("Es wird nie automatisch etwas gesendet. Berichte enthalten keine Pfade, Dateinamen oder Modulnamen.")

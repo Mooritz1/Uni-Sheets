@@ -1,4 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { sortBubbles } from "../core/graph";
+import { bubbleOpsConfig } from "./lib/bubbleOps";
 import type { AnalysisPhase, AppSettings, BubbleNode } from "../core/types";
 import { defaultSettings } from "../core/types";
 import type { AppState } from "../shared/api";
@@ -24,6 +26,9 @@ interface Ctx {
   node(id: string | null | undefined): BubbleNode | undefined;
   path(id: string): BubbleNode[];
   children(id: string): BubbleNode[];
+  /** Sichtbare Unter-Bubbles in der gewählten Sortierung. */
+  sortedChildren(id: string): BubbleNode[];
+  hiddenChildren(id: string): BubbleNode[];
   updateSettings(p: Partial<AppSettings>): void;
   timer: TimerState;
   timerCtl: { start(): void; pause(): void; skip(): void; reset(): void };
@@ -105,10 +110,14 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
     return () => mq.removeEventListener("change", apply);
   }, [settings.appearance, settings.accent, settings.contrast, settings.glowIntensity, settings.reduceMotion]);
 
+  bubbleOpsConfig.confirmRemoval = settings.confirmBubbleRemoval !== false;
   const nodes = state?.graph.nodes ?? {};
   const node = useCallback((id: string | null | undefined) => (id ? nodes[id] : undefined), [nodes]);
   const path = useCallback((id: string) => { const out: BubbleNode[] = []; let c: string | null = id; while (c && nodes[c]) { out.unshift(nodes[c]); c = nodes[c].parentID; } return out; }, [nodes]);
   const children = useCallback((id: string) => (nodes[id]?.childIDs ?? []).map((c) => nodes[c]).filter(Boolean), [nodes]);
+
+  const sortedChildren = useCallback((id: string) => sortBubbles(children(id).filter((n) => !n.isHidden), nodes[id]?.sortMode ?? "name"), [nodes, children]);
+  const hiddenChildren = useCallback((id: string) => children(id).filter((n) => n.isHidden), [children]);
 
   const open = useCallback((id: string, origin?: { x: number; y: number }) => {
     setStack((s) => (s[s.length - 1]?.id === id ? s : [...s, { id, origin }]));
@@ -141,7 +150,7 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
   if (!state || !stack.length) return null;
   const value: Ctx = {
     ready: true, nodes, rootID: state.graph.rootID, settings, phases: state.phases, scanning: state.scanning, overall: state.overall, version: state.version,
-    nav: stack[stack.length - 1], open, back, node, path, children,
+    nav: stack[stack.length - 1], open, back, node, path, children, sortedChildren, hiddenChildren,
     updateSettings: (p) => { void api.updateSettings(p); }, timer, timerCtl, flash, toast, toasts, indexVersion,
     alert: alertState, dismissAlert: () => setAlert(null),
   };
