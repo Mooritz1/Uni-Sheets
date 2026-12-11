@@ -177,6 +177,7 @@ extension BubbleNode {
         case .timer: "timer"
         case .documents: isVirtual ? "books.vertical" : "graduationcap"
         case .settings: "gearshape"
+        case .flashcards: "rectangle.stack"
         case .folder: "folder"
         case .semester: "calendar"
         case .module: "book.closed"

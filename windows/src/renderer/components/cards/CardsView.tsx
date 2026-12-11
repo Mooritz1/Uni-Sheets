@@ -123,7 +123,7 @@ function Stats() {
       <label className="field" style={{ maxWidth: 320 }}>Stapel<select value={deck} onChange={(e) => setDeck(e.target.value)}><option value="">Alle</option>{store.decks.map((d) => <option key={d.id} value={d.id}>{deckPath(store, d.id)}</option>)}</select></label>
       <div className="kpis"><Kpi l="Karten" v={s.total} /><Kpi l="Neu" v={s.fresh} /><Kpi l="Lernen" v={s.learning} /><Kpi l="Jung (<21 T)" v={s.young} /><Kpi l="Reif (≥21 T)" v={s.mature} /><Kpi l="Pausiert" v={s.suspended} /><Kpi l="Heute gelernt" v={s.reviewsToday} /><Kpi l="Behaltensquote (30 T)" v={s.retention === null ? "–" : `${Math.round(s.retention * 100)} %`} /><Kpi l="Serie (Tage)" v={s.streak} /></div>
       <div><div className="muted small">Fällig in den nächsten 14 Tagen</div><div className="bars">{s.dueForecast.map((v, i) => <div key={i} title={`${v}`} style={{ height: `${(v / max) * 100}%` }} />)}</div></div>
-      <div><div className="muted small">Gelernt in den letzten 30 Tagen</div><div className="bars">{[...s.last30].reverse().map((x, i) => <div key={i} title={`${x.count}`} style={{ height: `${(x.count / max30) * 100}%` }} />)}</div></div>
+      <div><div className="muted small">Gelernt in den letzten 30 Tagen</div><div className="bars">{s.last30.map((x, i) => <div key={i} title={`${x.count}`} style={{ height: `${(x.count / max30) * 100}%` }} />)}</div></div>
     </div>
   );
 }

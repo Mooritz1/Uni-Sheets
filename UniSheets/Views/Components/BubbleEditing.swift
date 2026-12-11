@@ -94,7 +94,7 @@ struct BubbleContextMenu: View {
     private var acceptsChildren: Bool {
         switch node.kind {
         case .documents, .folder, .semester: true
-        case .root, .timer, .settings, .module, .file: false
+        case .root, .timer, .settings, .flashcards, .module, .file: false
         }
     }
 

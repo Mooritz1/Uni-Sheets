@@ -59,6 +59,8 @@ final class AppModel {
     let study: StudyController
     /// Eigene Notizen und freie Termine (mit Ordnern) je Modul.
     let planner: PlannerController
+    /// Lernkarten (Stapel, Karten, Wiederholungen, Erinnerungen).
+    let flashcards: FlashcardsController
 
     // MARK: Infrastruktur
 
@@ -90,6 +92,7 @@ final class AppModel {
         self.analysis = AnalysisCoordinator()
         self.study = StudyController(paths: paths, files: files)
         self.planner = PlannerController(paths: paths, files: files)
+        self.flashcards = FlashcardsController(paths: paths, files: files)
     }
 
     /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
@@ -114,6 +117,7 @@ final class AppModel {
             detached = loaded
         }
         timer.apply(settings.timer)
+        await flashcards.load()
         currentNodeID = initialNodeID()
         restartWatchers()
         analysis.attach(self)
@@ -137,6 +141,7 @@ final class AppModel {
         await performPendingSaves()
         await study.flush()
         await planner.flush()
+        await flashcards.flush()
     }
 
     // MARK: Navigation
@@ -293,6 +298,7 @@ final class AppModel {
         for task in rescanTasks.values { task.cancel() }
         rescanTasks.removeAll()
         analysis.stopAll()
+        flashcards.reset()
         let fm = FileManager.default
         if let items = try? fm.contentsOfDirectory(at: paths.base, includingPropertiesForKeys: nil) {
             for item in items { try? fm.removeItem(at: item) }
@@ -309,6 +315,13 @@ final class AppModel {
                               paths.base.path(percentEncoded: false)]
         try? relaunch.run()
         NSApplication.shared.terminate(nil)
+    }
+
+    /// Lernkarten-Bubble auf dem Start-Canvas ein- oder ausschalten (Rechtsklick auf die freie Fläche).
+    func setFlashcardsEnabled(_ enabled: Bool) {
+        if !enabled, let node = graph.systemNode(.flashcards), currentNodeID == node.id { goHome() }
+        graph.setFlashcardsEnabled(enabled)
+        scheduleSave(.graph)
     }
 
     func rename(_ nodeID: UUID, to title: String) {

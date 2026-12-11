@@ -6,6 +6,7 @@ import Foundation
 ///     ├── graph.json          Virtuelles Bubble-Netzwerk
 ///     ├── bookmarks.json      Security-Scoped Bookmarks (Finder-Verknüpfungen)
 ///     ├── settings.json       App-Einstellungen
+///     ├── flashcards.json     Lernkarten (Stapel, Karten, Wiederholungen)
 ///     ├── detached.json       Gemerkte IDs getrennter Uni-Ordner
 ///     ├── Indexes/<id>.json   Analyse-Index pro Modul
 ///     ├── Progress/<id>.json  Lernfortschritt pro Modul (Themen, Lernkarten, Aufgaben)
@@ -17,6 +18,10 @@ struct AppSupportPaths: Sendable {
     var graphFile: URL { base.appending(path: "graph.json") }
     var bookmarksFile: URL { base.appending(path: "bookmarks.json") }
     var settingsFile: URL { base.appending(path: "settings.json") }
+    /// Lernkarten (Stapel, Karten, Wiederholungsprotokoll); gleiches Format wie `windows/src/core/cards`.
+    var flashcardsFile: URL { base.appending(path: "flashcards.json") }
+    /// Lesezeichen des Modul-Viewers (`{ "version": 1, "items": [...] }`, siehe PROGRESS.md › Übergaben).
+    var marksFile: URL { base.appending(path: "marks.json") }
     /// Gemerkte Bubble-IDs getrennter Uni-Ordner (`DetachedFolders`).
     var detachedFile: URL { base.appending(path: "detached.json") }
     var indexesDirectory: URL { base.appending(path: "Indexes", directoryHint: .isDirectory) }
