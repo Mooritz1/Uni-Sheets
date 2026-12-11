@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell, Menu } from "electron";
+import { app, BrowserWindow, Notification, dialog, ipcMain, net, protocol, shell, Menu } from "electron";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -54,6 +54,7 @@ const platform: Platform = {
     });
     return r.response === 0 ? "issue" : r.response === 1 ? "file" : "no";
   },
+  desktopNotification(title, body) { if (Notification.isSupported()) { const n = new Notification({ title, body, silent: false }); n.on("click", () => { win?.show(); win?.focus(); }); n.show(); } },
   notify(title, message) { void dialog.showMessageBox(win!, { type: "info", title, message }); },
 };
 
@@ -99,6 +100,9 @@ app.whenReady().then(() => {
     catch (err: any) { service.logs.add("error", `${name}: ${err?.message}`); void handleFatal(`Fehler in ${name}`, err); throw err; }
   });
   createWindow();
+  // Lernkarten-Erinnerungen (laufen, solange die App läuft).
+  setTimeout(() => service.checkCardReminders(), 8000);
+  setInterval(() => service.checkCardReminders(), 60_000);
   app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 

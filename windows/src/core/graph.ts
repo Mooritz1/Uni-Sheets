@@ -3,7 +3,7 @@ import type { BubbleKind, BubbleNode, ChildSortMode, FinderLink } from "./types"
 
 export const naturalCompare = (a: string, b: string) => a.localeCompare(b, "de", { numeric: true, sensitivity: "base" });
 
-export const isSystemKind = (k: BubbleKind) => k === "root" || k === "timer" || k === "documents" || k === "settings";
+export const isSystemKind = (k: BubbleKind) => k === "root" || k === "timer" || k === "documents" || k === "settings" || k === "flashcards";
 
 export const SORT_MODES: { id: ChildSortMode; label: string }[] = [
   { id: "name", label: "Alphabetisch (A–Z)" },
@@ -142,6 +142,14 @@ export class BubbleGraph {
     if (n.parentID) { const p = this.nodes[n.parentID]; p.childIDs = p.childIDs.filter((c) => c !== id); }
     n.parentID = newParent;
     this.nodes[newParent].childIDs.push(id);
+  }
+
+  get flashcardsNode(): BubbleNode | undefined { return Object.values(this.nodes).find((n) => n.kind === "flashcards"); }
+  /** Lernkarten-Bubble ein- bzw. ausschalten (Rechtsklick auf dem Start-Canvas). */
+  setFlashcardsEnabled(enabled: boolean): void {
+    const ex = this.flashcardsNode;
+    if (enabled && !ex) { const root = this.nodes[this.rootID]; const nn = makeNode({ title: "Lernkarten", kind: "flashcards", parentID: root.id }); this.nodes[nn.id] = nn; root.childIDs.push(nn.id); }
+    if (!enabled && ex) { const root = this.nodes[this.rootID]; root.childIDs = root.childIDs.filter((c) => c !== ex.id); delete this.nodes[ex.id]; }
   }
 
   /** Entfernt den Knoten samt Unterbaum; liefert alle entfernten IDs. System-Knoten bleiben. */

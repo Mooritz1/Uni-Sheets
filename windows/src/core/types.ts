@@ -1,6 +1,6 @@
 // Datenmodelle – spiegeln die macOS-App (Models/*.swift). Datumswerte als ISO-8601-Strings.
 
-export type BubbleKind = "root" | "timer" | "documents" | "settings" | "folder" | "semester" | "module" | "file";
+export type BubbleKind = "root" | "timer" | "documents" | "settings" | "flashcards" | "folder" | "semester" | "module" | "file";
 
 export interface FinderLink {
   /** Ordner-/Datei-Wurzel (absoluter Pfad). Auf Windows ersetzt der Pfad das Security-Scoped Bookmark. */

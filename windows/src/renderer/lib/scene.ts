@@ -18,10 +18,12 @@ export function buildScene(nodes: Record<string, BubbleNode>, rootID: string, se
   const items: SceneItem[] = [];
   if (!docs) return items;
   const timer = root.childIDs.map((c) => nodes[c]).find((n) => n?.kind === "timer");
+  const cardsNode = root.childIDs.map((c) => nodes[c]).find((n) => n?.kind === "flashcards");
   const sets = root.childIDs.map((c) => nodes[c]).find((n) => n?.kind === "settings");
   items.push({ key: docs.id, id: docs.id, title: docs.title, kind: "documents", parentKey: null, r: RADIUS.main, main: true, missing: docs.isMissing, canvasPosition: docs.canvasPosition, seed: hash(docs.id) });
   if (timer) items.push({ key: timer.id, id: timer.id, title: timer.title, kind: "timer", parentKey: null, r: RADIUS.compact, fixed: { x: MARGIN + 12 + RADIUS.compact, y: 100 }, canvasPosition: timer.canvasPosition, seed: hash(timer.id) });
   if (sets) items.push({ key: sets.id, id: sets.id, title: sets.title, kind: "settings", parentKey: null, r: RADIUS.compact, canvasPosition: sets.canvasPosition, fixed: { x: MARGIN + 8 + RADIUS.compact, y: -(MARGIN + 8 + RADIUS.compact) }, seed: hash(sets.id) });
+  if (cardsNode) items.push({ key: cardsNode.id, id: cardsNode.id, title: cardsNode.title, kind: "flashcards", parentKey: null, r: RADIUS.compact, canvasPosition: cardsNode.canvasPosition, fixed: { x: MARGIN + 8 + RADIUS.compact * 3 + 16, y: -(MARGIN + 8 + RADIUS.compact) }, seed: hash(cardsNode.id) });
   const visible = (n: BubbleNode, parentVisible: boolean): boolean => n.showsOnCanvas ?? (parentVisible && !isHiddenByDefault(n));
   const walk = (parentKey: string, parentID: string, parentIsDocs: boolean, depth = 1) => {
     for (const cid of nodes[parentID].childIDs) {

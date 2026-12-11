@@ -6,10 +6,10 @@ import { detachableRoots } from "../core/detach";
 import { removeFromUniSheets, restoreItems, sortItems, tagItems } from "./lib/bubbleOps";
 
 export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label: string; run: () => void }) => void; hidden?: BubbleNode[]; canvas?: boolean; open?: () => void; children?: BubbleNode[] }): MenuItem[] {
-  const system = ["root", "timer", "documents", "settings"].includes(node.kind);
+  const system = ["root", "timer", "documents", "settings", "flashcards"].includes(node.kind);
   const items: MenuItem[] = [];
   if (o.open) items.push({ label: "Öffnen", onClick: o.open }, { sep: true });
-  if (node.kind !== "timer" && node.kind !== "settings" && node.kind !== "file") {
+  if (node.kind !== "timer" && node.kind !== "settings" && node.kind !== "flashcards" && node.kind !== "file") {
     items.push(
       { label: "Neue Bubble (virtuell) …", onClick: async () => { const t = await promptText("Neue Bubble", "", "Name", "Anlegen"); if (t) await api.addBubble(node.id, t); } },
       { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(node.id, "folder") },
@@ -17,7 +17,7 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label
       { sep: true },
     );
   }
-  if (!["timer", "settings", "root"].includes(node.kind)) {
+  if (!["timer", "settings", "root", "flashcards"].includes(node.kind)) {
     if (node.kind !== "file" && node.kind !== "module") items.push(...sortItems(node), ...restoreItems(o.hidden ?? []), { sep: true });
     items.push({ label: "Umbenennen …", onClick: async () => { const t = await promptText("Umbenennen", node.title, "Name", "Speichern"); if (t) await api.renameBubble(node.id, t); } });
     if (!system) items.push(
@@ -50,5 +50,6 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label
       if (!node.link) items.push({ label: "Endgültig löschen …", onClick: async () => { if (await confirmDialog("Bubble endgültig löschen?", `„${node.title}“ und alle Unterbubbles werden gelöscht (nicht wiederholbar). Dateien im Ordner bleiben unberührt.`, "Löschen", true)) await api.removeBubble(node.id); } });
     } else if (node.kind === "documents") items.push({ label: "Position zurücksetzen", onClick: () => void api.setCanvasPosition(node.id, null) });
   }
+  if (node.kind === "flashcards") items.push({ sep: true }, { label: "Lernkarten-Bubble entfernen", onClick: () => void api.setFlashcardsEnabled(false) });
   return items;
 }

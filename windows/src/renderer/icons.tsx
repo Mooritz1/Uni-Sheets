@@ -1,7 +1,7 @@
 // Dünne Linien-Symbole als Gegenstück zu den SF-Symbols der macOS-App (BubbleNode.symbol).
 import type { BubbleNode } from "../core/types";
 
-export type IconName = "book" | "timer" | "library" | "cap" | "gear" | "folder" | "calendar" | "bookClosed" | "doc" | "docText" | "docRich" | "slides" | "image" | "docs" | "link" | "alert" | "play" | "pause" | "chevronLeft";
+export type IconName = "book" | "timer" | "library" | "cap" | "gear" | "folder" | "calendar" | "bookClosed" | "doc" | "docText" | "docRich" | "slides" | "image" | "docs" | "link" | "alert" | "play" | "pause" | "chevronLeft" | "cards";
 
 const P: Record<IconName, string[]> = {
   book: ["M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z", "M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"],
@@ -23,6 +23,7 @@ const P: Record<IconName, string[]> = {
   play: ["M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"],
   pause: ["M8 4v16", "M16 4v16"],
   chevronLeft: ["m15 18-6-6 6-6"],
+  cards: ["M7 7h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z", "M9 7V6a2 2 0 0 1 2-2h8", "M5 11V9"],
 };
 
 export function Icon({ name, size = 16, weight = 1.5, className }: { name: IconName; size?: number; weight?: number; className?: string }) {
@@ -40,6 +41,7 @@ export function nodeIcon(n: Pick<BubbleNode, "kind" | "title" | "link">): IconNa
     case "timer": return "timer";
     case "documents": return n.link ? "cap" : "library";
     case "settings": return "gear";
+    case "flashcards": return "cards";
     case "folder": return "folder";
     case "semester": return "calendar";
     case "module": return "bookClosed";

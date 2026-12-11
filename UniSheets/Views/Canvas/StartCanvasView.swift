@@ -77,7 +77,7 @@ struct StartCanvasView: View {
 
     /// Timer und Einstellungen bleiben beim Zoomen an ihrer Bildschirmstelle.
     private static func isFixed(_ item: CanvasScene.Item) -> Bool {
-        item.role == .timer || item.role == .settings
+        item.role == .timer || item.role == .settings || item.role == .flashcards
     }
 
     /// Alle Ebenen des Canvas. `time` ≠ nil → leichtes Schweben (rein zeitabhängig, bildschirmsynchron).
@@ -181,7 +181,7 @@ struct StartCanvasView: View {
                     }
                 }
                 .contextMenu { canvasMenu(for: item) }
-        case .main, .child, .settings:
+        case .main, .child, .settings, .flashcards:
             if let node = item.nodeID.flatMap({ model.graph[$0] }) {
                 GlassOrb(title: node.title, symbol: node.symbol, size: item.pillSize,
                           badge: badge(for: node), isDimmed: node.isMissing, isLifted: lifted)
@@ -202,7 +202,11 @@ struct StartCanvasView: View {
                 CanvasSelectionMenu(mainID: id)
                 Divider()
             }
-            BubbleContextMenu(node: node)
+            if node.kind == .flashcards {
+                Button("Lernkarten-Bubble entfernen") { model.setFlashcardsEnabled(false) }
+            } else {
+                BubbleContextMenu(node: node)
+            }
             Divider()
         } else if item.role == .looseFiles {
             Button("„Dateien“ vom Canvas ausblenden") { model.settings.canvasShowsLooseFiles = false }
@@ -215,6 +219,10 @@ struct StartCanvasView: View {
     /// Rechtsklick auf die freie Fläche.
     @ViewBuilder
     private func backgroundMenu(scene: CanvasScene, size: CGSize) -> some View {
+        Toggle("Lernkarten", isOn: Binding(
+            get: { model.graph.systemNode(.flashcards) != nil },
+            set: { model.setFlashcardsEnabled($0) }))
+        Divider()
         Button("Alle Bubbles zeigen") { fitAll(scene: scene, size: size) }
         Button("Zoom auf 100 %") { setViewport(.identity, size: size) }
         if let documents = model.graph.systemNode(.documents), !model.graph.detachableBookmarks(documents.id).isEmpty {

@@ -18,7 +18,7 @@ enum CanvasKey: Hashable, Sendable {
 /// - Lose Dateien direkt im Uni-Ordner bündelt eine Sammel-Bubble „Dateien“ (abschaltbar).
 struct CanvasScene: Equatable, Sendable {
     enum Role: Equatable, Sendable {
-        case timer, main, child, looseFiles, settings
+        case timer, main, child, looseFiles, settings, flashcards
     }
 
     struct Item: Identifiable, Equatable, Sendable {
@@ -41,7 +41,7 @@ struct CanvasScene: Equatable, Sendable {
         var pillSize: PillSize {
             switch role {
             case .main: .large
-            case .timer, .settings: .compact
+            case .timer, .settings, .flashcards: .compact
             case .looseFiles, .child: depth <= 1 ? .regular : .compact
             }
         }
@@ -77,6 +77,10 @@ struct CanvasScene: Equatable, Sendable {
                                         depth: 1, parent: mainKey, savedPosition: looseFilesPosition))
                 scene.edges.append(Edge(from: mainKey, to: .looseFiles))
             }
+        }
+        if let cards = graph.systemNode(.flashcards) {
+            scene.items.append(Item(key: .node(cards.id), title: cards.title, role: .flashcards,
+                                    kind: .flashcards, depth: 0, savedPosition: cards.canvasPosition))
         }
         if let settings = graph.systemNode(.settings) {
             scene.items.append(Item(key: .node(settings.id), title: settings.title, role: .settings,
@@ -159,6 +163,10 @@ enum CanvasLayout {
             case .settings:
                 let half = halfSizes[item.key] ?? CGSize(width: 80, height: 18)
                 result[item.key] = CGPoint(x: margin + 8 + half.width, y: h - margin - 8 - half.height)
+            case .flashcards:
+                // Rechts neben „App-Einstellungen“ unten links.
+                let half = halfSizes[item.key] ?? CGSize(width: 50, height: 18)
+                result[item.key] = CGPoint(x: margin + 8 + 190 + half.width, y: h - margin - 8 - half.height)
             case .child, .looseFiles: break
             }
         }

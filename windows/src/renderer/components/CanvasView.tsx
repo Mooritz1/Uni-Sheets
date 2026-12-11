@@ -217,12 +217,15 @@ export function CanvasView() {
     const docs = items.find((i) => i.main);
     if (!docs?.id) return;
     const node = app.node(docs.id)!;
+    const hasCards = items.some((i) => i.kind === "flashcards");
     showMenu(e, [
       { label: "Neue Bubble (virtuell) …", onClick: async () => { const t = await promptText("Neue Bubble", "", "Name", "Anlegen"); if (t) await api.addBubble(node.id, t); } },
       { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(node.id, "folder") },
       { sep: true },
       { label: node.link ? "Uni-Ordner wechseln …" : "Uni-Ordner verknüpfen …", onClick: () => void api.linkFolder(node.id, true) },
       ...(detachableRoots(node, app.children(node.id)).length ? [{ label: "Uni-Ordner trennen …", onClick: () => void confirmDetach(node) }] : []),
+      { sep: true },
+      { label: `${hasCards ? "☑" : "☐"} Lernkarten`, onClick: () => void api.setFlashcardsEnabled(!hasCards) },
       { sep: true },
       { label: "Alle Bubbles zeigen", onClick: fitAll },
       { label: "Zoom auf 100 %", onClick: () => setView(IDENTITY) },

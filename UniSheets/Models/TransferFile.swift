@@ -103,6 +103,8 @@ struct TransferFile: Codable, Sendable, Equatable {
     var nodes: [Node]
     var settings: SettingsPart
     var modules: [String: Module]
+    /// Lernkarten (Stapel, Karten, Protokoll der letzten Wiederholungen), optional und ohne Versionssprung.
+    var flashcards: FlashStore?
 
     // MARK: Fehler
 
