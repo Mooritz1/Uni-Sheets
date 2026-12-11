@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { detectMode, fileTypeFor } from "../core/classifier";
+import { detectMode } from "../core/classifier";
+import { detectFileType } from "../core/sniff";
 import { makeGroups } from "../core/analysis/grouping";
 import { type ExamCandidate, candidates, confidentCandidate, isExamPlanName } from "../core/exam";
 import { INDEX_SCHEMA_VERSION, type AnalysisPhase, type DocumentFileType, type ExamDate, type IndexedDocument, type ModuleIndex, type ModuleMode, type ScannedItem } from "../core/types";
@@ -19,7 +20,7 @@ export function listDocuments(dir: string): { rel: string; abs: string; type: Do
       if (e.name.startsWith(".") || e.name.startsWith("~$") || IGNORED.has(e.name)) continue;
       const abs = path.join(d, e.name), r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) { if (depth < 8) walk(abs, r, depth + 1); continue; }
-      const type = fileTypeFor(e.name);
+      const type = detectFileType(abs, e.name);
       if (!type) continue;
       try { const st = fs.statSync(abs); out.push({ rel: r, abs, type, size: st.size, mtime: Math.floor(st.mtimeMs) }); } catch { /* ignore */ }
     }
@@ -34,7 +35,7 @@ function scanForMode(dir: string): ScannedItem[] {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       if (e.name.startsWith(".")) continue;
       if (e.isDirectory()) items.push({ name: e.name, relativePath: e.name, isDirectory: true, fileType: null, children: [] });
-      else { const t = fileTypeFor(e.name); if (t) items.push({ name: e.name, relativePath: e.name, isDirectory: false, fileType: t, children: [] }); }
+      else { const t = detectFileType(path.join(dir, e.name), e.name); if (t) items.push({ name: e.name, relativePath: e.name, isDirectory: false, fileType: t, children: [] }); }
     }
   } catch { /* ignore */ }
   return items;
@@ -102,7 +103,7 @@ export class AnalysisService {
       const files: { abs: string; type: DocumentFileType; size: number; mtime: number }[] = [];
       for (const e of entries) {
         if (!e.isFile() || e.name.startsWith(".") || e.name.startsWith("~$")) continue;
-        const type = fileTypeFor(e.name);
+        const type = detectFileType(path.join(dir, e.name), e.name);
         if (!type || !(type === "image" || isExamPlanName(e.name))) continue;
         const abs = path.join(dir, e.name);
         try { const st = fs.statSync(abs); if (st.size <= 40_000_000) files.push({ abs, type, size: st.size, mtime: Math.floor(st.mtimeMs) }); } catch { /* ignore */ }

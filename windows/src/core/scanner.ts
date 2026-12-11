@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileTypeFor, naturalOrder } from "./scanner-util";
+import { detectFileType } from "./sniff";
+import { naturalOrder } from "./scanner-util";
 import type { ScannedItem } from "./types";
 
 const IGNORED = new Set([".DS_Store", ".git", ".svn", "__MACOSX", ".Trash", "node_modules", "$RECYCLE.BIN", "System Volume Information", "Thumbs.db", "desktop.ini"]);
@@ -42,7 +43,7 @@ export const defaultHiddenCheck = (): HiddenCheck => (process.platform === "win3
 export function scanFolder(root: string, maxDepth = 4, hidden: HiddenCheck = defaultHiddenCheck()): ScannedItem {
   const stat = fs.statSync(root);
   const name = path.basename(root);
-  if (!stat.isDirectory()) return { name, relativePath: "", isDirectory: false, fileType: fileTypeFor(name), children: [] };
+  if (!stat.isDirectory()) return { name, relativePath: "", isDirectory: false, fileType: detectFileType(root, name), children: [] };
   hidden.prefetch(root);
   const hiddenPaths: string[] = [];
   return { name, relativePath: "", isDirectory: true, fileType: null, children: scanChildren(root, "", 1, maxDepth, hidden, hiddenPaths), hiddenPaths };
@@ -67,7 +68,7 @@ function scanChildren(dir: string, rel: string, depth: number, maxDepth: number,
       items.push({ name, relativePath: childRel, isDirectory: true, fileType: null,
         children: depth < maxDepth ? scanChildren(full, childRel, depth + 1, maxDepth, hidden, hiddenPaths) : [] });
     } else {
-      const type = fileTypeFor(name);
+      const type = detectFileType(full, name);
       if (type) items.push({ name, relativePath: childRel, isDirectory: false, fileType: type, children: [] });
     }
   }

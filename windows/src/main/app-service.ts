@@ -144,6 +144,7 @@ export class AppService implements Omit<Api, never> {
     this.pushGraph();
   }
   async hideBubble(id: string) { this.graph.setHidden(id, true); this.pushGraph(); }
+  async showOnlyBubble(id: string) { const ids = this.graph.showOnly(id); this.pushGraph(); return ids; }
   async restoreBubble(id: string) { this.graph.setHidden(id, false); this.pushGraph(); }
   async setSortMode(id: string, mode: ChildSortMode) { const n = this.graph.get(id); if (!n) return; n.sortMode = mode; this.pushGraph(); }
   async reorderBubble(id: string, targetID: string, after: boolean) { this.graph.reorder(id, targetID, after); this.pushGraph(); }

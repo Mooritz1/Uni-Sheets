@@ -94,6 +94,15 @@ export class BubbleGraph {
     if (hidden) n.isHidden = true; else delete n.isHidden;
   }
 
+  /** „Nur diese Bubble zeigen“: blendet alle Geschwister aus (wiederholbar), z. B. im Praxissemester nur „Mercedes“. */
+  showOnly(id: string): string[] {
+    const n = this.nodes[id];
+    if (!n?.parentID) return [];
+    const hidden: string[] = [];
+    for (const sib of this.children(n.parentID)) if (sib.id !== id && !isSystemKind(sib.kind) && !sib.isHidden) { sib.isHidden = true; hidden.push(sib.id); }
+    return hidden;
+  }
+
   /** Wechselt auf „manuell“ (die aktuelle Anzeige-Reihenfolge wird übernommen) und setzt `id` vor/hinter `targetID`. */
   reorder(id: string, targetID: string, after: boolean) {
     const n = this.nodes[id], t = this.nodes[targetID];

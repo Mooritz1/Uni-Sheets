@@ -119,6 +119,15 @@ struct BubbleGraph: Codable, Sendable, Equatable {
         try? update(id) { $0.isHidden = hidden ? true : nil }
     }
 
+    /// „Nur diese Bubble zeigen“: blendet alle Geschwister aus (wiederholbar). Liefert die ausgeblendeten IDs.
+    @discardableResult
+    mutating func showOnly(_ id: UUID) -> [UUID] {
+        guard let node = nodes[id], let parentID = node.parentID else { return [] }
+        let siblings = children(of: parentID).filter { $0.id != id && !$0.kind.isSystem && $0.isHidden != true }
+        for sibling in siblings { setHidden(sibling.id, true) }
+        return siblings.map(\.id)
+    }
+
     /// Setzt `id` vor/hinter `targetID` (gleiche Ebene) und schaltet die Ebene auf manuelle Sortierung;
     /// die aktuell angezeigte Reihenfolge wird dabei übernommen.
     mutating func reorder(_ id: UUID, relativeTo targetID: UUID, after: Bool) {
