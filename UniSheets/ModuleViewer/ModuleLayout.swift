@@ -27,6 +27,8 @@ struct ModuleLayout: Codable, Sendable, Equatable {
     var docTitles: [String: String] = [:]
     /// Aus der Zusammenfassung entfernte Dateien.
     var hiddenDocuments: [String] = []
+    /// false = automatische Trennung nach Semester-Ordnern ausschalten (Standard: an, greift ab 2 Semestern).
+    var splitSemesters: Bool? = nil
 
     init() {}
 
@@ -43,10 +45,11 @@ struct ModuleLayout: Codable, Sendable, Equatable {
             .map { ($0.key.lowercased(), $0.value) })
         docTitles = try c.decodeIfPresent([String: String].self, forKey: .docTitles) ?? [:]
         hiddenDocuments = try c.decodeIfPresent([String].self, forKey: .hiddenDocuments) ?? []
+        splitSemesters = (try c.decodeIfPresent(Bool.self, forKey: .splitSemesters)) == false ? false : nil
     }
 
     var isEmpty: Bool {
-        customSections.isEmpty && sectionOrder.isEmpty && sectionTitles.isEmpty && hiddenSections.isEmpty
+        splitSemesters != false && customSections.isEmpty && sectionOrder.isEmpty && sectionTitles.isEmpty && hiddenSections.isEmpty
             && docSection.isEmpty && docOrder.isEmpty && docTitles.isEmpty && hiddenDocuments.isEmpty
     }
 }
@@ -67,10 +70,62 @@ enum ModuleLayoutLogic {
 
     static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
 
+    // MARK: Semester-Trennung
+
+    /// Semester-Ordner im Pfad (erster passender Ordnername, nicht der Dateiname) oder nil.
+    static func semester(of relativePath: String) -> String? {
+        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).dropLast().map(String.init)
+        return parts.first(where: { FolderClassifier.isSemester($0) })?.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Trennt Abschnitte nach Semester, sobald Dateien aus mindestens zwei Semester-Ordnern stammen.
+    /// Abschnitt-IDs: Original-ID mit den letzten zwei Hex-Stellen = Semester-Rang (wie windows/src/core/layout.ts).
+    static func splitBySemester(_ index: ModuleIndex) -> ModuleIndex {
+        var semOf: [UUID: String] = [:]
+        for d in index.documents { if let s = semester(of: d.relativePath) { semOf[d.id] = s } }
+        var names: [String] = []
+        for s in semOf.values where !names.contains(s) { names.append(s) }
+        guard names.count >= 2 else { return index }
+        func num(_ n: String) -> Int {
+            guard let r = n.range(of: #"\d+"#, options: .regularExpression) else { return 99 }
+            return Int(n[r]) ?? 99
+        }
+        names.sort { (num($0), $0) < (num($1), $1) }
+        var rank: [String: Int] = [:]
+        for (i, n) in names.enumerated() { rank[n] = i + 1 }
+        let assigned = Set(index.groups.flatMap(\.documentIDs))
+        let loose = index.documents.map(\.id).filter { !assigned.contains($0) }
+        let otherID = UUID(uuidString: otherSectionID) ?? UUID()
+        let base = index.groups + [LectureGroup(id: otherID, number: nil, title: otherTitle, documentIDs: loose)]
+        var out: [(r: Int, i: Int, g: LectureGroup)] = []
+        for (i, g) in base.enumerated() {
+            var parts: [Int: [UUID]] = [:]
+            for id in g.documentIDs { parts[semOf[id].flatMap { rank[$0] } ?? 0, default: []].append(id) }
+            for r in parts.keys.sorted() {
+                var ng = g
+                ng.documentIDs = parts[r] ?? []
+                if r == 0 {
+                    if g.id != otherID { out.append((0, i, ng)) }
+                    continue
+                }
+                let hex = String(r & 0xff, radix: 16)
+                let suffix = (hex.count < 2 ? "0" : "") + hex
+                ng.id = UUID(uuidString: String(key(g.id).dropLast(2)) + suffix) ?? UUID()
+                ng.title = "\(names[r - 1]) · \(g.title)"
+                out.append((r, i, ng))
+            }
+        }
+        out.sort { ($0.r == 0 ? 0 : 1, $0.r, $0.i) < ($1.r == 0 ? 0 : 1, $1.r, $1.i) }
+        var result = index
+        result.groups = out.map(\.g)
+        return result
+    }
+
     // MARK: Anwenden
 
     /// Anordnung anwenden: Dateien entfernen/umbenennen/verschieben, Abschnitte ordnen/umbenennen/ausblenden.
-    static func apply(_ layout: ModuleLayout?, to index: ModuleIndex) -> ModuleIndex {
+    static func apply(_ layout: ModuleLayout?, to rawIndex: ModuleIndex) -> ModuleIndex {
+        let index = layout?.splitSemesters == false ? rawIndex : splitBySemester(rawIndex)
         guard let l = layout, !l.isEmpty else { return index }
         let hiddenDocs = Set(l.hiddenDocuments)
         let hiddenSections = Set(l.hiddenSections)
@@ -264,4 +319,6 @@ extension ModuleLayout {
     mutating func restoreSection(_ id: String) { hiddenSections.removeAll { $0 == id.lowercased() } }
     /// Reihenfolge zurück auf automatisch (Titel, Verschiebungen und Ausblendungen bleiben).
     mutating func resetOrder() { sectionOrder = []; docOrder = [:] }
+    /// Automatische Trennung nach Semester ein-/ausschalten.
+    mutating func setSplitSemesters(_ on: Bool) { splitSemesters = on ? nil : false }
 }

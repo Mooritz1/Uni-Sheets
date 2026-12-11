@@ -7,6 +7,7 @@ enum BubbleEditRequest: Identifiable, Equatable {
     case confirmRemove(nodeID: UUID)
     case confirmDetach(nodeID: UUID)
     case setTag(nodeID: UUID)
+    case organize(nodeID: UUID)
 
     var id: String {
         switch self {
@@ -15,6 +16,7 @@ enum BubbleEditRequest: Identifiable, Equatable {
         case .confirmRemove(let id): "remove-\(id)"
         case .confirmDetach(let id): "detach-\(id)"
         case .setTag(let id): "tag-\(id)"
+        case .organize(let id): "organize-\(id)"
         }
     }
 }
@@ -42,6 +44,20 @@ struct BubbleContextMenu: View {
 
         if acceptsChildren {
             sortAndRestoreMenu
+        }
+
+        if node.link?.target == .folder, node.kind != .module {
+            Button("Neuen Ordner auf der Festplatte anlegen…") {
+                guard let name = TextPrompt.ask(title: "Neuer Ordner", message: "Name (wird in „\(node.title)“ angelegt)", confirm: "Anlegen"),
+                      !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                Task { await model.createFolder(under: node.id, name: name, kind: node.kind == .semester ? .module : .folder) }
+            }
+        }
+        if node.link?.target == .folder {
+            Button("Dateien in diesen Ordner einspielen…") { Task { await model.importFiles(into: node.id) } }
+        }
+        if acceptsChildren {
+            Button("Organisieren / Struktur anlegen…") { editor.request = .organize(nodeID: node.id) }
         }
 
         if node.kind == .documents {
@@ -188,6 +204,14 @@ struct BubbleEditingDialogs: ViewModifier {
                     RemoveConfirmSheet(node: node)
                 }
             }
+            .sheet(isPresented: Binding(
+                get: { if case .organize = editor.request { true } else { false } },
+                set: { if !$0, case .organize = editor.request { editor.request = nil } })
+            ) {
+                if case .organize(let id) = editor.request, model.graph[id] != nil {
+                    OrganizeSheet(rootID: id)
+                }
+            }
             .confirmationDialog(
                 ResetTexts.detachTitle,
                 isPresented: Binding(
@@ -286,7 +310,7 @@ private struct TextInputSheet: View {
         case .createVirtual(let parentID): model.createVirtualBubble(named: text, kind: kind, under: parentID)
         case .rename(let id): model.rename(id, to: text)
         case .setTag(let id): model.setTag(id, text)
-        case .confirmRemove, .confirmDetach: break
+        case .confirmRemove, .confirmDetach, .organize: break
         }
         dismiss()
     }

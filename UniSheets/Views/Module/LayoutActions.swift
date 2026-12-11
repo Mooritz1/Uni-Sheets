@@ -120,6 +120,10 @@ struct LayoutActions {
                 items.append(SidebarMenuAction(title: "„\(h.title)“ wieder einblenden") { change { $0.restoreDocument(h.path) } })
             }
         }
+        let splitOff = layout?.splitSemesters == false
+        items.append(SidebarMenuAction(title: splitOff ? "Nach Semester trennen (automatisch)" : "Nicht nach Semester trennen") {
+            change { $0.setSplitSemesters(splitOff) }
+        })
         if let layout, !layout.isEmpty {
             items.append(SidebarMenuAction(title: "Gesamte Anordnung zurücksetzen …", isDestructive: true) {
                 guard TextPrompt.confirm(title: "Anordnung zurücksetzen?",

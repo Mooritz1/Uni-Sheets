@@ -131,4 +131,23 @@ struct ModuleLayoutTests {
         #expect(parsed.layout?.customSections.first?.id == "def")
         #expect(a.updatingLayout { $0 = ModuleLayout() }.layout == nil)
     }
+
+    @Test("Trennung nach Semester ab zwei Semestern, sortiert nach Nummer")
+    func semesterSplit() {
+        var value = ModuleIndex(moduleNodeID: UUID(), mode: .structured)
+        let d = ["3. Semester/Skript.pdf", "5. Semester/Skript.pdf", "5. Semester/Übung.pdf", "Formeln.pdf"].map(doc)
+        value.documents = d
+        value.groups = [LectureGroup(id: g1, number: 1, title: "Skript", documentIDs: [d[0].id, d[1].id])]
+        #expect(ModuleLayoutLogic.semester(of: "5. Semester/a.pdf") == "5. Semester")
+        #expect(ModuleLayoutLogic.semester(of: "Semester 3.pdf") == nil)
+        let applied = ModuleLayoutLogic.apply(nil, to: value)
+        #expect(paths(applied) == [["3. Semester · Skript", "3. Semester/Skript.pdf"],
+                                   ["5. Semester · Skript", "5. Semester/Skript.pdf"],
+                                   ["5. Semester · Weitere Dateien", "5. Semester/Übung.pdf"],
+                                   ["Weitere Dateien", "Formeln.pdf"]])
+        var off = ModuleLayout()
+        off.setSplitSemesters(false)
+        #expect(ModuleLayoutLogic.apply(off, to: value).groups.map(\.title) == ["Skript", "Weitere Dateien"])
+        #expect(ModuleLayoutLogic.apply(nil, to: index()).groups.count == 2)
+    }
 }
