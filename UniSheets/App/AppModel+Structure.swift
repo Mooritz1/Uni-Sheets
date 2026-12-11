@@ -42,7 +42,7 @@ extension AppModel {
                 report(error, title: "Ordner „\(n.name)“ konnte nicht angelegt werden")
             }
         }
-        if !parent.autoSyncEnabled { try? graph.update(parentID) { $0.autoSyncEnabled = true } }
+        if !parent.autoSyncEnabled { enableAutoSync(parentID) }
         await synchronize(nodeID: parentID)
 
         // Ausdrücklich gewählte Arten setzen und die Reihenfolge des Entwurfs übernehmen.
