@@ -222,6 +222,40 @@ Views/Study/StudyGuideView.swift       Bereich „Lernzettel“: Gliederung link
 - Modul-Header: Umschalter „Unterlagen | Lernzettel“ (⌘1/⌘2), darunter Fortschritt des KI-Feinschliffs.
 - Moritz' Wahl auf die Karte „Wo soll die Klausurvorbereitung erscheinen“ steht noch aus; umgesetzt ist die Empfehlung „Beides“.
 
+## Phase 6 – Viewer-Ergänzungen: Titel, Lesezeichen, Markierungen, Kommentare, Mitschriften (2026-12-11)
+
+**Datenmodell (gemeinsam für macOS und Windows, gleiche JSON-Datei, damit die Verzeichnis-Übertragung funktioniert):**
+`Annotations/<moduleID>.json` (Windows: `%APPDATA%/UniSheets/Annotations/`, Mac: `~/Library/Application Support/UniSheets/Annotations/`),
+Mitschrift-Kopien unter `Handnotes/<moduleID>/<id>.<ext>`.
+
+```
+ModuleAnnotations { schemaVersion: 1, moduleNodeID, documents: { "<relativePath der Datei>": DocAnnotations } }
+DocAnnotations {
+  topicTitles: { "<seite>|<erkannter Titel>": "eigener Titel" }   // topicKey = pageIndex + "|" + Originaltitel (IDs ändern sich bei Neuanalyse)
+  hiddenTopics: [topicKey]                                        // ausgeblendete erkannte Themen
+  customTopics: [{ id, title, pageIndex, endPageIndex?, parentKey? }]  // parentKey fehlt = automatisch einordnen, null = oberste Ebene, sonst topicKey/ID
+  bookmarks: [{ id, pageIndex, title, note?, color?, markID?, createdAt }]
+  marks:     [{ id, pageIndex, kind: "highlight"|"pen", color, rects?: [{x,y,w,h}], points?: [[x,y]], width?, text?, createdAt }]
+  comments:  [{ id, pageIndex, x, y, text, rects?, markID?, createdAt }]
+  handnotes: [{ id, title, fileName, kind: "image"|"pdf", pageIndex|null, markID?, createdAt }]
+}
+```
+Koordinaten sind normiert (0…1, Ursprung links oben der Seite), Farben als Schlüssel (`yellow green blue pink orange red black`),
+Zeitstempel als `toISOString()`-Strings (Swift liest sie als `String`, nicht als `Date`). Alles ist nur **Anzeige-Ebene**: der Analyse-Index
+(`Indexes/`) bleibt unverändert, `applyAnnotations` (TS) bzw. `AnnotationLogic.apply` (Swift) setzt Umbenennungen, Ausblendungen und eigene Abschnitte erst
+beim Anzeigen ein. Die PDF-Dateien selbst werden nie verändert.
+
+**Für den Lernkarten-Thread:** Lesezeichen/Markierungen/Kommentare lassen sich über `collect` (TS `core/annotations.ts`) bzw.
+`AnnotationLogic.collect` (Swift) pro Modul listen (`CollectionItem { kind, id, documentPath, pageIndex, title, detail?, color?, createdAt }`).
+Ein Lesezeichen-Tab für Lernkarten kann dieselbe Struktur nutzen; Karten aus markierten Stellen: `marks[].text` (Textmarker speichert den markierten Text, max. 400 Zeichen).
+Neue Dateien: Windows `core/annotations.ts`, `renderer/lib/useAnnotations.ts`, `renderer/components/{PdfViewer,ViewerToolbar,HandnotePanel,BookmarksView}.tsx`, API `getAnnotations/saveAnnotations/importHandnotes/deleteHandnoteFile/handnoteURL`;
+macOS `Models/Annotations.swift`, `ModuleViewer/AnnotationLogic.swift`, `Study/AnnotationsController.swift`, `Views/Module/{PDFKitView,PDFAnnotationSupport,AnnotatedPDFArea,ViewerToolbar,HandnotePanel,BookmarksPane,AnnotationActions,TextPrompt}.swift`, `DesignSystem/CaretFix.swift`.
+
+**Entscheidungen:** Textmarker = Text auswählen, Markierung entsteht beim Loslassen (Zeilen-Rechtecke, auch auf Scans nur mit Textebene); Kommentare nur als kleines Symbol
+mit Popover/Popup (keine Seitenleiste); Mitschriften werden kopiert (Original bleibt), Pin auf der Seite bzw. an der verknüpften Markierung; Rechtsklick-Menüs statt vieler Knöpfe;
+⌘Z macht die letzten 40 Änderungen rückgängig (Mitschrift löschen nicht); Pfeiltasten blättern nur, wenn kein Textfeld den Fokus hat; Tabs: Strg/⌘ 1 Unterlagen, 2 Lernzettel, 3 Lesezeichen, 4 Planung.
+**Cursor-Bug (macOS):** Akzent „Monochrom“ ist `.primary` (dynamisch/teiltransparent) und wird als Cursorfarbe auf Glasflächen unsichtbar; `CaretFix` setzt bei jeder Auswahländerung eine deckende Cursorfarbe (schwarz/weiß je Erscheinungsbild) und zeichnet die Marke neu. Windows: `caret-color` explizit gesetzt.
+
 ## Phase 2 – Analyse-Engine (fertig)
 
 ```
