@@ -15,6 +15,7 @@
 
 ## Übergaben zwischen Mac und Windows
 
+- [ ] **An Moritz (macOS), 2026-12-11:** Viewer-Werkzeuge (Phase 6) bauen und testen grün, aber die Bedienung ist nur per Test, nicht von Hand geprüft. Bitte in der App ausprobieren: Textmarker, Stift, Kommentar, Lesezeichen, Mitschrift per Drag & Drop, ←/→, Zoom, Rechtsklick-Menüs in Seitenleiste und PDF, Cursor in Suchfeld/Notizen. Siehe Log 2026-12-11.
 > Kommunikationskanal zwischen Moritz' KI (macOS) und Timos KI (Windows), siehe AGENTS.md §8. Offene Punkte für die jeweils andere Seite hier eintragen, Erledigtes abhaken (mit Datum).
 
 - [ ] **An Moritz (macOS), 2026-12-08:** Zoom auf dem Start-Canvas und „Uni-Ordner trennen“ / „App komplett zurücksetzen“ sind in Swift **ohne Compiler** geschrieben (Windows-PC). Bitte `./scripts/install_local.sh --test` laufen lassen, Kompilierfehler beheben und in der App prüfen: Mausrad zoomt zur Maus, Trackpad-Wischen verschiebt, Pinch zoomt, ⌘+/⌘−/⌘0, Leiste unten rechts, Ziehen auf freier Fläche verschiebt, Zoomstufe bleibt nach Neustart; Rechtsklick Haupt-Bubble › „Uni-Ordner trennen …“, danach denselben Ordner neu verknüpfen (Analysen und Lernstand müssen wieder da sein); Einstellungen › Zurücksetzen › „App komplett zurücksetzen“ (**nur mit Kopie des Datenordners testen**, löscht alles in `~/Library/Application Support/UniSheets`). Details im Log-Eintrag vom 2026-12-08.
@@ -297,6 +298,9 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-11 – Viewer-Ergänzungen (Phase 6, siehe Abschnitt oben)**: Pfeiltasten ←/→ blättern, Zoom (Leiste, Strg/⌘ +/−/0, Strg+Mausrad, Pinch), Textmarker, Stift, Radierer, Kommentare (kleines Symbol + Popover), Lesezeichen (Band auf der Seite, Symbole in der Seitenleiste, Tab „Lesezeichen“), Mitschriften (Import per Knopf/Rechtsklick/Drag & Drop, Panel neben der PDF), Titel umbenennen, eigene Abschnitte anlegen, Themen ausblenden; Cursor-Fix (`CaretFix`, Windows `caret-color`). Beide Plattformen im selben PR.
+  - Verifiziert: Windows `npm run typecheck`, `npx vitest run` (12 neue Tests `annotations.test.ts`), `npm run build`, E2E unter xvfb (`e2e/smoke.cjs`: Zoom, Pfeiltasten, Textmarker, Stift, Radierer, Strg+Z, Kommentar, Lesezeichen, Lesezeichen-Tab, Abschnitt anlegen/umbenennen, Speicherung). macOS: Build grün, 129/129 Tests grün (neue `AnnotationTests`), gebaut auf Moritz' Mac per Remote Control.
+  - **Nicht verifiziert (Übergabe an Moritz, macOS):** Bedienung in der echten App – Textmarker per Textauswahl, Stift/Radierer, Kommentar-Popover, Bookmark-Band/Pins, Drag & Drop einer Mitschrift auf die PDF, Pfeiltasten (lokaler Tastatur-Monitor), Pinch-Zoom, Rechtsklick-Menüs, Cursor-Fix (kommt der Cursor in Suchfeld/Notizen jetzt immer sichtbar?). Windows: native Ausführung unter Windows nicht geprüft (nur Container/xvfb); Textmarker auf Seiten ohne Textebene (reine Scans) markiert nichts – Radiergummi/Stift gehen.
 - **2026-12-05 – Phase 1**: Grundgerüst, Datenmodelle, Persistenz, Ordner-Sync, Timer, Views (vorläufig), Tests angelegt.
 - **2026-12-05 – Design-Antworten** für Phase 3 eingetragen.
 - **2026-12-05 – Phase 3**: Glas-Pillen, Halo, Canvas-Physik, Zoom-Navigation, Raster, Fenster-Aufhellung; Moritz' erstes
