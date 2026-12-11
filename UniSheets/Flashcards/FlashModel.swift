@@ -210,7 +210,7 @@ struct FlashStore: Codable, Equatable, Sendable {
     private static func lossy<T: Decodable>(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> [T] {
         guard var list = try? c.nestedUnkeyedContainer(forKey: key) else { return [] }
         var out: [T] = []
-        while !list.isEmpty {
+        while !list.isAtEnd {
             if let item = try? list.decode(T.self) { out.append(item) } else { _ = try? list.decode(AnyDecodable.self) }
         }
         return out

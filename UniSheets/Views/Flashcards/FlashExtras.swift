@@ -12,6 +12,8 @@ struct FlashMark: Decodable, Identifiable, Sendable {
     var note: String?
     var createdAt: Int?
 
+    enum CodingKeys: String, CodingKey { case id, moduleID, documentPath, pageIndex, title, note, createdAt }
+
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -31,7 +33,7 @@ struct FlashMarksFile: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         var out: [FlashMark] = []
         if var list = try? c.nestedUnkeyedContainer(forKey: .items) {
-            while !list.isEmpty {
+            while !list.isAtEnd {
                 if let m = try? list.decode(FlashMark.self) { out.append(m) } else { _ = try? list.decode(Skip.self) }
             }
         }
