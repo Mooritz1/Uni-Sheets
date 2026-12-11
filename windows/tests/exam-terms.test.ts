@@ -68,6 +68,7 @@ describe("Begriffserkennung", () => {
     expect(definitionEntry("Hinweis: Dieser Wert gilt nur bei Nennbetrieb des Motors")).toBeNull();
   });
   it("echte Definitionen bleiben erhalten", () => {
+    expect(isDefinition("Definition: Eine Regelstrecke ist der zu regelnde Teil der Anlage.")).toBe(true);
     expect(definitionEntry("Drehmoment: Produkt aus Kraft und Hebelarm bei der Rotation")?.term).toBe("Drehmoment");
     expect(definitionEntry("Unter einem Sensor versteht man ein Bauteil, das Größen erfasst")?.term).toBe("Sensor");
   });

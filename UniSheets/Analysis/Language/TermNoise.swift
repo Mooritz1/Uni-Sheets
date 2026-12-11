@@ -12,7 +12,7 @@ enum TermNoise {
     private static let labels: Set<String> = Set("""
         hinweis hinweise beispiel beispiele merke achtung wichtig quelle quellen fazit zusammenfassung inhalt inhalte gliederung agenda \
         übersicht überblick einleitung motivation ausblick lernziele lernziel ziele ziel fragen frage literatur anmerkung anmerkungen \
-        bemerkung bemerkungen definition definitionen satz lemma beweis lösung lösungen antwort antworten aufgabe aufgaben übung übungen \
+        bemerkung bemerkungen satz lemma beweis lösung lösungen antwort antworten aufgabe aufgaben übung übungen \
         vorteile nachteile eigenschaften voraussetzungen vorgehen schritte ergebnis ergebnisse anwendung anwendungen fortsetzung note notes \
         example examples source sources summary outline contents overview introduction question questions answer answers solution exercise \
         remark hint tip warning

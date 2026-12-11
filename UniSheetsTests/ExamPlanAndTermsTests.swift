@@ -80,6 +80,7 @@ struct ExamPlanAndTermsTests {
         #expect(DefinitionExtractor.entry(from: caption) == nil)
         #expect(!KeyPointClassifier.isDefinition("Beispiel 3: Berechnung des Drehmoments bei Volllast"))
         #expect(DefinitionExtractor.entry(from: "Hinweis: Dieser Wert gilt nur bei Nennbetrieb des Motors") == nil)
+        #expect(KeyPointClassifier.isDefinition("Definition: Eine Regelstrecke ist der zu regelnde Teil der Anlage."))
         #expect(DefinitionExtractor.entry(from: "Drehmoment: Produkt aus Kraft und Hebelarm bei der Rotation")?.term == "Drehmoment")
     }
 }
