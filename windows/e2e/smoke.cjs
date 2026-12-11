@@ -37,6 +37,13 @@ const { BubbleGraph } = require("../dist/core/graph.js");
   await win.evaluate(async () => { const s = await window.unisheets.call("getState"); const d = Object.values(s.graph.nodes).find((n) => n.kind === "documents"); await window.unisheets.call("syncNode", d.id); });
   await win.waitForTimeout(2500);
   await win.screenshot({ path: path.join(shots, "1-canvas.png") });
+  // Timer-Bubble ist frei beweglich und merkt sich die Position (normalisiert).
+  { const t = win.locator(".bubble:has-text('Timer')").first(), box = await t.boundingBox();
+    await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await win.mouse.down(); await win.mouse.move(640, 300, { steps: 8 }); await win.mouse.up();
+    await win.waitForTimeout(600);
+    const pos = await win.evaluate(async () => { const s = await window.unisheets.call("getState"); return Object.values(s.graph.nodes).find((n) => n.kind === "timer").canvasPosition; });
+    console.log("Timer-Position:", JSON.stringify(pos)); if (!pos || Math.abs(pos.x - 0.5) > 0.05) throw new Error("Timer-Bubble ließ sich nicht verschieben");
+    await win.screenshot({ path: path.join(shots, "1b-timer-moved.png") }); await win.mouse.move(640, 300); }
   const titles = await win.$$eval(".bubble .label", (els) => els.map((e) => e.textContent));
   console.log("Bubbles:", titles.join(" | "));
   // Hauptbubble → Grid → Inhalt → 1. Semester → Modul

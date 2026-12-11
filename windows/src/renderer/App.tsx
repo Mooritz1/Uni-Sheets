@@ -8,6 +8,7 @@ import { ModuleView } from "./components/ModuleView";
 import { SettingsView } from "./components/SettingsView";
 import { TimerOptionsView, TimerPill } from "./components/Timer";
 import { UIHost } from "./ui";
+import { Icon } from "./icons";
 import { CardsView } from "./components/cards/CardsView";
 
 function Breadcrumbs() {
@@ -15,10 +16,11 @@ function Breadcrumbs() {
   const path = app.path(app.nav.id);
   return (
     <div className="glass crumbs">
+      {app.canBack && <><button className="back" title="Zurück (Alt+←)" onClick={app.back}><Icon name="chevronLeft" size={13} weight={2} /></button><span className="sep vbar" /></>}
       {path.map((n, i) => (
         <span key={n.id} style={{ display: "contents" }}>
           {i > 0 && <span className="sep">›</span>}
-          <button className={i === 0 ? "title" : ""} disabled={i === path.length - 1} onClick={() => app.open(n.id)}>{n.kind === "root" ? "Uni-Sheets" : n.title}</button>
+          <button className={i === 0 ? "title" : ""} disabled={i === path.length - 1} onClick={() => app.open(n.id)}>{n.kind === "root" && <Icon name="book" size={13} />}{n.kind === "root" ? "Uni-Sheets" : n.title}</button>
         </span>
       ))}
     </div>
@@ -52,10 +54,10 @@ export function App() {
         <Breadcrumbs />
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
           {app.overall.running && <span className="pill small">Analyse läuft …</span>}
-          {n?.kind !== "timer" && <TimerPill onOpen={() => { const t = Object.values(app.nodes).find((x) => x.kind === "timer"); if (t) app.open(t.id); }} />}
+          {(n?.kind === "module" || n?.kind === "file") && <TimerPill onOpen={() => { const t = Object.values(app.nodes).find((x) => x.kind === "timer"); if (t) app.open(t.id); }} />}
         </div>
       </div>
-      <div key={app.nav.id} className={`view ${app.nav.back ? "back" : ""}`} style={{ ["--zx" as string]: `${o?.x ?? 50}%`, ["--zy" as string]: `${o?.y ?? 50}%` }}>
+      <div key={app.nav.id} className={`view ${app.nav.back ? "back" : ""} ${n?.kind === "root" ? "fullbleed" : ""}`} style={{ ["--zx" as string]: `${o?.x ?? 50}%`, ["--zy" as string]: `${o?.y ?? 50}%` }}>
         <CurrentView />
       </div>
       {app.flash > 0 && <div key={app.flash} className="signal-flash" />}

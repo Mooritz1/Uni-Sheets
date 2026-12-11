@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bubbleMenu } from "../bubbleMenu";
 import { api } from "../lib/bridge";
 import { type Body, curve, idleOffset, step } from "../lib/physics";
-import { buildScene, defaultOffsets, type SceneItem } from "../lib/scene";
+import { buildScene, defaultMainPosition, defaultOffsets, MIN_TOP, type SceneItem } from "../lib/scene";
+import { Icon, nodeIcon } from "../icons";
 import { fitView, IDENTITY, restoreView, storeView, toWorld, type View, ZOOM_STEP, zoomAt } from "../lib/viewport";
 import { useApp } from "../store";
+import { format, phaseMs } from "../lib/timer";
 import { promptText, showMenu } from "../ui";
 import { confirmDetach } from "../lib/reset";
 import { detachableRoots } from "../../core/detach";
@@ -28,7 +30,6 @@ export function CanvasView() {
   const [panning, setPanning] = useState(false);
 
   const items = useMemo(() => buildScene(app.nodes, app.rootID, app.settings), [app.nodes, app.rootID, app.settings.canvasShowsLooseFiles, app.settings.canvasLooseFilesOffset]); // eslint-disable-line
-  const defaults = useMemo(() => defaultOffsets(items), [items]);
   const fixedKeys = useRef(new Set<string>());
   fixedKeys.current = new Set(items.filter((i) => i.fixed).map((i) => i.key));
 
@@ -100,10 +101,13 @@ export function CanvasView() {
     const keep = new Set(items.map((i) => i.key));
     for (const k of [...map.keys()]) if (!keep.has(k)) map.delete(k);
     const mainItem = items.find((i) => i.main);
-    const mainPos = mainItem ? mainItem.canvasPosition ?? { x: 0.5, y: 0.5 } : { x: 0.5, y: 0.5 };
+    const mainPos = mainItem?.canvasPosition ?? defaultMainPosition(size);
+    const mainAnchor = { x: mainPos.x * size.w, y: mainPos.y * size.h };
+    const defaults = defaultOffsets(items, size, mainAnchor);
     const anchorOf = (i: SceneItem): { x: number; y: number } => {
-      if (i.fixed) return { x: i.fixed.x >= 0 ? i.fixed.x : size.w + i.fixed.x, y: i.fixed.y >= 0 ? i.fixed.y : size.h + i.fixed.y };
-      if (i.main) return { x: mainPos.x * size.w, y: mainPos.y * size.h - 10 };
+      // Timer/Einstellungen: frei verschiebbar, gespeichert normalisiert (0…1) im Fenster; sonst Standardplatz in der Ecke.
+      if (i.fixed) return i.canvasPosition ? { x: i.canvasPosition.x * size.w, y: i.canvasPosition.y * size.h } : { x: i.fixed.x >= 0 ? i.fixed.x : size.w + i.fixed.x, y: i.fixed.y >= 0 ? i.fixed.y : size.h + i.fixed.y };
+      if (i.main) return mainAnchor;
       return { x: 0, y: 0 };
     };
     for (const i of items) {
@@ -119,7 +123,7 @@ export function CanvasView() {
       if (i.parentKey && !i.fixed) { b.parent = i.parentKey; b.ox = off.x; b.oy = off.y; } else { b.parent = undefined; b.ax = a.x; b.ay = a.y; }
     }
     awake.current = true;
-  }, [items, defaults, size]);
+  }, [items, size]);
 
   // Animations-Schleife
   useEffect(() => {
@@ -151,8 +155,7 @@ export function CanvasView() {
   const persist = useCallback((key: string) => {
     const b = bodies.current.get(key), item = items.find((i) => i.key === key);
     if (!b || !item) return;
-    if (item.fixed) return;
-    if (item.main) { void api.setCanvasPosition(item.id!, { x: b.x / size.w, y: (b.y + 10) / size.h }); b.ax = b.x; b.ay = b.y; return; }
+    if (item.fixed || item.main) { void api.setCanvasPosition(item.id!, { x: b.x / size.w, y: b.y / size.h }); b.ax = b.x; b.ay = b.y; return; }
     const par = item.parentKey ? bodies.current.get(item.parentKey) : undefined;
     if (!par) return;
     const off = { x: b.x - par.x, y: b.y - par.y };
@@ -195,7 +198,7 @@ export function CanvasView() {
     const p = pointerWorld(e, item);
     b.held = true;
     b.x = Math.min(size.w - b.r, Math.max(b.r, p.x - d.dx));
-    b.y = Math.min(size.h - b.r, Math.max(b.r + 56, p.y - d.dy));
+    b.y = Math.min(size.h - b.r, Math.max(b.r + (item?.fixed ? 56 : MIN_TOP), p.y - d.dy));
     awake.current = true;
   };
   const onUp = (e: React.PointerEvent, item: SceneItem) => {
@@ -231,18 +234,32 @@ export function CanvasView() {
 
   const renderBubble = (i: SceneItem) => {
     const n = i.id ? app.node(i.id) : undefined;
+    const icon = i.kind === "looseFiles" ? "docs" : n ? nodeIcon(n) : "folder";
+    const d = i.r * 2;
+    const running = app.timer.running, active = i.kind === "timer" && (running || app.timer.completedFocus > 0 || app.timer.remainingMs !== phaseMs(app.settings.timer, app.timer.phase));
     return (
       <div key={i.key} ref={(el) => { if (el) els.current.set(i.key, el); else els.current.delete(i.key); }}
         className={`bubble ${i.main ? "main" : ""} ${i.missing ? "missing" : ""} ${drag.current?.key === i.key ? "dragging" : ""}`}
-        style={{ width: i.r * 2, height: i.r * 2, fontSize: i.main ? 18 : i.kind === "settings" ? 10.5 : i.r < 45 ? 12 : 14, padding: i.kind === "settings" ? 4 : undefined }}
+        style={{ width: d, height: d, fontSize: Math.max(11, d * (i.main ? 0.12 : 0.115)), ["--pad" as string]: `${Math.round(d * 0.07)}px` }}
+        title={i.title}
         onPointerDown={(e) => onDown(e, i)} onPointerMove={onMove} onPointerUp={(e) => onUp(e, i)}
         onContextMenu={(e) => { e.stopPropagation(); if (n) showMenu(e, bubbleMenu(n, { toast: app.toast, open: () => app.open(n.id), children: app.children(n.id), hidden: app.hiddenChildren(n.id) })); }}>
-        <div className="label">{i.kind === "timer" ? "⏱ Timer" : i.kind === "settings" ? "⚙ Einstellungen" : i.kind === "flashcards" ? "🗂 Lernkarten" : i.title}</div>
-        {i.sub && <div className="sub">{i.sub}</div>}
-        {app.scanning.includes(i.id ?? "") && <div className="sub">synchronisiert …</div>}
+        <div className="orb-body">
+          <Icon name={icon} size={Math.round(d * 0.2)} weight={1.2} className="orb-icon" />
+          <div className="label">{i.title}</div>
+          {i.sub && <div className="sub">{i.sub}</div>}
+          {app.scanning.includes(i.id ?? "") && <div className="sub">synchronisiert …</div>}
+        </div>
+        {i.kind === "timer" && (
+          <button className={`orb-play glass ${active ? "active" : ""}`} aria-label={running ? "Timer pausieren" : "Timer starten"} title={running ? "Timer pausieren" : "Timer starten"}
+            onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); running ? app.timerCtl.pause() : app.timerCtl.start(); }}>
+            <Icon name={running ? "pause" : "play"} size={13} weight={1.8} />{active && <span>{format(app.timer.remainingMs)}</span>}
+          </button>
+        )}
       </div>
     );
   };
+
 
   const docs = items.find((i) => i.main);
   const docsNode = docs?.id ? app.node(docs.id) : undefined;
@@ -254,6 +271,7 @@ export function CanvasView() {
       <svg className="links">{items.filter((i) => i.parentKey).map((i) => <path key={i.key} ref={(el) => { if (el) linkEls.current.set(i.key, el); else linkEls.current.delete(i.key); }} />)}</svg>
       {items.filter((i) => !i.fixed).map(renderBubble)}
       </div>
+      <div className="start-title" aria-hidden="true">Uni-Sheets</div>
       {items.filter((i) => i.fixed).map(renderBubble)}
       <div className="zoom-bar glass" onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
         <button title="Verkleinern (Strg −)" onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>

@@ -5,6 +5,7 @@ import { api } from "../lib/bridge";
 import { restoreItems, sortItems } from "../lib/bubbleOps";
 import { useApp } from "../store";
 import { promptText, showMenu } from "../ui";
+import { Icon, nodeIcon } from "../icons";
 
 /** Alle Bubbles einer Ebene sind gleich groß (Moritz, 2026-12-09). */
 const DIAMETER = 150;
@@ -35,6 +36,8 @@ export function GridView({ id }: { id: string }) {
       if (await api.moveBubble(dragged, target)) app.toast(`„${app.node(dragged)?.title}“ nach „${app.node(target)?.title}“ verschoben`);
     } else await api.reorderBubble(dragged, target, z === "after");
   };
+  const fullPath = node.link ? [node.link.rootPath, node.link.relativePath].filter(Boolean).join("\\").replace(/[\\/]+/g, "\\") : "";
+  const settingsNode = Object.values(app.nodes).find((x) => x.kind === "settings");
   const menu = (e: React.MouseEvent) => showMenu(e, [
     { label: "Neue Bubble (virtuell) …", onClick: async () => { const t = await promptText("Neue Bubble", "", "Name", "Anlegen"); if (t) await api.addBubble(id, t); } },
     { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(id, "folder") },
@@ -47,6 +50,7 @@ export function GridView({ id }: { id: string }) {
   ]);
   return (
     <div className="grid-view" onContextMenu={menu}>
+      <div className="grid-head"><h1>{node.title}</h1>{node.link && <div className="path" title={fullPath}>{fullPath}</div>}</div>
       {kids.map((k) => {
         const d = DIAMETER;
         const tag = tagLabel(k);
@@ -60,8 +64,9 @@ export function GridView({ id }: { id: string }) {
             onDrop={(e) => void drop(e, k.id)}
             onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); app.open(k.id, { x: ((r.left + r.width / 2) / innerWidth) * 100, y: ((r.top + r.height / 2) / innerHeight) * 100 }); }}
             onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id), children: app.children(k.id), hidden: app.hiddenChildren(k.id) })); }}>
-            <div><div className="label" style={{ fontSize: 14 }}>{k.title}</div>
-              {(tag || k.isMissing) && <div className="sub">{tag}{k.isMissing ? `${tag ? " · " : ""}fehlt` : ""}</div>}</div>
+            <Icon name={nodeIcon(k)} size={Math.round(d * 0.17)} weight={1.2} className="orb-icon" />
+            <div className="label" style={{ width: d * 0.74 }}>{k.title}</div>
+            {(tag || k.isMissing) && <div className="sub">{tag}{k.isMissing ? `${tag ? " · " : ""}fehlt` : ""}</div>}
           </div>
         );
       })}
@@ -71,6 +76,9 @@ export function GridView({ id }: { id: string }) {
           <div>{node.link ? "Dieser Ordner enthält noch nichts Lesbares." : "Noch leer. Verknüpfe einen Ordner oder lege per Rechtsklick eine Bubble an."}</div>
           <button className="btn primary" onClick={() => (node.link ? void api.syncNode(id) : void api.linkFolder(id, true))}>{node.link ? "Neu einlesen" : "Ordner verknüpfen …"}</button>
         </div></div>
+      )}
+      {settingsNode && node.kind !== "settings" && (
+        <button className="pill settings-pill" onClick={(e) => { e.stopPropagation(); app.open(settingsNode.id); }} onContextMenu={(e) => e.stopPropagation()}><Icon name="gear" size={15} />{settingsNode.title}</button>
       )}
     </div>
   );
