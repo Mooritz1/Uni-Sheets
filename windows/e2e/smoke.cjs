@@ -141,6 +141,28 @@ const { BubbleGraph } = require("../dist/core/graph.js");
   const saved = await win.evaluate((m) => window.unisheets.call("getAnnotations", m), modID);
   const dd = Object.values(saved.documents)[0];
   check(!!dd && dd.marks.length >= 2 && dd.comments.length === 1 && dd.bookmarks.length === 1 && dd.customTopics.length === 1, "alles gespeichert (Markierungen, Kommentar, Lesezeichen, Abschnitt)");
+  // ---- Anordnung der Seitenleiste: eigener Abschnitt, Ziehen, Umbenennen, Datei entfernen/wieder einblenden ----
+  const newSec = async (name) => { await win.locator(".sidebar .icon-btn").click(); await win.getByRole("button", { name: /Neuen Abschnitt anlegen/ }).click(); await win.waitForTimeout(250);
+    await win.locator(".modal input").fill(name); await win.locator(".modal .btn.primary").click(); await win.waitForTimeout(400); };
+  await newSec("Praktikum"); await newSec("Altklausuren");
+  check((await win.locator(".sidebar .sec-title", { hasText: "Praktikum" }).count()) === 1, "Eigener Abschnitt „Praktikum“ angelegt");
+  const order = async () => win.$$eval(".sidebar .sec-title", (els) => els.map((e) => e.textContent.trim()));
+  const before = await order();
+  await win.locator(".sidebar .sec-title", { hasText: "Altklausuren" }).dragTo(win.locator(".sidebar .sec-title", { hasText: "Praktikum" }), { targetPosition: { x: 40, y: 2 } });
+  await win.waitForTimeout(500);
+  const after = await order();
+  check(after.findIndex((t) => t.includes("Altklausuren")) < after.findIndex((t) => t.includes("Praktikum")) && before.findIndex((t) => t.includes("Altklausuren")) > before.findIndex((t) => t.includes("Praktikum")), "Abschnitt per Ziehen nach oben verschoben");
+  await win.locator(".sidebar .sec-title", { hasText: "Praktikum" }).click({ button: "right" });
+  await win.getByRole("button", { name: "Abschnitt umbenennen …" }).click(); await win.waitForTimeout(250);
+  await win.locator(".modal input").fill("Praktikum V1"); await win.locator(".modal .btn.primary").click(); await win.waitForTimeout(400);
+  check((await win.locator(".sidebar .sec-title", { hasText: "Praktikum V1" }).count()) === 1, "Abschnitt umbenannt");
+  // Eigenen Abschnitt wieder löschen
+  await win.locator(".sidebar .sec-title", { hasText: "Praktikum V1" }).click({ button: "right" });
+  await win.getByRole("button", { name: "Abschnitt löschen" }).click(); await win.waitForTimeout(400);
+  check((await win.locator(".sidebar .sec-title", { hasText: "Praktikum V1" }).count()) === 0, "Eigener Abschnitt gelöscht");
+  await win.waitForTimeout(700);
+  const lay = (await win.evaluate((m) => window.unisheets.call("getAnnotations", m), modID)).layout;
+  check(!!lay && lay.customSections.length === 1 && lay.sectionOrder.length > 0, "Anordnung gespeichert (layout im Annotations-JSON)");
   await win.getByRole("button", { name: "Lernzettel" }).click(); await win.waitForTimeout(1200);
   await win.screenshot({ path: path.join(shots, "5-lernzettel.png") });
   await win.getByRole("button", { name: "Planung" }).click(); await win.waitForTimeout(600);

@@ -83,6 +83,18 @@ describe("Entfernen, Wiederholen, Verschieben", () => {
   });
 });
 
+describe("Nur diese Bubble zeigen", () => {
+  it("blendet Geschwister aus und lässt sich per Wiederholen zurücknehmen", () => {
+    const { g, docs, mk } = setup();
+    const a = mk("Mercedes", "folder"), b = mk("Rest 1", "folder"), c = mk("Rest 2", "file");
+    const ids = g.showOnly(a.id);
+    expect(ids.sort()).toEqual([b.id, c.id].sort());
+    expect(titles(g.sortedChildren(docs.id))).toEqual(["Mercedes"]);
+    ids.forEach((i) => g.setHidden(i, false));
+    expect(g.sortedChildren(docs.id)).toHaveLength(3);
+  });
+});
+
 describe("Tags", () => {
   it("automatisch aus der Art, ausblendbar, eigener Text", () => {
     const m = makeNode({ title: "M", kind: "module" });

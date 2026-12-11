@@ -44,6 +44,8 @@ struct OutlineSection: Identifiable, Hashable, Sendable {
     var rows: [OutlineRow]
     /// Art des Abschnitts (`nil` = Vorlesung/Themengruppe).
     var kind: DocumentKind? = nil
+    /// Selbst angelegter Abschnitt (darf leer sein).
+    var isCustom = false
 
     /// Erstes Dokument – Klick auf den Abschnittstitel öffnet es.
     var primaryDocumentID: UUID? { documentIDs.first }
@@ -72,8 +74,10 @@ enum ModuleOutline {
 
         for group in index.groups {
             let docs = group.documentIDs.compactMap { documentsByID[$0] }.filter { used.insert($0.id).inserted }
-            guard !docs.isEmpty else { continue }
-            sections.append(section(id: group.id, number: group.number, title: group.title, documents: docs, kind: group.kind))
+            guard !docs.isEmpty || group.isCustom == true else { continue }
+            var built = section(id: group.id, number: group.number, title: group.title, documents: docs, kind: group.kind)
+            built.isCustom = group.isCustom == true
+            sections.append(built)
         }
         let rest = index.documents.filter { !used.contains($0.id) }
         if !rest.isEmpty {

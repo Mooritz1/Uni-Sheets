@@ -77,6 +77,18 @@ struct BubbleManagementTests {
         #expect(graph[b.id]?.isHidden == true)
     }
 
+    @Test func showOnlyHidesSiblings() throws {
+        var (graph, docs) = try setup()
+        let a = graph.insert(BubbleNode(title: "Mercedes", kind: .folder), under: docs)
+        graph.insert(BubbleNode(title: "Rest 1", kind: .folder), under: docs)
+        graph.insert(BubbleNode(title: "Rest 2", kind: .file), under: docs)
+        let hidden = graph.showOnly(a)
+        #expect(hidden.count == 2)
+        #expect(graph.sortedChildren(of: docs).map(\.title) == ["Mercedes"])
+        for id in hidden { graph.setHidden(id, false) }
+        #expect(graph.sortedChildren(of: docs).count == 3)
+    }
+
     @Test func tagLabels() {
         var module = BubbleNode(title: "M", kind: .module)
         #expect(module.tagLabel == "Modul")

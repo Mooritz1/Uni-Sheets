@@ -5,9 +5,9 @@ export interface OutlineRow {
   id: string; kind: "document" | "topic"; title: string; documentID: string; topicID?: string;
   pageIndex: number | null; level: number; children: OutlineRow[]; badge?: string; documentKind?: DocumentKind;
 }
-export interface OutlineSection { id: string; number: number | null; title: string; documentIDs: string[]; rows: OutlineRow[]; kind?: DocumentKind }
-export const OTHER_FILES_SECTION_ID = "other-files";
-export const OTHER_SECTION_TITLE = "Weitere Dateien";
+export interface OutlineSection { id: string; number: number | null; title: string; documentIDs: string[]; rows: OutlineRow[]; kind?: DocumentKind; custom?: boolean }
+export { OTHER_SECTION_ID as OTHER_FILES_SECTION_ID, OTHER_SECTION_TITLE } from "./layout";
+import { OTHER_SECTION_ID, OTHER_SECTION_TITLE } from "./layout";
 
 export const flattenTopic = (t: Topic): Topic[] => [t, ...t.subtopics.flatMap(flattenTopic)];
 
@@ -69,10 +69,10 @@ export function sections(index: ModuleIndex, filter = ""): OutlineSection[] {
   for (const g of index.groups) {
     const docs = g.documentIDs.map((i) => byID.get(i)).filter((d): d is IndexedDocument => !!d && !used.has(d.id));
     docs.forEach((d) => used.add(d.id));
-    if (docs.length) out.push(section(g.id, g.number, g.title, docs, g.kind));
+    if (docs.length || g.custom) out.push({ ...section(g.id, g.number, g.title, docs, g.kind), custom: !!g.custom });
   }
   const rest = index.documents.filter((d) => !used.has(d.id));
-  if (rest.length) out.push(section(OTHER_FILES_SECTION_ID, null, OTHER_SECTION_TITLE, rest));
+  if (rest.length) out.push(section(OTHER_SECTION_ID, null, OTHER_SECTION_TITLE, rest));
   const q = normalize(filter);
   if (!q) return out;
   const kp = new Map<string, string>();

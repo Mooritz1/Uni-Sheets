@@ -52,6 +52,17 @@ final class AnnotationsController {
         commit(moduleID, before.updating(path, change))
     }
 
+    /// Ändert die Anordnung der Seitenleiste (Dateien/Abschnitte). ⌘Z nimmt die Änderung zurück.
+    func changeLayout(_ moduleID: UUID, undoable: Bool = true, _ change: (inout ModuleLayout) -> Void) {
+        let before = annotations(for: moduleID)
+        if undoable {
+            undoStack.append((moduleID, before))
+            if undoStack.count > 40 { undoStack.removeFirst() }
+            canUndo = true
+        }
+        commit(moduleID, before.updatingLayout(change))
+    }
+
     @discardableResult
     func undo(in moduleID: UUID) -> Bool {
         guard let at = undoStack.lastIndex(where: { $0.moduleID == moduleID }) else { return false }

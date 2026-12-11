@@ -192,6 +192,8 @@ struct ModuleAnnotations: Codable, Sendable, Equatable {
     var moduleNodeID: String
     /// Schlüssel = Pfad der Datei relativ zum Modulordner.
     var documents: [String: DocAnnotations] = [:]
+    /// Eigene Anordnung der Seitenleiste (Dateien/Abschnitte verschieben, umbenennen, ausblenden).
+    var layout: ModuleLayout?
 
     init(moduleNodeID: UUID) { self.moduleNodeID = moduleNodeID.uuidString.lowercased() }
 
@@ -200,6 +202,8 @@ struct ModuleAnnotations: Codable, Sendable, Equatable {
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
         moduleNodeID = try c.decodeIfPresent(String.self, forKey: .moduleNodeID) ?? ""
         documents = try c.decodeIfPresent([String: DocAnnotations].self, forKey: .documents) ?? [:]
+        let decoded = try c.decodeIfPresent(ModuleLayout.self, forKey: .layout)
+        layout = (decoded?.isEmpty ?? true) ? nil : decoded
     }
 
     func doc(_ path: String) -> DocAnnotations { documents[path] ?? DocAnnotations() }
@@ -210,6 +214,15 @@ struct ModuleAnnotations: Codable, Sendable, Equatable {
         var value = doc(path)
         change(&value)
         if value.isEmpty { copy.documents[path] = nil } else { copy.documents[path] = value }
+        return copy
+    }
+
+    /// Kopie mit geänderter Anordnung der Seitenleiste. Eine leere Anordnung wird entfernt.
+    func updatingLayout(_ change: (inout ModuleLayout) -> Void) -> ModuleAnnotations {
+        var copy = self
+        var value = layout ?? ModuleLayout()
+        change(&value)
+        copy.layout = value.isEmpty ? nil : value
         return copy
     }
 }

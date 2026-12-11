@@ -3,6 +3,7 @@
 // gleiche Regeln. Seitenkoordinaten sind normiert: 0…1 von der linken oberen Ecke der Seite aus.
 import type { IndexedDocument, ModuleIndex, Topic } from "./types";
 import { randomUUID } from "./uuid";
+import { applyLayout, isEmptyLayout, normalizeLayout, type ModuleLayout } from "./layout";
 
 /** Farbschlüssel (identisch auf macOS und Windows). */
 export const MARK_COLORS = ["yellow", "green", "blue", "pink", "orange", "red", "black"] as const;
@@ -62,7 +63,11 @@ export interface DocAnnotations {
   comments: Comment[];
   handnotes: Handnote[];
 }
-export interface ModuleAnnotations { schemaVersion: number; moduleNodeID: string; documents: Record<string, DocAnnotations> }
+export interface ModuleAnnotations {
+  schemaVersion: number; moduleNodeID: string; documents: Record<string, DocAnnotations>;
+  /** Eigene Anordnung der Seitenleiste (Dateien/Abschnitte verschieben, umbenennen, ausblenden). */
+  layout?: ModuleLayout;
+}
 export const ANNOTATIONS_SCHEMA_VERSION = 1;
 
 export const emptyDoc = (): DocAnnotations => ({ topicTitles: {}, hiddenTopics: [], customTopics: [], bookmarks: [], marks: [], comments: [], handnotes: [] });
@@ -76,6 +81,8 @@ export function normalizeAnnotations(raw: unknown, moduleNodeID: string): Module
   if (docs && typeof docs === "object") {
     for (const [path, d] of Object.entries(docs)) out.documents[path] = { ...emptyDoc(), ...(d as Partial<DocAnnotations>) };
   }
+  const layout = normalizeLayout((raw as ModuleAnnotations).layout);
+  if (layout) out.layout = layout;
   return out;
 }
 
@@ -90,6 +97,13 @@ export function updateDoc(a: ModuleAnnotations, path: string, change: (d: DocAnn
   const documents = { ...a.documents };
   if (isEmptyDoc(next)) delete documents[path]; else documents[path] = next;
   return { ...a, documents };
+}
+
+/** Kopie mit geänderter Anordnung der Seitenleiste. Eine leere Anordnung wird entfernt. */
+export function updateLayout(a: ModuleAnnotations, next: ModuleLayout): ModuleAnnotations {
+  const { layout: _old, ...rest } = a;
+  void _old;
+  return isEmptyLayout(next) ? rest : { ...rest, layout: next };
 }
 export const isEmptyDoc = (d: DocAnnotations): boolean =>
   !Object.keys(d.topicTitles).length && !d.hiddenTopics.length && !d.customTopics.length && !d.bookmarks.length && !d.marks.length && !d.comments.length && !d.handnotes.length;
@@ -139,6 +153,10 @@ function fixEnds(list: Topic[], fixed: Set<string>, customIDs: Set<string>, limi
 
 /** Index mit eigenen Titeln, ausgeblendeten und selbst angelegten Themen (nur zur Anzeige). */
 export function applyAnnotations(index: ModuleIndex, ann: ModuleAnnotations): ModuleIndex {
+  return applyLayout(applyTopics(index, ann), ann.layout);
+}
+
+function applyTopics(index: ModuleIndex, ann: ModuleAnnotations): ModuleIndex {
   if (!Object.keys(ann.documents).length) return index;
   return {
     ...index,

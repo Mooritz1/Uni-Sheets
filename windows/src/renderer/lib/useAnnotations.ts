@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { emptyAnnotations, updateDoc, type DocAnnotations, type ModuleAnnotations } from "../../core/annotations";
+import { emptyAnnotations, updateDoc, updateLayout, type DocAnnotations, type ModuleAnnotations } from "../../core/annotations";
+import type { ModuleLayout } from "../../core/layout";
 import { api } from "./bridge";
 
 export interface AnnotationsHandle {
@@ -7,6 +8,8 @@ export interface AnnotationsHandle {
   loaded: boolean;
   /** Änderung an einem Dokument. `undoable` = Strg+Z nimmt sie zurück. */
   change(path: string, fn: (d: DocAnnotations) => DocAnnotations, undoable?: boolean): void;
+  /** Änderung der Anordnung der Seitenleiste (Dateien/Abschnitte). */
+  changeLayout(fn: (l: ModuleLayout | undefined) => ModuleLayout, undoable?: boolean): void;
   undo(): boolean;
   canUndo: boolean;
 }
@@ -45,6 +48,11 @@ export function useAnnotations(moduleID: string): AnnotationsHandle {
     commit(updateDoc(ref.current, path, fn));
   }, [commit]);
 
+  const changeLayout = useCallback((fn: (l: ModuleLayout | undefined) => ModuleLayout, undoable = true) => {
+    if (undoable) { undoStack.current = [...undoStack.current.slice(-39), ref.current]; setCanUndo(true); }
+    commit(updateLayout(ref.current, fn(ref.current.layout)));
+  }, [commit]);
+
   const undo = useCallback(() => {
     const prev = undoStack.current.pop();
     setCanUndo(undoStack.current.length > 0);
@@ -53,5 +61,5 @@ export function useAnnotations(moduleID: string): AnnotationsHandle {
     return true;
   }, [commit]);
 
-  return { ann, loaded, change, undo, canUndo };
+  return { ann, loaded, change, changeLayout, undo, canUndo };
 }

@@ -28,6 +28,8 @@ export interface Api {
   /** „Aus Uni-Sheets entfernen“: ausblenden, wiederholbar. Analysen und Notizen bleiben erhalten. */
   hideBubble(id: string): Promise<void>;
   restoreBubble(id: string): Promise<void>;
+  /** Blendet alle Geschwister aus; liefert deren IDs (für „Rückgängig“). */
+  showOnlyBubble(id: string): Promise<string[]>;
   setSortMode(id: string, mode: ChildSortMode): Promise<void>;
   /** `id` vor/hinter `targetID` setzen; schaltet die Ebene auf manuelle Sortierung. */
   reorderBubble(id: string, targetID: string, after: boolean): Promise<void>;
@@ -39,6 +41,12 @@ export interface Api {
   setShowsOnCanvas(id: string, shows: boolean | null): Promise<void>;
   linkFolder(id: string, autoScan: boolean): Promise<boolean>;
   linkFile(id: string): Promise<boolean>;
+  /** Neuer, echter Ordner (Bubble + Ordner auf der Festplatte) im verknüpften Ordner der Eltern-Bubble. */
+  createFolder(parentID: string, name: string, kind: "semester" | "module" | "folder"): Promise<string | null>;
+  /** Entwurf (eingerückte Liste) in echte Ordner + Bubbles verwandeln. */
+  createStructure(parentID: string, text: string): Promise<{ created: number; existing: number; skipped: number; firstID: string | null } | null>;
+  /** Dateien in den Ordner einer Bubble kopieren (ohne `paths` öffnet sich die Dateiauswahl); gibt die Anzahl zurück. */
+  importFiles(nodeID: string, paths?: string[]): Promise<number>;
   unlink(id: string): Promise<void>;
   /** Uni-Ordner trennen: Auto-Bubbles entfernen, IDs merken (Stand bleibt für erneutes Verknüpfen). */
   detachFolder(id: string): Promise<void>;
@@ -71,6 +79,8 @@ export interface Api {
   handnoteURL(moduleID: string, fileName: string): Promise<string>;
   getStudyGuide(moduleID: string): Promise<StudyGuide | null>;
   exportGuide(moduleID: string, kind: "guide" | "collection"): Promise<boolean>;
+  /** Lernzettel bzw. Formelsammlung als Markdown-Datei direkt im Modulordner ablegen; gibt den Dateinamen zurück. */
+  saveGuideToModule(moduleID: string, kind: "guide" | "collection"): Promise<string | null>;
   // Planung
   getPlan(moduleID: string): Promise<ModulePlan>;
   savePlan(plan: ModulePlan): Promise<void>;
@@ -105,5 +115,5 @@ export type AppEvent =
   | { type: "cards" }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble"];
 export type _Unused = ModuleEvent;

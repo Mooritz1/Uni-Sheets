@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Notification, dialog, ipcMain, net, protocol, shell, Menu } from "electron";
+import { app, BrowserWindow, Tray, nativeImage, Notification, dialog, ipcMain, net, protocol, shell, Menu } from "electron";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -69,6 +69,27 @@ async function handleFatal(title: string, err: unknown) {
   try { await service?.reportProblem(title, String(e?.message ?? err), e?.stack); } finally { reporting = false; }
 }
 
+// Infobereich (Tray): Ist eine Lernkarten-Erinnerung eingeschaltet, beendet das Schließen des Fensters die App nicht,
+// damit die Erinnerung zur eingestellten Zeit kommt. „Beenden“ im Tray-Menü beendet sie wirklich.
+let tray: Tray | null = null;
+let quitting = false;
+function showWindow() {
+  if (!win) createWindow();
+  win?.show(); if (win?.isMinimized()) win.restore(); win?.focus();
+}
+function ensureTray() {
+  if (tray) return;
+  const img = nativeImage.createFromPath(path.join(__dirname, "..", "..", "build", "icon.png")).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip("Uni-Sheets – läuft für Lernkarten-Erinnerungen");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Uni-Sheets öffnen", click: showWindow },
+    { type: "separator" },
+    { label: "Beenden", click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on("click", showWindow);
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 900, minHeight: 600, title: "Uni-Sheets", backgroundColor: "#f6f6f4",
@@ -79,6 +100,10 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("file://")) e.preventDefault(); });
   void win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+  win.on("close", (e) => {
+    if (quitting || process.platform === "darwin" || !service?.hasCardReminders()) return;
+    e.preventDefault(); win?.hide(); ensureTray();
+  });
   win.on("closed", () => { win = null; });
 }
 
@@ -108,5 +133,5 @@ app.whenReady().then(() => {
 
 process.on("uncaughtException", (e) => void handleFatal("Unerwarteter Fehler", e));
 process.on("unhandledRejection", (e) => void handleFatal("Unbehandelter Fehler", e));
-app.on("before-quit", () => { service?.flush(); void shutdownExtraction(); });
+app.on("before-quit", () => { quitting = true; tray?.destroy(); tray = null; service?.flush(); void shutdownExtraction(); });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

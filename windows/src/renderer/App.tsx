@@ -10,6 +10,7 @@ import { TimerOptionsView, TimerPill } from "./components/Timer";
 import { UIHost } from "./ui";
 import { Icon } from "./icons";
 import { CardsView } from "./components/cards/CardsView";
+import { OrganizeHost } from "./components/Organize";
 
 function Breadcrumbs() {
   const app = useApp();
@@ -72,6 +73,7 @@ export function App() {
           </div>
         </div>
       )}
+      <OrganizeHost />
       <UIHost />
     </div>
   );

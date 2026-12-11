@@ -407,8 +407,19 @@ final class AppModel {
         scheduleSave(.graph)
     }
 
+    func showOnly(_ nodeID: UUID) {
+        graph.showOnly(nodeID)
+        scheduleSave(.graph)
+    }
+
     func restore(_ nodeID: UUID) {
         graph.setHidden(nodeID, false)
+        scheduleSave(.graph)
+    }
+
+    /// Schaltet den Auto-Scan einer Bubble ein (nötig, damit neue Unterordner als Bubbles erscheinen).
+    func enableAutoSync(_ nodeID: UUID) {
+        try? graph.update(nodeID) { $0.autoSyncEnabled = true }
         scheduleSave(.graph)
     }
 
