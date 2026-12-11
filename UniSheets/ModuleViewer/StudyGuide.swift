@@ -165,7 +165,7 @@ struct StudyGuide: Sendable {
         // Begriffe (alphabetisch, gleicher Begriff einmal – aus der Vorlesung bevorzugt).
         var glossaryByKey: [String: GlossaryItem] = [:]
         for d in orderedDocs {
-            for def in d.notes?.definitions ?? [] {
+            for def in d.notes?.definitions ?? [] where !TermNoise.isNoiseTerm(def.term) { // alte Indizes können „Abb. 1“ & Co. enthalten
                 let key = ModuleOutline.normalize(def.term)
                 if var existing = glossaryByKey[key] {
                     existing.alsoIn += 1
@@ -213,6 +213,7 @@ struct StudyGuide: Sendable {
             var terms: [(String, Double)] = d.keywords.enumerated().map { ($0.element, 1 / Double($0.offset + 1).squareRoot()) }
             terms += (d.notes?.definitions ?? []).map { ($0.term, 0.6) }
             terms += (d.notes?.tasks ?? []).flatMap(\.keywords).map { ($0, 0.5) }
+            terms.removeAll { TermNoise.isNoiseTerm($0.0) }
             var seen = Set<String>()
             for (term, w) in terms {
                 let key = ModuleOutline.normalize(term)

@@ -1,4 +1,5 @@
 import type { DefinitionEntry, DocumentKind, ExerciseTask, FormulaEntry, IndexedDocument, KeyPoint, ModuleIndex, StudyProgress, Topic, TopicDigest } from "./types";
+import { isNoiseTerm } from "./analysis/noise";
 import { normalize } from "./analysis/identity";
 import { keywordVectors } from "./analysis/grouping";
 import { cosine } from "./analysis/ranking";
@@ -42,6 +43,7 @@ export function makeStudyGuide(index: ModuleIndex, moduleName: string): StudyGui
   for (const d of ordered) for (const f of d.notes?.formulas ?? []) { const k = formulaKey(f.expression); if (!seenF.has(k)) { seenF.add(k); formulas.push({ formula: f, document: ref(d), chapterTitle: chapterOf.get(d.id) ?? "" }); } }
   const gl = new Map<string, GlossaryItem>();
   for (const d of ordered) for (const def of d.notes?.definitions ?? []) {
+    if (isNoiseTerm(def.term)) continue; // alte Indizes können „Abb. 1“ & Co. noch enthalten
     const k = normalize(def.term), ex = gl.get(k);
     if (ex) ex.alsoIn += 1; else gl.set(k, { definition: def, document: ref(d), alsoIn: 0 });
   }
@@ -66,6 +68,7 @@ export function focusTopics(docs: IndexedDocument[], hints: string[], limit = 12
     const terms: [string, number][] = d.keywords.map((k, i) => [k, 1 / Math.sqrt(i + 1)]);
     for (const def of d.notes?.definitions ?? []) terms.push([def.term, 0.6]);
     for (const t of d.notes?.tasks ?? []) for (const k of t.keywords) terms.push([k, 0.5]);
+    for (let i = terms.length - 1; i >= 0; i--) if (isNoiseTerm(terms[i][0])) terms.splice(i, 1);
     const seen = new Set<string>();
     for (const [term, w] of terms) {
       const key = normalize(term);

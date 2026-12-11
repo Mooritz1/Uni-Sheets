@@ -113,8 +113,10 @@ export interface ModuleIndex {
   groups: LectureGroup[];
   examDate: ExamDate | null;
   lastAnalyzedAt: string | null;
+  /** Bereits nach einem Klausurtermin durchsuchte Plan-Dateien außerhalb des Modulordners (Semesterordner), damit sie nicht erneut gelesen werden. */
+  examScan?: { path: string; size: number; modifiedAt: number }[];
 }
-export const INDEX_SCHEMA_VERSION = 2;
+export const INDEX_SCHEMA_VERSION = 3;
 
 export type TopicStatus = "new" | "review" | "understood";
 export interface CardState { box: number; due: number; lastReviewed?: number; reviews: number; lapses: number }

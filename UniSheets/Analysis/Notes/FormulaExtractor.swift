@@ -133,6 +133,7 @@ enum FormulaExtractor {
 /// Zieht aus Definitionssätzen Begriff + Erklärung heraus („Unter X versteht man …“).
 enum DefinitionExtractor {
     static func entry(from text: String) -> (term: String, explanation: String)? {
+        if TermNoise.isCaptionLine(text) { return nil }
         // „Definition 2.1: Die Kapazität ist …“ → Präfix entfernen und den eigentlichen Satz auswerten.
         if let prefix = ICURegex.firstMatch(#"(?i)^(?:definition|def\.)\s*(?:\d+(?:\.\d+)*)?\s*[\-–.:]\s*(.{8,})$"#, in: text),
            let rest = prefix[1], let inner = entry(from: rest) {
@@ -156,7 +157,7 @@ enum DefinitionExtractor {
                                              options: .regularExpression)
                 .trimmingCharacters(in: CharacterSet(charactersIn: " „“\"'»«:,."))
             let words = term.split(separator: " ").count
-            guard (1...6).contains(words), term.filter(\.isLetter).count >= 2 else { continue }
+            guard (1...6).contains(words), term.filter(\.isLetter).count >= 2, !TermNoise.isNoiseTerm(term) else { continue }
             guard let first = term.first else { continue }
             if first.isLowercase { term = term.prefix(1).uppercased() + term.dropFirst() }
             return (term, text)
