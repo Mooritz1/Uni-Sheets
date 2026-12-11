@@ -4,14 +4,43 @@ import Foundation
 enum DocumentFileType: String, Codable, Sendable, CaseIterable {
     case pdf, pptx, docx, image
 
+    /// Endung zuerst; bei fehlender oder unbekannter Endung der Inhalt (Moritz hat im 5. Semester Endungen entfernt).
     static func from(url: URL) -> DocumentFileType? {
-        switch url.pathExtension.lowercased() {
-        case "pdf": .pdf
-        case "pptx": .pptx
-        case "docx": .docx
-        case "png", "jpg", "jpeg", "heic", "tif", "tiff", "webp", "gif", "bmp": .image
-        default: nil
+        let ext = url.pathExtension.lowercased()
+        switch ext {
+        case "pdf": return .pdf
+        case "pptx": return .pptx
+        case "docx": return .docx
+        case "png", "jpg", "jpeg", "heic", "tif", "tiff", "webp", "gif", "bmp": return .image
+        default: break
         }
+        // Bekannte Fremdformate (txt, zip, mp4 …) nicht lesen; leere Endung oder Zahlen/Kurzstücke („v1.2“) schon.
+        if !ext.isEmpty, ext.count >= 2, ext.count <= 5, ext.allSatisfy({ $0.isLetter }) { return nil }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 65_536) else { return nil }
+        return sniff(head)
+    }
+
+    /// Dateityp am Inhalt, gleiche Regeln wie `sniffType` in `windows/src/core/sniff.ts`.
+    static func sniff(_ head: Data) -> DocumentFileType? {
+        let b = [UInt8](head.prefix(16))
+        func at(_ i: Int) -> UInt8 { i < b.count ? b[i] : 0 }
+        if b.count >= 5, at(0) == 0x25, at(1) == 0x50, at(2) == 0x44, at(3) == 0x46, at(4) == 0x2d { return .pdf }
+        if at(0) == 0x89, at(1) == 0x50, at(2) == 0x4e, at(3) == 0x47 { return .image }
+        if at(0) == 0xff, at(1) == 0xd8, at(2) == 0xff { return .image }
+        if at(0) == 0x47, at(1) == 0x49, at(2) == 0x46, at(3) == 0x38 { return .image }
+        if at(0) == 0x42, at(1) == 0x4d, head.count > 14 { return .image }
+        if (at(0) == 0x49 && at(1) == 0x49 && at(2) == 0x2a && at(3) == 0) ||
+            (at(0) == 0x4d && at(1) == 0x4d && at(2) == 0 && at(3) == 0x2a) { return .image }
+        if at(0) == 0x52, at(1) == 0x49, at(2) == 0x46, at(3) == 0x46,
+           at(8) == 0x57, at(9) == 0x45, at(10) == 0x42, at(11) == 0x50 { return .image }
+        if at(0) == 0x50, at(1) == 0x4b, at(2) == 0x03, at(3) == 0x04 {
+            let text = String(decoding: head, as: UTF8.self)
+            if text.contains("ppt/") { return .pptx }
+            if text.contains("word/") { return .docx }
+        }
+        return nil
     }
 }
 

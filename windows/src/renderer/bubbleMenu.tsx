@@ -46,6 +46,10 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label
       );
       items.push({ label: "Position zurücksetzen", onClick: () => void api.setCanvasPosition(node.id, null) });
       items.push(...tagItems(node));
+      items.push({ sep: true }, { label: "Nur diese Bubble in dieser Ebene zeigen", onClick: async () => {
+        const ids = await api.showOnlyBubble(node.id);
+        if (ids.length) o.toast(`${ids.length} andere Bubbles ausgeblendet`, { label: "Rückgängig", run: () => ids.forEach((i) => void api.restoreBubble(i)) });
+      } });
       items.push({ sep: true }, { label: "Aus Uni-Sheets entfernen …", onClick: () => void removeFromUniSheets(node, o.toast) });
       if (!node.link) items.push({ label: "Endgültig löschen …", onClick: async () => { if (await confirmDialog("Bubble endgültig löschen?", `„${node.title}“ und alle Unterbubbles werden gelöscht (nicht wiederholbar). Dateien im Ordner bleiben unberührt.`, "Löschen", true)) await api.removeBubble(node.id); } });
     } else if (node.kind === "documents") items.push({ label: "Position zurücksetzen", onClick: () => void api.setCanvasPosition(node.id, null) });

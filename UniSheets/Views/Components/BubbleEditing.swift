@@ -98,6 +98,7 @@ struct BubbleContextMenu: View {
 
         if !node.kind.isSystem {
             Divider()
+            Button("Nur diese Bubble in dieser Ebene zeigen") { model.showOnly(node.id) }
             Button("Aus Uni-Sheets entfernen…", role: .destructive) {
                 if model.settings.confirmBubbleRemoval {
                     editor.request = .confirmRemove(nodeID: node.id)
