@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyAnnotations, emptyAnnotations, normalizeAnnotations, updateLayout } from "../src/core/annotations";
-import { OTHER_SECTION_ID, addCustomSection, applyLayout, emptyLayout, hideDocument, hiddenItems, moveDocument, moveSection, normalizeLayout, removeSection, renameDocument, renameSection, resetOrder, resolvedSections, restoreDocument, shiftDocument, shiftSection } from "../src/core/layout";
+import { OTHER_SECTION_ID, addCustomSection, applyLayout, emptyLayout, hideDocument, hiddenItems, moveDocument, moveSection, normalizeLayout, removeSection, renameDocument, renameSection, resetOrder, resolvedSections, restoreDocument, shiftDocument, shiftSection, setSplitSemesters, semesterOf } from "../src/core/layout";
 import { sections } from "../src/core/outline";
 import type { IndexedDocument, ModuleIndex } from "../src/core/types";
 
@@ -93,5 +93,31 @@ describe("Anordnung der Seitenleiste", () => {
     expect(normalizeAnnotations(JSON.parse(JSON.stringify(a)), "m1").layout?.hiddenDocuments).toEqual(["a.pdf"]);
     expect(updateLayout(a, resetOrder(emptyLayout())).layout).toBeUndefined();
     expect(applyAnnotations(index(), a).documents.length).toBe(4 - 0); // a.pdf existiert nicht
+  });
+});
+
+describe("Trennung nach Semester", () => {
+  const multi = (): ModuleIndex => ({
+    schemaVersion: 3, moduleNodeID: "m1", mode: "structured", modeIsUserDefined: false, analyzedAt: "",
+    groups: [{ id: "G1", number: 1, title: "Skript", documentIDs: ["d1", "d2"] }],
+    documents: [doc(1, "3. Semester/Skript.pdf"), doc(2, "5. Semester/Skript.pdf"), doc(3, "5. Semester/Übung.pdf"), doc(4, "Formeln.pdf")],
+  } as unknown as ModuleIndex);
+
+  it("erkennt Semester nur in Ordnernamen", () => {
+    expect(semesterOf("5. Semester/a.pdf")).toBe("5. Semester");
+    expect(semesterOf("Semester 3.pdf")).toBeNull();
+  });
+
+  it("trennt ab zwei Semestern, auch ohne Anordnung, sortiert nach Semesternummer", () => {
+    const a = applyLayout(multi(), undefined);
+    expect(paths(a)).toEqual([["3. Semester · Skript", ["3. Semester/Skript.pdf"]], ["5. Semester · Skript", ["5. Semester/Skript.pdf"]], ["5. Semester · Weitere Dateien", ["5. Semester/Übung.pdf"]], ["Weitere Dateien", ["Formeln.pdf"]]]);
+  });
+
+  it("ein Semester allein löst keine Trennung aus; Ausschalten stellt den Original-Index her", () => {
+    const one = index();
+    expect(applyLayout(one, undefined)).toBe(one);
+    const m = multi();
+    expect(applyLayout(m, setSplitSemesters(undefined, false)).groups.map((g) => g.title)).toEqual(["Skript", "Weitere Dateien"]);
+    expect(normalizeLayout(JSON.parse(JSON.stringify(setSplitSemesters(undefined, false))))?.splitSemesters).toBe(false);
   });
 });

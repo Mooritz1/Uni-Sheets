@@ -4,7 +4,7 @@ import { type OutlineRow, flattenTopic, numbered, sections, topicContaining } fr
 import { api } from "../lib/bridge";
 import { useApp } from "../store";
 import { PdfViewer, clampZoom, type CommentDraft, type ContextInfo, type PageJump, type Tool } from "./PdfViewer";
-import { addCustomSection, hideDocument, hiddenItems, moveDocument, moveSection, removeSection, renameDocument, renameSection, resetOrder, resolvedSections, restoreDocument, restoreSection, shiftDocument, shiftSection, emptyLayout, isEmptyLayout, type ModuleLayout } from "../../core/layout";
+import { addCustomSection, hideDocument, hiddenItems, moveDocument, moveSection, removeSection, renameDocument, renameSection, resetOrder, resolvedSections, setSplitSemesters, restoreDocument, restoreSection, shiftDocument, shiftSection, emptyLayout, isEmptyLayout, type ModuleLayout } from "../../core/layout";
 import { applyAnnotations, countIn, docOf, newID, nowISO, topicKey, topicRange, type Handnote, type MarkColor } from "../../core/annotations";
 import type { AnnotationsHandle } from "../lib/useAnnotations";
 import { HandnotePanel } from "./HandnotePanel";
@@ -374,6 +374,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
                   ...hidden.sections.map((h) => ({ label: `Abschnitt „${h.title}“ wieder einblenden`, onClick: () => L((l) => restoreSection(l, h.id)) })),
                   ...hidden.documents.map((h) => ({ label: `„${h.title}“ wieder einblenden`, onClick: () => L((l) => restoreDocument(l, h.path)) })),
                 ]); }}>Entfernte Dateien & Abschnitte ({hidden.documents.length + hidden.sections.length}) …</button>}
+                <button onClick={() => { setSortMenu(false); L((l) => setSplitSemesters(l, layout?.splitSemesters === false)); }}>{layout?.splitSemesters === false ? "Nach Semester trennen (automatisch)" : "Nicht nach Semester trennen"}</button>
                 {!isEmptyLayout(layout) && <button onClick={async () => { setSortMenu(false); if (await confirmDialog("Anordnung zurücksetzen?", "Verschiebungen, eigene Abschnitte, Umbenennungen und entfernte Dateien dieses Moduls werden zurückgesetzt. Die Dateien selbst bleiben unverändert.", "Zurücksetzen", true)) L(() => emptyLayout()); }}>Gesamte Anordnung zurücksetzen</button>}
                 <hr />
                 <button disabled={!doc} onClick={() => { setSortMenu(false); if (doc) void addSection(doc.relativePath, page); }}>Themen-Abschnitt auf Seite {page + 1} anlegen …</button>

@@ -3,6 +3,7 @@
 // Annotations-JSON (`layout`) und überlebt jede Neuanalyse. Spiegel von UniSheets/ModuleViewer/ModuleLayout.swift.
 import type { IndexedDocument, LectureGroup, ModuleIndex } from "./types";
 import { randomUUID } from "./uuid";
+import { isSemester } from "./classifier";
 
 /** ID des Sammelabschnitts „Weitere Dateien“ (Dateien ohne Gruppe), kleingeschrieben wie alle Schlüssel. */
 export const OTHER_SECTION_ID = "00000000-0000-0000-0000-0000000000ff";
@@ -27,12 +28,14 @@ export interface ModuleLayout {
   docTitles: Record<string, string>;
   /** Aus der Zusammenfassung entfernte Dateien. */
   hiddenDocuments: string[];
+  /** false = automatische Trennung nach Semester-Ordnern ausschalten (Standard: an, greift ab 2 Semestern). */
+  splitSemesters?: boolean;
 }
 
 export const emptyLayout = (): ModuleLayout => ({ customSections: [], sectionOrder: [], sectionTitles: {}, hiddenSections: [], docSection: {}, docOrder: {}, docTitles: {}, hiddenDocuments: [] });
 
 export const isEmptyLayout = (l: ModuleLayout | undefined): boolean =>
-  !l || (!l.customSections.length && !l.sectionOrder.length && !Object.keys(l.sectionTitles).length && !l.hiddenSections.length
+  !l || (l.splitSemesters !== false && !l.customSections.length && !l.sectionOrder.length && !Object.keys(l.sectionTitles).length && !l.hiddenSections.length
     && !Object.keys(l.docSection).length && !Object.keys(l.docOrder).length && !Object.keys(l.docTitles).length && !l.hiddenDocuments.length);
 
 const sid = (id: string) => id.toLowerCase();
@@ -64,6 +67,7 @@ export function normalizeLayout(raw: unknown): ModuleLayout | undefined {
     docTitles: strRecord(r.docTitles),
     hiddenDocuments: strList(r.hiddenDocuments),
   };
+  if (r.splitSemesters === false) layout.splitSemesters = false;
   return isEmptyLayout(layout) ? undefined : layout;
 }
 
@@ -71,7 +75,50 @@ export function normalizeLayout(raw: unknown): ModuleLayout | undefined {
 export interface ResolvedSection { id: string; title: string; number: number | null; kind?: LectureGroup["kind"]; custom: boolean; paths: string[] }
 
 /** Anordnung anwenden: Dateien entfernen/umbenennen/verschieben, Abschnitte ordnen/umbenennen/ausblenden. */
-export function applyLayout(index: ModuleIndex, layout: ModuleLayout | undefined): ModuleIndex {
+/** Semester-Ordner im Pfad (erster passender Ordnername, nicht der Dateiname) oder null. */
+export function semesterOf(relativePath: string): string | null {
+  const parts = relativePath.split(/[\\/]/);
+  parts.pop();
+  const hit = parts.find((p) => isSemester(p));
+  return hit ? hit.trim() : null;
+}
+
+const hex2 = (k: number) => (k & 0xff).toString(16).padStart(2, "0");
+
+/**
+ * Trennt Abschnitte nach Semester, sobald Dateien aus mindestens zwei Semester-Ordnern stammen
+ * (z. B. Modul mit Unterlagen mehrerer Semester). Abschnitt-IDs werden deterministisch aus der Original-ID
+ * und dem Semester-Rang abgeleitet (letzte zwei Hex-Stellen), damit Anordnung und Titel stabil bleiben.
+ */
+export function splitBySemester(index: ModuleIndex): ModuleIndex {
+  const semOf = new Map(index.documents.map((d) => [d.id, semesterOf(d.relativePath)]));
+  const names = [...new Set([...semOf.values()].filter((x): x is string => !!x))];
+  if (names.length < 2) return index;
+  const num = (n: string) => { const m = /\d+/.exec(n); return m ? Number(m[0]) : 99; };
+  names.sort((a, b) => num(a) - num(b) || a.localeCompare(b, "de"));
+  const rank = new Map(names.map((n, i) => [n, i + 1]));
+  const assigned = new Set(index.groups.flatMap((g) => g.documentIDs));
+  const loose = index.documents.map((d) => d.id).filter((i) => !assigned.has(i));
+  const base = [...index.groups, { id: OTHER_SECTION_ID, number: null, title: OTHER_SECTION_TITLE, documentIDs: loose } as LectureGroup];
+  const out: { r: number; i: number; g: LectureGroup }[] = [];
+  base.forEach((g, i) => {
+    const parts = new Map<number, string[]>();
+    for (const id of g.documentIDs) {
+      const sem = semOf.get(id);
+      const r = sem ? rank.get(sem)! : 0;
+      parts.set(r, [...(parts.get(r) ?? []), id]);
+    }
+    for (const [r, ids] of parts) {
+      if (r === 0) { if (g.id !== OTHER_SECTION_ID) out.push({ r: 0, i, g: { ...g, documentIDs: ids } }); continue; }
+      out.push({ r, i, g: { ...g, id: sid(g.id).slice(0, -2) + hex2(r), title: `${names[r - 1]} · ${g.title}`, documentIDs: ids } });
+    }
+  });
+  out.sort((a, b) => (a.r === 0 ? 0 : 1) - (b.r === 0 ? 0 : 1) || a.r - b.r || a.i - b.i);
+  return { ...index, groups: out.map((x) => x.g) };
+}
+
+export function applyLayout(rawIndex: ModuleIndex, layout: ModuleLayout | undefined): ModuleIndex {
+  const index = layout?.splitSemesters === false ? rawIndex : splitBySemester(rawIndex);
   if (isEmptyLayout(layout)) return index;
   const l = layout!;
   const hiddenSections = new Set(l.hiddenSections);
@@ -245,6 +292,13 @@ export const restoreSection = (layout: ModuleLayout | undefined, id: string): Mo
 export const resetOrder = (layout: ModuleLayout | undefined): ModuleLayout => { const l = clone(layout); l.sectionOrder = []; l.docOrder = {}; return l; };
 /** Alles zurücksetzen. */
 export const resetLayout = (): ModuleLayout => emptyLayout();
+
+/** Automatische Trennung nach Semester ein-/ausschalten. */
+export function setSplitSemesters(layout: ModuleLayout | undefined, on: boolean): ModuleLayout {
+  const l = clone(layout);
+  if (on) delete l.splitSemesters; else l.splitSemesters = false;
+  return l;
+}
 
 /** Ausgeblendete Dateien/Abschnitte des Index (für „Wieder einblenden“). */
 export function hiddenItems(index: ModuleIndex, layout: ModuleLayout | undefined): { documents: { path: string; title: string }[]; sections: { id: string; title: string }[] } {
