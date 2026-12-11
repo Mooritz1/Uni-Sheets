@@ -284,6 +284,26 @@ final class AppModel {
         ErrorReporter.shared.log("INFO", "Uni-Ordner getrennt: \(result.removed.count) Bubbles entfernt, \(rememberedCount) IDs gemerkt")
     }
 
+    /// Legt ein Bookmark für einen gewählten Ordner/eine Datei an (Übertragungsdatei-Import).
+    func registerBookmark(_ url: URL) throws -> UUID {
+        let id = try bookmarks.register(url)
+        scheduleSave(.bookmarks)
+        return id
+    }
+
+    /// Ersetzt Graph und Einstellungen durch den Inhalt einer Übertragungsdatei.
+    /// Die Datei-Stände (Index, Lernstand, Planung) liegen je Modul-ID und passen weiter.
+    func replaceStructure(with newGraph: BubbleGraph, settings newSettings: AppSettings) {
+        graph = newGraph
+        settings = newSettings
+        currentNodeID = graph.rootID
+        history.removeAll()
+        pendingAnalysis = [:]
+        pruneUnusedBookmarks()
+        scheduleSave(.graph, .bookmarks, .settings)
+        restartWatchers()
+    }
+
     /// „App komplett zurücksetzen“: löscht alles in `~/Library/Application Support/UniSheets`
     /// und startet die App neu. Dateien in den Uni-Ordnern bleiben unverändert.
     func resetApp() {
