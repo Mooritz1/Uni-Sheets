@@ -1,31 +1,67 @@
+import { useState } from "react";
+import { BubbleGraph, tagLabel } from "../../core/graph";
 import { bubbleMenu } from "../bubbleMenu";
 import { api } from "../lib/bridge";
+import { restoreItems, sortItems } from "../lib/bubbleOps";
 import { useApp } from "../store";
 import { promptText, showMenu } from "../ui";
 
-const diameter = (title: string) => Math.min(190, Math.max(108, 96 + Math.sqrt(title.length) * 11));
+/** Alle Bubbles einer Ebene sind gleich groß (Moritz, 2026-12-09). */
+const DIAMETER = 150;
+type Zone = "before" | "after" | "into";
 
 export function GridView({ id }: { id: string }) {
   const app = useApp();
   const node = app.node(id)!;
-  const kids = app.children(id).slice().sort((a, b) => (a.kind === "file" ? 1 : 0) - (b.kind === "file" ? 1 : 0) || a.title.localeCompare(b.title, "de", { numeric: true }));
+  const kids = app.sortedChildren(id);
+  const hidden = app.hiddenChildren(id);
+  const [drag, setDrag] = useState<string | null>(null);
+  const [over, setOver] = useState<{ id: string; zone: Zone } | null>(null);
+  const graph = () => Object.assign(new BubbleGraph(), { nodes: app.nodes, rootID: app.rootID });
+  const zoneOf = (e: React.DragEvent, target: string): Zone | null => {
+    if (!drag || drag === target) return null;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    if (graph().canDropInto(drag, target) && x >= 0.28 && x <= 0.72) return "into";
+    return x < 0.5 ? "before" : "after";
+  };
+  const drop = async (e: React.DragEvent, target: string) => {
+    e.preventDefault();
+    const z = over?.id === target ? over.zone : null;
+    const dragged = drag;
+    setDrag(null); setOver(null);
+    if (!dragged || !z) return;
+    if (z === "into") {
+      if (await api.moveBubble(dragged, target)) app.toast(`„${app.node(dragged)?.title}“ nach „${app.node(target)?.title}“ verschoben`);
+    } else await api.reorderBubble(dragged, target, z === "after");
+  };
   const menu = (e: React.MouseEvent) => showMenu(e, [
     { label: "Neue Bubble (virtuell) …", onClick: async () => { const t = await promptText("Neue Bubble", "", "Name", "Anlegen"); if (t) await api.addBubble(id, t); } },
     { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(id, "folder") },
     { label: "Neue Bubble mit Datei verknüpfen …", onClick: () => void api.addLinkedChild(id, "file") },
+    { sep: true },
+    ...sortItems(node),
+    ...restoreItems(hidden),
     { sep: true },
     { label: node.link ? "Jetzt synchronisieren" : "Mit Finder-Ordner verknüpfen …", onClick: () => (node.link ? void api.syncNode(id) : void api.linkFolder(id, true)) },
   ]);
   return (
     <div className="grid-view" onContextMenu={menu}>
       {kids.map((k) => {
-        const d = diameter(k.title);
+        const d = DIAMETER;
+        const tag = tagLabel(k);
+        const zone = over?.id === k.id ? over.zone : null;
         return (
-          <div key={k.id} className={`orb ${k.isMissing ? "missing" : ""}`} style={{ width: d, height: d }}
+          <div key={k.id} className={`orb ${k.isMissing ? "missing" : ""} ${drag === k.id ? "dragging" : ""} ${zone ? `drop-${zone}` : ""}`} style={{ width: d, height: d }}
+            draggable onDragStart={(e) => { setDrag(k.id); e.dataTransfer.setData("text/x-unisheets-bubble", k.id); e.dataTransfer.effectAllowed = "move"; }}
+            onDragEnd={() => { setDrag(null); setOver(null); }}
+            onDragOver={(e) => { const z = zoneOf(e, k.id); if (z) { e.preventDefault(); if (over?.id !== k.id || over.zone !== z) setOver({ id: k.id, zone: z }); } }}
+            onDragLeave={() => setOver((o) => (o?.id === k.id ? null : o))}
+            onDrop={(e) => void drop(e, k.id)}
             onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); app.open(k.id, { x: ((r.left + r.width / 2) / innerWidth) * 100, y: ((r.top + r.height / 2) / innerHeight) * 100 }); }}
-            onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id), children: app.children(k.id) })); }}>
-            <div><div className="label" style={{ fontSize: d > 140 ? 15 : 13.5 }}>{k.title}</div>
-              <div className="sub">{k.kind === "module" ? "Modul" : k.kind === "semester" ? "Semester" : k.kind === "file" ? "Datei" : k.link ? "Ordner" : "Bubble"}{k.isMissing ? " · fehlt" : ""}</div></div>
+            onContextMenu={(e) => { e.stopPropagation(); showMenu(e, bubbleMenu(k, { toast: app.toast, open: () => app.open(k.id), children: app.children(k.id), hidden: app.hiddenChildren(k.id) })); }}>
+            <div><div className="label" style={{ fontSize: 14 }}>{k.title}</div>
+              {(tag || k.isMissing) && <div className="sub">{tag}{k.isMissing ? `${tag ? " · " : ""}fehlt` : ""}</div>}</div>
           </div>
         );
       })}

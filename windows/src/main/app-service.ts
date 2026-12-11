@@ -13,7 +13,7 @@ import { TRANSFER_EXTENSION, TransferError, buildTransfer, decodeTransfer, encod
 import { emptyProgress } from "../core/srs";
 import { markNotified, normalizeStore, pendingReminders, type FlashStore } from "../core/cards";
 import { INDEX_SCHEMA_VERSION } from "../core/types";
-import { mergeSettings, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
+import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { JSONStore } from "./store";
@@ -140,6 +140,22 @@ export class AppService implements Omit<Api, never> {
     const removed = this.graph.remove(id);
     for (const r of removed) { this.analysis.deleteIndex(r); this.store.delete(`Plans/${r}.json`); this.store.delete(`Progress/${r}.json`); }
     this.restartWatchers();
+    this.pushGraph();
+  }
+  async hideBubble(id: string) { this.graph.setHidden(id, true); this.pushGraph(); }
+  async restoreBubble(id: string) { this.graph.setHidden(id, false); this.pushGraph(); }
+  async setSortMode(id: string, mode: ChildSortMode) { const n = this.graph.get(id); if (!n) return; n.sortMode = mode; this.pushGraph(); }
+  async reorderBubble(id: string, targetID: string, after: boolean) { this.graph.reorder(id, targetID, after); this.pushGraph(); }
+  async moveBubble(id: string, newParentID: string) {
+    if (!this.graph.canDropInto(id, newParentID)) return false;
+    this.graph.move(id, newParentID);
+        this.pushGraph();
+    return true;
+  }
+  async setBubbleTag(id: string, tag: string | undefined) {
+    const n = this.graph.get(id);
+    if (!n) return;
+    if (tag === undefined) delete n.tag; else n.tag = tag.trim();
     this.pushGraph();
   }
   async setCanvasPosition(id: string, pos: { x: number; y: number } | null) {

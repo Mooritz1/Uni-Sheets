@@ -1,7 +1,44 @@
 import { randomUUID } from "./uuid";
-import type { BubbleKind, BubbleNode, FinderLink } from "./types";
+import type { BubbleKind, BubbleNode, ChildSortMode, FinderLink } from "./types";
 
 export const naturalCompare = (a: string, b: string) => a.localeCompare(b, "de", { numeric: true, sensitivity: "base" });
+
+export const isSystemKind = (k: BubbleKind) => k === "root" || k === "timer" || k === "documents" || k === "settings" || k === "flashcards";
+
+export const SORT_MODES: { id: ChildSortMode; label: string }[] = [
+  { id: "name", label: "Alphabetisch (A–Z)" },
+  { id: "nameDescending", label: "Alphabetisch (Z–A)" },
+  { id: "kind", label: "Nach Art (Semester, Module, Ordner, Dateien)" },
+  { id: "newest", label: "Neueste zuerst" },
+  { id: "manual", label: "Manuell (per Ziehen)" },
+];
+
+const KIND_RANK: Record<string, number> = { semester: 0, module: 1, folder: 2, file: 3 };
+
+/** Sortiert Bubbles nach Modus; Ordner/Module/Semester stehen immer vor Dateien (außer bei „manuell“). */
+export function sortBubbles(list: BubbleNode[], mode: ChildSortMode): BubbleNode[] {
+  const fileLast = (n: BubbleNode) => (n.kind === "file" ? 1 : 0);
+  const byName = (a: BubbleNode, b: BubbleNode) => naturalCompare(a.title, b.title);
+  switch (mode) {
+    case "manual": return list.slice();
+    case "nameDescending": return list.slice().sort((a, b) => fileLast(a) - fileLast(b) || byName(b, a));
+    case "kind": return list.slice().sort((a, b) => (KIND_RANK[a.kind] ?? 2) - (KIND_RANK[b.kind] ?? 2) || byName(a, b));
+    case "newest": return list.slice().sort((a, b) => fileLast(a) - fileLast(b) || b.createdAt.localeCompare(a.createdAt) || byName(a, b));
+    default: return list.slice().sort((a, b) => fileLast(a) - fileLast(b) || byName(a, b));
+  }
+}
+
+/** Kleiner Tag unter dem Namen. */
+export function tagLabel(n: BubbleNode): string {
+  if (n.tag !== undefined) return n.tag;
+  switch (n.kind) {
+    case "module": return "Modul";
+    case "semester": return "Semester";
+    case "file": return "Datei";
+    case "folder": return n.link ? "Ordner" : "Bubble";
+    default: return "";
+  }
+}
 
 export function makeNode(init: Partial<BubbleNode> & { title: string; kind: BubbleKind }): BubbleNode {
   return {
@@ -43,9 +80,40 @@ export class BubbleGraph {
   get documentsNode(): BubbleNode | undefined { return Object.values(this.nodes).find((n) => n.kind === "documents"); }
   children(id: string): BubbleNode[] { return (this.nodes[id]?.childIDs ?? []).map((c) => this.nodes[c]).filter(Boolean); }
 
+  /** Sichtbare Unter-Bubbles (ohne entfernte) in der Reihenfolge der gewählten Sortierung. Ordner vor Dateien. */
   sortedChildren(id: string): BubbleNode[] {
-    const rank = (n: BubbleNode) => (n.kind === "file" ? 1 : 0);
-    return this.children(id).slice().sort((a, b) => rank(a) - rank(b) || naturalCompare(a.title, b.title));
+    return sortBubbles(this.children(id).filter((n) => !n.isHidden), this.nodes[id]?.sortMode ?? "name");
+  }
+
+  /** Entfernte Unter-Bubbles (zum Wiederholen). */
+  hiddenChildren(id: string): BubbleNode[] { return this.children(id).filter((n) => n.isHidden); }
+
+  setHidden(id: string, hidden: boolean) {
+    const n = this.nodes[id];
+    if (!n || isSystemKind(n.kind)) return;
+    if (hidden) n.isHidden = true; else delete n.isHidden;
+  }
+
+  /** Wechselt auf „manuell“ (die aktuelle Anzeige-Reihenfolge wird übernommen) und setzt `id` vor/hinter `targetID`. */
+  reorder(id: string, targetID: string, after: boolean) {
+    const n = this.nodes[id], t = this.nodes[targetID];
+    if (!n || !t || id === targetID || !n.parentID || n.parentID !== t.parentID || isSystemKind(n.kind)) return;
+    const parent = this.nodes[n.parentID];
+    const shown = this.sortedChildren(parent.id).map((c) => c.id);
+    const hidden = parent.childIDs.filter((c) => !shown.includes(c));
+    const rest = shown.filter((c) => c !== id);
+    const at = rest.indexOf(targetID) + (after ? 1 : 0);
+    rest.splice(at, 0, id);
+    parent.childIDs = [...rest, ...hidden];
+    parent.sortMode = "manual";
+  }
+
+  /** Zielordner für „hineinziehen“: Ordner und Semester (keine Module, Dateien oder Systemknoten). */
+  canDropInto(id: string, targetID: string): boolean {
+    const n = this.nodes[id], t = this.nodes[targetID];
+    if (!n || !t || isSystemKind(n.kind) || id === targetID || n.parentID === targetID) return false;
+    if (!(t.kind === "folder" || t.kind === "semester")) return false;
+    return !this.isDescendant(targetID, id);
   }
 
   insert(node: BubbleNode, parentID: string, at?: number) {
@@ -87,7 +155,7 @@ export class BubbleGraph {
   /** Entfernt den Knoten samt Unterbaum; liefert alle entfernten IDs. System-Knoten bleiben. */
   remove(id: string): string[] {
     const n = this.nodes[id];
-    if (!n || n.id === this.rootID || n.kind === "documents" || n.kind === "timer" || n.kind === "settings" || n.kind === "flashcards") return [];
+    if (!n || isSystemKind(n.kind)) return [];
     const removed: string[] = [];
     const walk = (nid: string) => { const x = this.nodes[nid]; if (!x) return; x.childIDs.forEach(walk); removed.push(nid); delete this.nodes[nid]; };
     if (n.parentID) { const p = this.nodes[n.parentID]; if (p) p.childIDs = p.childIDs.filter((c) => c !== id); }
