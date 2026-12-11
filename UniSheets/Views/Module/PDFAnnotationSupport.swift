@@ -64,7 +64,7 @@ struct ViewerMenuEntry {
     var isSeparator = false
     var action: () -> Void = {}
 
-    static let separator = ViewerMenuEntry(title: "", isSeparator: true)
+    static var separator: ViewerMenuEntry { ViewerMenuEntry(title: "", isSeparator: true) }
 }
 
 /// Neuer oder bestehender Kommentar im Editor.

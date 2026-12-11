@@ -95,8 +95,10 @@ struct PDFKitView: NSViewRepresentable {
                 }
             })
             observers.append(center.addObserver(forName: .PDFViewAnnotationHit, object: view, queue: .main) { [weak self] note in
-                let annotation = note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation
-                MainActor.assumeIsolated { if let annotation { self?.annotationHit(annotation) } }
+                nonisolated(unsafe) let info = note.userInfo
+                MainActor.assumeIsolated {
+                    if let annotation = info?["PDFAnnotationHit"] as? PDFAnnotation { self?.annotationHit(annotation) }
+                }
             })
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 // Nur Sendable-Werte in den Main Actor geben (Monitore laufen auf dem Main Thread).
