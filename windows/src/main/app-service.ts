@@ -13,6 +13,7 @@ import { TRANSFER_EXTENSION, TransferError, buildTransfer, decodeTransfer, encod
 import { emptyProgress } from "../core/srs";
 import { markNotified, normalizeStore, pendingReminders, type FlashStore } from "../core/cards";
 import { INDEX_SCHEMA_VERSION } from "../core/types";
+import { parseOutline, sanitizeFolderName, uniqueName, type PlanKind } from "../core/structure";
 import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, type Handnote, type ModuleAnnotations } from "../core/annotations";
 import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
@@ -199,6 +200,65 @@ export class AppService implements Omit<Api, never> {
     const n = makeNode({ title: path.basename(f[0]), kind: "file", link: { rootPath: f[0], relativePath: "", target: "file" } });
     this.graph.insert(n, parentID); this.pushGraph();
     return n.id;
+  }
+  // ----- Struktur von null: echte Ordner anlegen, Dateien einspielen -----
+  private nodeByLink(rootPath: string, rel: string): BubbleNode | undefined {
+    return Object.values(this.graph.nodes).find((x) => x.link && x.link.rootPath === rootPath && x.link.relativePath === rel && x.kind !== "documents");
+  }
+  /** Neuer, echter Ordner im verknüpften Ordner von `parentID` (+ Bubble). Gibt die Bubble-ID zurück. */
+  async createFolder(parentID: string, name: string, kind: PlanKind): Promise<string | null> {
+    const r = await this.createStructure(parentID, kind === "folder" ? name : `${name} (${kind === "module" ? "Modul" : "Semester"})`);
+    return r?.firstID ?? null;
+  }
+  /** Entwurf (eingerückte Liste) in echte Ordner + Bubbles verwandeln. Vorhandene Ordner bleiben unberührt. */
+  async createStructure(parentID: string, text: string): Promise<{ created: number; existing: number; skipped: number; firstID: string | null } | null> {
+    const parent = this.graph.get(parentID), dir = this.dirOf(parentID);
+    if (!parent?.link || parent.link.target !== "folder" || !dir || !fs.existsSync(dir)) {
+      this.alert("Kein Ordner verknüpft", "Neue Ordner lassen sich nur in einer Bubble anlegen, die mit einem Ordner verknüpft ist (Rechtsklick › „Mit Ordner verknüpfen …“)."); return null;
+    }
+    const { nodes, skipped } = parseOutline(text);
+    let created = 0, existing = 0;
+    for (const n of nodes) {
+      const abs = path.join(dir, ...n.path);
+      if (fs.existsSync(abs)) { existing++; continue; }
+      try { fs.mkdirSync(abs, { recursive: true }); created++; } catch (e: any) { this.logs.add("error", `Ordner nicht angelegt: ${e?.message ?? e}`); }
+    }
+    if (parent.autoSyncEnabled === false) this.graph.update(parentID, { autoSyncEnabled: true });
+    await this.syncNode(parentID);
+    // Ausdrücklich gewählte Arten setzen und die Reihenfolge des Entwurfs übernehmen.
+    const base = parent.link.relativePath;
+    const idOf = (n: { path: string[] }) => this.nodeByLink(parent.link!.rootPath, [base, ...n.path].filter(Boolean).join("/"))?.id;
+    nodes.forEach((n) => {
+      const id = idOf(n); if (!id) return;
+      const cur = this.graph.get(id)!;
+      if (n.explicit && cur.kind !== n.explicit && ["folder", "semester", "module"].includes(cur.kind)) { this.graph.update(id, { kind: n.explicit }); if (n.explicit === "module") this.analysis.enqueue(id); }
+    });
+    const groups = new Map<string, string[]>();
+    for (const n of nodes) { const id = idOf(n); if (id) { const key = n.path.slice(0, -1).join("/"); groups.set(key, [...(groups.get(key) ?? []), id]); } }
+    for (const [key, ids] of groups) {
+      if (ids.length < 2) continue;
+      const pid = key ? idOf({ path: key.split("/") }) : parentID;
+      if (pid) this.graph.update(pid, { sortMode: "manual" });
+      for (let i = 1; i < ids.length; i++) this.graph.reorder(ids[i], ids[i - 1], true);
+    }
+    this.pushGraph(); this.restartWatchers();
+    return { created, existing, skipped, firstID: nodes[0] ? idOf(nodes[0]) ?? null : null };
+  }
+  /** Dateien in den Ordner einer Bubble kopieren (Originale bleiben, nichts wird überschrieben). Ohne `paths` öffnet sich die Dateiauswahl. */
+  async importFiles(nodeID: string, paths?: string[]): Promise<number> {
+    const n = this.graph.get(nodeID), dir = this.dirOf(nodeID);
+    if (!n?.link || n.link.target !== "folder" || !dir || !fs.existsSync(dir)) { this.alert("Kein Ordner verknüpft", "Dateien lassen sich nur in eine Bubble einspielen, die mit einem Ordner verknüpft ist."); return 0; }
+    const files = paths ?? (await this.platform.pickFile("Dateien in diesen Ordner einspielen", [{ name: "Dokumente", extensions: ["pdf", "pptx", "docx", "png", "jpg", "jpeg", "heic", "tif", "tiff"] }], true)) ?? [];
+    let copied = 0;
+    for (const f of files) {
+      try {
+        if (!fs.statSync(f).isFile()) continue;
+        const name = uniqueName(sanitizeFolderName(path.basename(f)) || path.basename(f), (c) => fs.existsSync(path.join(dir, c)));
+        fs.copyFileSync(f, path.join(dir, name)); copied++;
+      } catch (e: any) { this.logs.add("error", `Datei nicht kopiert: ${e?.message ?? e}`); }
+    }
+    if (copied) { await this.syncNode(nodeID); if (n.kind === "module") this.analysis.enqueue(nodeID); }
+    return copied;
   }
   async unlink(id: string) { this.graph.update(id, { link: null, autoSyncEnabled: false }); this.restartWatchers(); this.pushGraph(); }
   async detachFolder(id: string) {

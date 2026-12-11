@@ -3,6 +3,7 @@ import type { BubbleNode } from "../core/types";
 import { confirmDialog, promptText, type MenuItem } from "./ui";
 import { confirmDetach } from "./lib/reset";
 import { detachableRoots } from "../core/detach";
+import { openOrganize } from "./components/Organize";
 import { removeFromUniSheets, restoreItems, sortItems, tagItems } from "./lib/bubbleOps";
 
 export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label: string; run: () => void }) => void; hidden?: BubbleNode[]; canvas?: boolean; open?: () => void; children?: BubbleNode[] }): MenuItem[] {
@@ -14,6 +15,11 @@ export function bubbleMenu(node: BubbleNode, o: { toast: (t: string, a?: { label
       { label: "Neue Bubble (virtuell) …", onClick: async () => { const t = await promptText("Neue Bubble", "", "Name", "Anlegen"); if (t) await api.addBubble(node.id, t); } },
       { label: "Neue Bubble mit Ordner verknüpfen …", onClick: () => void api.addLinkedChild(node.id, "folder") },
       { label: "Neue Bubble mit Datei verknüpfen …", onClick: () => void api.addLinkedChild(node.id, "file") },
+      ...(node.link?.target === "folder" ? [
+        { label: "Neuen Ordner auf der Festplatte anlegen …", onClick: async () => { const t = await promptText("Neuer Ordner", "", `Name (wird in „${node.title}“ angelegt)`, "Anlegen"); if (t?.trim()) await api.createFolder(node.id, t, node.kind === "semester" ? "module" : "folder"); } },
+        { label: "Dateien in diesen Ordner einspielen …", onClick: () => void api.importFiles(node.id).then((c) => c && o.toast(`${c} ${c === 1 ? "Datei" : "Dateien"} eingespielt`)) },
+      ] : []),
+      { label: "Organisieren / Struktur anlegen …", onClick: () => openOrganize(node.id) },
       { sep: true },
     );
   }
