@@ -84,6 +84,8 @@ struct SettingsView: View {
             }
 
             Section("Bubbles") {
+                Toggle("Dateiendungen ausblenden", isOn: $model.settings.hideFileExtensions)
+                    .help("Zeigt „Skript“ statt „Skript.pdf“ in Bubbles. Nur die Anzeige ändert sich, Dateien bleiben unberührt; umbenannte Bubbles bleiben, wie sie sind.")
                 Toggle("Vor „Aus Uni-Sheets entfernen“ nachfragen", isOn: $model.settings.confirmBubbleRemoval)
                     .help("Entfernte Bubbles lassen sich per Rechtsklick auf freie Fläche wiederholen. Dateien im Finder bleiben immer unberührt.")
             }

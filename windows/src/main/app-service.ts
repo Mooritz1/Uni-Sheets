@@ -3,7 +3,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BubbleGraph, makeNode } from "../core/graph";
 import { scanFolder } from "../core/scanner";
-import { mergeScan } from "../core/sync";
+import { readApkg } from "./apkg";
+import { applyExtensionVisibility, mergeScan, syncOptions } from "../core/sync";
 import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
 import { extract } from "./extraction-client";
@@ -63,6 +64,8 @@ export class AppService implements Omit<Api, never> {
     this.settings = mergeSettings(store.read("settings.json"));
     this.graph = BubbleGraph.fromJSON(store.read("graph.json"));
     this.graph.adoptSoleLinkedRootIntoDocuments();
+    syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
+    applyExtensionVisibility(this.graph, syncOptions.hideExtensions);
     this.detached = store.read<DetachedFolders>("Detached.json") ?? {};
     this.analysis = new AnalysisService(store, {
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)!.title } : null; },
@@ -384,6 +387,10 @@ export class AppService implements Omit<Api, never> {
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
+    if ("hideFileExtensions" in patch) {
+      syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
+      if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
+    }
     return this.settings;
   }
 
@@ -555,6 +562,14 @@ export class AppService implements Omit<Api, never> {
     const p = await this.platform.pickFile(title, [{ name: "Text, CSV, JSON", extensions: ["txt", "csv", "tsv", "json", "md"] }]);
     if (!p?.[0]) return null;
     return { name: path.basename(p[0]), text: fs.readFileSync(p[0], "utf8") };
+  }
+  /** Anki-Paket (.apkg) wählen und in Karten umwandeln (Bilder werden zu Platzhaltern). */
+  async readAnkiPackage() {
+    const p = await this.platform.pickFile("Anki-Paket importieren (.apkg)", [{ name: "Anki-Paket", extensions: ["apkg"] }]);
+    if (!p?.[0]) return null;
+    const r = await readApkg(p[0]);
+    if (r.error) this.alert("Anki-Paket nicht importierbar", r.error);
+    return { name: path.basename(p[0]), ...r };
   }
   async saveTextFile(title: string, defaultName: string, content: string, ext: string) { return this.platform.saveFile(title, defaultName, content, [{ name: ext.toUpperCase(), extensions: [ext] }]); }
   /** Gibt es mindestens einen Stapel mit eingeschalteter täglicher Erinnerung? (Dann bleibt die App beim Schließen im Infobereich.) */

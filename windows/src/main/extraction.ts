@@ -163,9 +163,17 @@ async function ocrWorker() {
 }
 export async function shutdownOCR() { if (workerPromise) { const w = await workerPromise.catch(() => null); await w?.terminate(); workerPromise = null; } }
 
+/** Höchstdauer für eine OCR-Seite (ms). */
+export const OCR_TIMEOUT_MS = 90_000;
+
 async function recognize(png: Buffer, width: number, height: number): Promise<TextLine[]> {
   const worker = await ocrWorker();
-  const { data } = await worker.recognize(png, {}, { blocks: true });
+  // Höchstdauer je Seite: bei einem Hänger Worker beenden (wird beim nächsten Aufruf neu gestartet) und Seite überspringen.
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { void shutdownOCR(); reject(new Error("OCR-Zeitüberschreitung")); }, OCR_TIMEOUT_MS);
+  });
+  const { data } = await Promise.race([worker.recognize(png, {}, { blocks: true }), timeout]).finally(() => clearTimeout(timer));
   const lines: TextLine[] = [];
   for (const block of data.blocks ?? []) for (const para of block.paragraphs ?? []) for (const line of para.lines ?? []) {
     const text = String(line.text ?? "").replace(/\s+/g, " ").trim();

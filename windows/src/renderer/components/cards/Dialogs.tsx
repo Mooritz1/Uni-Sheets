@@ -95,6 +95,8 @@ export function ImportDialog({ onClose, toast }: { onClose: () => void; toast: (
   const [name, setName] = useState("Import"); const [file, setFile] = useState<string>("");
   const [cards, setCards] = useState<ReturnType<typeof parseDelimitedText> | null>(null);
   const pick = async () => { const f = await api.readTextFile("Karten importieren (Anki-Textexport, CSV)"); if (!f) return; setFile(f.name); const c = parseDelimitedText(f.text); setCards(c); setName(f.name.replace(/\.[^.]+$/, "")); };
+  const [note, setNote] = useState("");
+  const pickApkg = async () => { const r = await api.readAnkiPackage(); if (!r) return; setFile(r.name); setCards(r.cards); setName(r.name.replace(/\.[^.]+$/, "")); setNote(r.withMedia ? `${r.withMedia} Karten enthalten Bilder oder Ton: sie werden als Text-Platzhalter „[Bild: …]“ importiert, die Medien selbst nicht.` : ""); };
   const run = () => {
     if (!cards) return; let added = 0, dup = 0;
     update((s) => { let st = s; let id = deck; if (deck === "new") { const r = createDeck(st, { title: name }, Date.now()); st = r.store; id = r.deck.id; } const r = importCards(st, id, cards, "imported", Date.now()); added = r.added; dup = r.duplicates; return r.store; });
@@ -102,8 +104,9 @@ export function ImportDialog({ onClose, toast }: { onClose: () => void; toast: (
   };
   return (
     <Modal title="Karten importieren" onClose={onClose}>
-      <div className="muted small">Unterstützt Anki-Exporte „Notizen als Klartext“ (.txt), CSV und TSV: Spalte 1 = Vorderseite, 2 = Rückseite, 3 = Tags. Lückentext ({"{{c1::…}}"}) wird erkannt.</div>
-      <div><button className="btn" onClick={() => void pick()}>Datei wählen …</button> <span className="muted small">{file}</span></div>
+      <div className="muted small">Unterstützt Anki-Pakete (.apkg, Texte und Lückentext; Bilder als Platzhalter), Anki-Exporte „Notizen als Klartext“ (.txt), CSV und TSV: Spalte 1 = Vorderseite, 2 = Rückseite, 3 = Tags. Lückentext ({"{{c1::…}}"}) wird erkannt.</div>
+      <div><button className="btn" onClick={() => void pick()}>Datei wählen …</button> <button className="btn" onClick={() => void pickApkg()}>Anki-Paket (.apkg) wählen …</button> <span className="muted small">{file}</span></div>
+      {note && <div className="muted small">{note}</div>}
       {cards && <div className="small">{cards.length} Karten gefunden{cards[0] ? ` · z. B. „${cards[0].front.slice(0, 60)}“` : ""}</div>}
       <label className="field">Ziel<select value={deck} onChange={(e) => setDeck(e.target.value)}><option value="new">Neuer Stapel …</option>{sets.map((d) => <option key={d.id} value={d.id}>{optionLabel(store, d)}</option>)}</select></label>
       {deck === "new" && <label className="field">Name des neuen Stapels<input value={name} onChange={(e) => setName(e.target.value)} /></label>}

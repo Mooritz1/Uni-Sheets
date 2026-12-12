@@ -35,6 +35,7 @@ final class AppModel {
             timer.apply(settings.timer)
             scheduleSave(.settings)
             if settings.liveSyncEnabled != oldValue.liveSyncEnabled { restartWatchers() }
+            if settings.hideFileExtensions != oldValue.hideFileExtensions { applyExtensionSetting() }
         }
     }
 
@@ -98,6 +99,12 @@ final class AppModel {
         self.flashcards = FlashcardsController(paths: paths, files: files)
     }
 
+    /// Dateiendungen in Bubble-Titeln ein-/ausblenden (Einstellung und Start).
+    private func applyExtensionSetting() {
+        GraphSynchronizer.hideExtensions = settings.hideFileExtensions
+        if !GraphSynchronizer.applyExtensionVisibility(&graph, hide: settings.hideFileExtensions).isEmpty { scheduleSave(.graph) }
+    }
+
     /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
     func load() async {
         do { try paths.prepare() } catch {
@@ -116,6 +123,7 @@ final class AppModel {
         if let loaded = await files.load(AppSettings.self, from: paths.settingsFile) {
             settings = loaded
         }
+        applyExtensionSetting()
         if let loaded = await files.load(DetachedFolders.self, from: paths.detachedFile) {
             detached = loaded
         }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { fileTitle } from "../src/core/sync";
 import { parseOutline, planKinds, sanitizeFolderName, uniqueName } from "../src/core/structure";
 
 describe("Struktur anlegen (Entwurf → Ordner)", () => {
@@ -26,5 +27,15 @@ describe("Struktur anlegen (Entwurf → Ordner)", () => {
     const taken = new Set(["Skript.pdf", "Skript (2).pdf"]);
     expect(uniqueName("Skript.pdf", (n) => taken.has(n))).toBe("Skript (3).pdf");
     expect(uniqueName("Neu.pdf", (n) => taken.has(n))).toBe("Neu.pdf");
+  });
+});
+
+describe("Dateiendungen ausblenden", () => {
+  it("entfernt nur echte Endungen", () => {
+    expect(fileTitle("Skript.pdf", true)).toBe("Skript");
+    expect(fileTitle("Skript.pdf", false)).toBe("Skript.pdf");
+    expect(fileTitle("Vorlesung 1.2 Teil.pptx", true)).toBe("Vorlesung 1.2 Teil");
+    expect(fileTitle(".gitignore", true)).toBe(".gitignore");
+    expect(fileTitle("Notiz", true)).toBe("Notiz");
   });
 });
