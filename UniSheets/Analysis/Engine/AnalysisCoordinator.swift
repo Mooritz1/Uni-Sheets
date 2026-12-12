@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OSLog
 import PDFKit
+import Darwin
 
 /// Steuert die Hintergrund-Analyse aller Module (Main Actor, beobachtbar für die UI).
 ///
@@ -120,12 +121,38 @@ final class AnalysisCoordinator {
         worker?.cancel()
     }
 
+    /// Obergrenze für den Speicherbedarf der App. PDFKit behält bei sehr langen Läufen Speicher zurück
+    /// (am 2026-12-07 bis 7,2 GB beobachtet). Wird sie zwischen zwei Modulen überschritten, pausiert die
+    /// Analyse (fertige Module sind gespeichert) und läuft nach einem Neustart der App inkrementell weiter.
+    static let memoryLimit: UInt64 = 4 * 1024 * 1024 * 1024
+    private(set) var pausedForMemory = false
+
+    /// Aktueller Speicher-Fußabdruck der App in Bytes (0, wenn nicht lesbar).
+    nonisolated static func memoryFootprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
     private func startWorkerIfNeeded() {
-        guard worker == nil else { return }
+        guard worker == nil, !pausedForMemory else { return }
         worker = Task { [weak self] in
             // Erst alle Analysen, dann (nachrangig) der KI-Feinschliff – Datei für Datei, damit neue
             // Analysen sofort wieder Vorrang haben.
             while let self {
+                if !self.queue.isEmpty, Self.memoryFootprint() > Self.memoryLimit {
+                    self.pausedForMemory = true
+                    self.logger.error("Analyse pausiert: Speicherbedarf über \(Self.memoryLimit / 1_048_576) MB")
+                    self.model?.alert = UserAlert(
+                        title: "Analyse pausiert",
+                        message: "Uni-Sheets belegt sehr viel Speicher. Bitte die App einmal neu starten – die Analyse macht danach automatisch dort weiter, wo sie aufgehört hat (fertige Module sind gespeichert).")
+                    break
+                }
                 if let next = self.dequeue() {
                     await self.process(next)
                 } else if let job = self.nextRefinement() {

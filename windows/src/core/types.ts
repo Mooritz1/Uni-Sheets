@@ -168,6 +168,8 @@ export interface AppSettings {
   askToReportErrors: boolean;
   /** Vor „Aus Uni-Sheets entfernen“ nachfragen. */
   confirmBubbleRemoval: boolean;
+  /** Dateiendungen in Bubble-Titeln ausblenden (Standard: an). */
+  hideFileExtensions: boolean;
   moduleShowsKeyPointCard: boolean;
   moduleCardFraction: number;
   moduleSidebarWidth: number;
@@ -178,7 +180,7 @@ export const defaultSettings = (): AppSettings => ({
   startScreen: { type: "canvas" }, lastOpenedNodeID: null, reduceMotion: false, canvasIdleMotion: true,
   canvasShowsLooseFiles: true, canvasLooseFilesOffset: null, canvasView: null,
   timer: { focusMinutes: 45, pauseMinutes: 10, longPauseEvery: 0, longPauseMinutes: 25, signal: "audiovisual", soundName: "Glass", autoStartNextPhase: true },
-  liveSyncEnabled: true, aiNotesEnabled: true, askToReportErrors: true, confirmBubbleRemoval: true, moduleShowsKeyPointCard: false, moduleCardFraction: 0.4, moduleSidebarWidth: 290,
+  liveSyncEnabled: true, aiNotesEnabled: true, askToReportErrors: true, confirmBubbleRemoval: true, hideFileExtensions: true, moduleShowsKeyPointCard: false, moduleCardFraction: 0.4, moduleSidebarWidth: 290,
 });
 
 /** Mischt gespeicherte Einstellungen tolerant mit den Standardwerten (fehlende Felder → Default). */

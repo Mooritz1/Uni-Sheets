@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BubbleGraph, makeNode } from "../core/graph";
 import { scanFolder } from "../core/scanner";
-import { mergeScan } from "../core/sync";
+import { applyExtensionVisibility, mergeScan, syncOptions } from "../core/sync";
 import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
 import { extract } from "./extraction-client";
@@ -63,6 +63,8 @@ export class AppService implements Omit<Api, never> {
     this.settings = mergeSettings(store.read("settings.json"));
     this.graph = BubbleGraph.fromJSON(store.read("graph.json"));
     this.graph.adoptSoleLinkedRootIntoDocuments();
+    syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
+    applyExtensionVisibility(this.graph, syncOptions.hideExtensions);
     this.detached = store.read<DetachedFolders>("Detached.json") ?? {};
     this.analysis = new AnalysisService(store, {
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)!.title } : null; },
@@ -384,6 +386,10 @@ export class AppService implements Omit<Api, never> {
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
+    if ("hideFileExtensions" in patch) {
+      syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
+      if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
+    }
     return this.settings;
   }
 

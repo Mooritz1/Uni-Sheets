@@ -113,6 +113,8 @@ struct AppSettings: Codable, Sendable, Equatable {
     var askToReportErrors: Bool = true
     /// Vor „Aus Uni-Sheets entfernen“ nachfragen (im Dialog mit „Nicht wieder anzeigen“ abschaltbar).
     var confirmBubbleRemoval: Bool = true
+    /// Dateiendungen in Bubble-Titeln ausblenden („Skript“ statt „Skript.pdf“).
+    var hideFileExtensions: Bool = true
     /// Modul-Viewer: Stichpunkt-Karte im Split-Screen neben dem Dokument zeigen.
     var moduleShowsKeyPointCard: Bool = false
     /// Modul-Viewer: Breitenanteil der Stichpunkt-Karte (0,25…0,65).
@@ -144,6 +146,7 @@ struct AppSettings: Codable, Sendable, Equatable {
         aiNotesEnabled = try c.decodeIfPresent(Bool.self, forKey: .aiNotesEnabled) ?? d.aiNotesEnabled
         askToReportErrors = try c.decodeIfPresent(Bool.self, forKey: .askToReportErrors) ?? d.askToReportErrors
         confirmBubbleRemoval = try c.decodeIfPresent(Bool.self, forKey: .confirmBubbleRemoval) ?? d.confirmBubbleRemoval
+        hideFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .hideFileExtensions) ?? d.hideFileExtensions
         moduleShowsKeyPointCard = try c.decodeIfPresent(Bool.self, forKey: .moduleShowsKeyPointCard) ?? d.moduleShowsKeyPointCard
         moduleCardFraction = try c.decodeIfPresent(Double.self, forKey: .moduleCardFraction) ?? d.moduleCardFraction
         moduleSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .moduleSidebarWidth) ?? d.moduleSidebarWidth
