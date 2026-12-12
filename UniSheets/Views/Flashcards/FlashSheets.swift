@@ -201,17 +201,20 @@ struct ImportSheet: View {
     @State private var name = "Import"
     @State private var fileName = ""
     @State private var cards: [ImportedCard]?
+    @State private var note = ""
 
     var body: some View {
         let store = model.flashcards.store
         sheetFrame(VStack(alignment: .leading, spacing: 12) {
             Text("Karten importieren").font(.title3.weight(.semibold))
-            Text("Unterstützt Anki-Exporte „Notizen als Klartext“ (.txt), CSV und TSV: Spalte 1 = Vorderseite, 2 = Rückseite, 3 = Tags. Lückentext ({{c1::…}}) wird erkannt.")
+            Text("Unterstützt Anki-Pakete (.apkg, Texte und Lückentext; Bilder als Platzhalter), Anki-Exporte „Notizen als Klartext“ (.txt), CSV und TSV: Spalte 1 = Vorderseite, 2 = Rückseite, 3 = Tags. Lückentext ({{c1::…}}) wird erkannt.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Datei wählen …") { pick() }
+                Button("Anki-Paket (.apkg) wählen …") { pickPackage() }
                 Text(fileName).font(.caption).foregroundStyle(.secondary)
             }
+            if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
             if let cards { Text("\(cards.count) Karten gefunden\(cards.first.map { " · z. B. „\($0.front.prefix(60))“" } ?? "")").font(.callout) }
             Picker("Ziel", selection: $deck) {
                 Text("Neuer Stapel …").tag("new")
@@ -234,6 +237,23 @@ struct ImportSheet: View {
         fileName = url.lastPathComponent
         name = url.deletingPathExtension().lastPathComponent
         cards = CardIO.parseDelimitedText(text)
+    }
+
+    private func pickPackage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.zip, .data]
+        panel.allowsOtherFileTypes = true
+        panel.message = "Anki-Paket (.apkg) wählen"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let r = AnkiPackage.read(url)
+        if let error = r.error {
+            model.alert = UserAlert(title: "Anki-Paket nicht importierbar", message: error)
+            return
+        }
+        fileName = url.lastPathComponent
+        name = url.deletingPathExtension().lastPathComponent
+        cards = r.cards
+        note = r.withMedia > 0 ? "\(r.withMedia) Karten enthalten Bilder oder Ton: sie werden als Text-Platzhalter „[Bild: …]“ importiert, die Medien selbst nicht." : ""
     }
 
     private func run() {

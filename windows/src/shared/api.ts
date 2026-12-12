@@ -97,6 +97,7 @@ export interface Api {
   saveCards(s: FlashStore): Promise<void>;
   setFlashcardsEnabled(enabled: boolean): Promise<void>;
   /** Textdatei wählen (Anki-Export, CSV, KI-Antwort) und lesen. */
+  readAnkiPackage(): Promise<{ name: string; cards: import("../core/cards").ImportedCard[]; withMedia: number; skipped: number } | null>;
   readTextFile(title: string): Promise<{ name: string; text: string } | null>;
   saveTextFile(title: string, defaultName: string, content: string, ext: string): Promise<boolean>;
   /** Lesezeichen des Modul-Viewers (`marks.json`, siehe PROGRESS.md › Übergaben); leer, solange keine existieren. */
@@ -115,5 +116,5 @@ export type AppEvent =
   | { type: "cards" }
   | { type: "alert"; title: string; message: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble"];
 export type _Unused = ModuleEvent;
