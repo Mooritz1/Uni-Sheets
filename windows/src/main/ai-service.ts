@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
-  CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
+  CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
   applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
   parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs,
   type AICard, type AIStatus, type LocalAISettings, type NotesResult,
@@ -200,17 +200,20 @@ export class AIService {
       return applyRefinement(doc, { sections: src.batches.flatMap((b) => b.sections), results, overview: r.overview, examFocus: [], model: s.model }, new Date(), randomUUID);
     }
     const results: NotesResult[] = [];
+    // Passt die Unterlage in einen Aufruf, kommt der Überblick gleich mit (eine Anfrage weniger, deutlich schneller).
+    const single = src.batches.length === 1;
+    let overview: string | null = null, examFocus: string[] = [];
     for (let i = 0; i < src.batches.length; i++) {
       const b = src.batches[i];
       const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
-      const text = await c.chat({ system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: title, kind, batch: b, part: i + 1, parts: src.batches.length }), images, schema: NOTES_SCHEMA, maxTokens: 2400 }, ctrl.signal);
+      const text = await c.chat({ system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: title, kind, batch: b, part: i + 1, parts: src.batches.length, withOverview: single }), images, schema: single ? NOTES_OVERVIEW_SCHEMA : NOTES_SCHEMA, maxTokens: single ? 3000 : 2400 }, ctrl.signal);
       results.push(parseNotes(text, b));
+      if (single) { const o = parseOverview(text); overview = o.overview; examFocus = o.examFocus; }
       if (this.stopped) throw new LocalAIError("Abgebrochen", "cancelled");
     }
     const sections = src.batches.flatMap((b) => b.sections);
     const summaries = sections.map((sec, i) => ({ title: sec.title, summary: results.flatMap((r) => r.summaries)[i] ?? "" })).filter((x) => x.summary);
-    let overview: string | null = null, examFocus: string[] = [];
-    if (summaries.length) {
+    if (!single && summaries.length) {
       const o = parseOverview(await c.chat({ system: SYSTEM_PROMPT, prompt: overviewPrompt({ documentTitle: title, kind, summaries }), schema: OVERVIEW_SCHEMA, maxTokens: 900 }, ctrl.signal));
       overview = o.overview; examFocus = o.examFocus;
     }

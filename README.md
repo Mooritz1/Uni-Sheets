@@ -38,9 +38,30 @@ an Kommilitonen in Ordnung, die Warnungen beim ersten Start sind normal.
 4. **Vorbereiten.** Im Tab **Lernzettel** findest du Überblick, Formelsammlung, Begriffe, Klausur-Schwerpunkte,
    Übungen und Lernkarten. Im Tab **Planung** trägst du Vorleistungen, Abgaben und Notizen ein.
 5. **Fokussieren.** Der Learning Timer läuft oben rechts mit deiner Lern- und Pausenzeit und gibt ein Signal.
+6. **Optional: lokale KI.** Einstellungen › **Lokale KI** führt in drei Schritten durch die Einrichtung (siehe unten).
+   Danach entstehen im Hintergrund deutlich bessere Zusammenfassungen, Stichpunkte, Begriffe, Klausur-Schwerpunkte und Lernkarten.
 
 Neue Dateien in den verknüpften Ordnern werden automatisch erkannt und im Hintergrund ergänzt.
 Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nicht bei „Alle Dateien analysieren“).
+
+## Lokale KI einrichten (optional)
+
+Uni-Sheets funktioniert ohne KI vollständig. Mit einem kleinen KI-Modell auf deinem Rechner werden die Lernnotizen und Karten
+deutlich besser, auch bei Scans, Fotos, Tafelbildern, Diagrammen und Formeln. Alles bleibt auf deinem Rechner.
+
+1. **Ollama installieren und öffnen.** Kostenlos unter [ollama.com/download](https://ollama.com/download)
+   (macOS alternativ `brew install --cask ollama-app`, Windows `winget install Ollama.Ollama`). Ollama sitzt danach als Lama-Symbol
+   in der Menüleiste bzw. im Infobereich; dort siehst du, ob es läuft, und kannst es beenden. Wer lieber eine grafische Oberfläche
+   für Modelle möchte, nimmt [LM Studio](https://lmstudio.ai) (in Uni-Sheets „LM Studio / OpenAI-kompatibel“ wählen).
+2. **Modell wählen.** Uni-Sheets empfiehlt passend zu deinem Arbeitsspeicher ein Modell mit Bildverständnis:
+   Qwen 3.5 · 2B (ab 8 GB), **Qwen 3.5 · 4B (ab 16 GB, empfohlen)**, Qwen 3.5 · 9B (ab 24 GB, beste Qualität), Gemma 4 · E4B.
+   Welches Modell auf deinen Rechner passt, zeigt [canirun.ai](https://www.canirun.ai); weitere Modelle mit Bildverständnis
+   findest du bei [Ollama](https://ollama.com/search?c=vision).
+3. **Herunterladen und testen.** Ein Klick lädt das Modell (mit Fortschritt) und ein kurzer Probelauf misst die Antwortzeit.
+
+Danach wertet Uni-Sheets im Hintergrund Datei für Datei aus (das geöffnete Modul zuerst); den Fortschritt zeigt die Pille
+oben rechts. Unter **Modelle verwalten** lädst, wechselst, gibst frei (Arbeitsspeicher) und löschst du Modelle, ganz ohne Terminal.
+Mit dem Schalter **KI / Original** siehst du jederzeit die Fassung der eingebauten Analyse.
 
 ## Funktionen (macOS und Windows)
 
@@ -73,12 +94,13 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Lernzettel** | Kapitel mit Kurzfassungen, Formelsammlung, Begriffe, Klausur-Schwerpunkte, Übungen mit Aufgaben-Gliederung, Klausurhinweise, Inhaltsverzeichnis, Fortschritt je Thema, Markdown-Export |
 | **Lernkarten** | Wie Anki: Stapel und Gruppen (z. B. je Semester) mit eigenem Titel, Wiederholung nach dem Anki-Verfahren (Nochmal/Schwer/Gut/Leicht mit Intervallvorschau, Lernschritte, Tageslimits, Rückgängig), einfache, beidseitige und Lückentext-Karten, Karten-Browser mit Suche, Statistik, Import von Anki-Text/CSV, Export, Erinnerungen je Stapel oder Gruppe (Windows: die App bleibt beim Schließen im Infobereich/Tray, solange eine Erinnerung eingeschaltet ist; „Beenden“ im Tray-Menü beendet sie), Lesezeichen-Tab, Karten automatisch aus deinen Unterlagen (nur sinnvolle Begriffe und benannte Formeln) oder per KI (kleine Schaltfläche ✦: Prompt kopieren, Antwort importieren). Lernkarten-Bubble per Rechtsklick auf dem Start-Canvas |
 | **Learning Timer** | Frei wählbare Lern- und Pausenzeit, optional lange Pause, Signal visuell (Fenster hellt auf), akustisch oder audiovisuell, kompakte Anzeige mit Pause/Play/Skip |
-| **Einstellungen** | Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
+| **Lokale KI (optional)** | Ollama oder LM Studio mit einem kleinen Modell auf dem eigenen Rechner (empfohlen Qwen 3.5 · 4B). Einrichtung in 3 Schritten mit Anleitung, Modellempfehlung nach Arbeitsspeicher, Link zu [canirun.ai](https://www.canirun.ai), Download mit Fortschritt und Probelauf. Im Hintergrund nach der eingebauten Analyse: Kurzfassungen, Stichpunkte, Fachbegriffe, Klausur-Schwerpunkte und Überblick je Datei, Seitenbilder für Scans, Fotos, Diagramme und Formeln. Lernkarten „Lokale KI ✦“ im Dialog „Karten erzeugen“ (ohne Doppelte), „In eigenen Worten erklären“ in der Stichpunkt-Karte, Schalter KI/Original, Modellverwaltung (laden, wechseln, Arbeitsspeicher freigeben, löschen). Unterlagen verlassen den Rechner nicht |
+| **Einstellungen** | In Tabs: Allgemein, Darstellung, Lokale KI, Daten, Datenschutz. Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
 | **Übertragen** | Einstellungen › „Übertragen“: kompakte `.unisheets`-Datei mit Aufbau, Lernstand, Planung, Klausurterminen und Einstellungen, in beide Richtungen zwischen macOS und Windows. Beim Import wählst du die passenden Ordner auf dem neuen Rechner, vorher wird eine Sicherung angelegt. Ohne Pfade und ohne Dateiinhalte, Analysen werden neu erzeugt ([Format](docs/transfer-format.md)) |
 | **Fenster (macOS)** | Das Schließen des Fensters beendet die App nicht (Beenden mit ⌘Q, Dock-Klick öffnet das Fenster wieder). Windows beendet sich beim Schließen, wie dort üblich |
 | **Vorschläge** | Einstellungen › „Verbesserung vorschlagen“ öffnet das GitHub-Formular. Vorschläge werden vor jedem Release durchgesehen und fließen in die nächsten Builds ein (siehe unten) |
 | **Fehlerberichte** | Bei Fehlern fragt die App, ob ein **anonymer** Bericht erstellt werden soll (ohne Pfade, Dateinamen, Modulnamen, E-Mail-Adressen). Er öffnet sich als vorbefülltes GitHub-Ticket oder wird als Datei gespeichert. Es wird nie automatisch etwas gesendet |
-| **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optionale Feinpolitur durch Apples lokales Modell (FoundationModels), Export direkt in den Apple Kalender |
+| **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optional Apple Intelligence (FoundationModels) als einfache KI ohne Zusatzprogramm, Export direkt in den Apple Kalender |
 
 ## Datenschutz
 
@@ -86,6 +108,9 @@ Alle Nutzerdaten (Bubble-Graph, Verknüpfungen, Analyse-Indizes, Lernfortschritt
 
 - macOS: `~/Library/Application Support/UniSheets/`
 - Windows: `%APPDATA%\UniSheets\`
+
+Die optionale lokale KI spricht nur mit Ollama oder LM Studio auf demselben Rechner (`127.0.0.1`). Deine Unterlagen werden
+nicht hochgeladen; nur das Modell selbst wird einmalig aus dem Internet geladen.
 
 Uni-Sheets liest deine Uni-Ordner und verändert dort nur etwas, wenn du es selbst auslöst
 (zum Beispiel Dateien einem Termin zuordnen, mit „Rückgängig“). Das Repository enthält keine Nutzerdaten;

@@ -7,7 +7,7 @@ import { confirmDialog } from "../../ui";
 import { Icon } from "../../icons";
 import {
   DEFAULT_OLLAMA_URL, DEFAULT_OPENAI_URL, LMSTUDIO_URL, MODEL_CATALOG, MODEL_FINDER_URL, OLLAMA_DOWNLOAD_URL, VISION_MODELS_URL,
-  isLoopbackURL, sameModel, type AIProvider, type LocalAISettings,
+  autoModelChoice, isLoopbackURL, sameModel, type AIProvider, type LocalAISettings,
 } from "../../../core/localai/settings";
 import type { AIStatusDTO } from "../../../shared/api";
 
@@ -61,6 +61,13 @@ export function LocalAITab() {
     void loop(false);
     return () => { alive = false; clearTimeout(t); };
   }, [ai.provider, ai.baseURL, ai.model, act.pull?.model ?? "", reachable]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Noch kein Modell gewählt, aber eines ist schon installiert: gleich das passende nehmen.
+  useEffect(() => {
+    if (!server || ai.model || !status?.reachable) return;
+    const pick = autoModelChoice(status.models.map((m) => m.name), status.recommended);
+    if (pick) setAI({ model: pick });
+  }, [server, ai.model, status, setAI]);
 
   const chooseProvider = (provider: AIProvider) => {
     const next: Partial<LocalAISettings> = { provider };
@@ -172,7 +179,7 @@ export function LocalAITab() {
             </div>
               : ai.provider === "ollama" && reachable && !installed(ai.model) ? <div className="line"><span>„{ai.model}“ ist noch nicht auf deinem Rechner.</span>
                 <button className="btn primary" disabled={!!pulling} onClick={() => pull(ai.model)}>Herunterladen{MODEL_CATALOG.find((m) => sameModel(m.id, ai.model)) ? ` (${String(MODEL_CATALOG.find((m) => sameModel(m.id, ai.model))!.sizeGB).replace(".", ",")} GB)` : ""}</button></div>
-                : <div className="line"><span className="muted small">{reachable ? "Ein kurzer Probelauf lädt das Modell und misst die Antwortzeit." : `Starte zuerst ${program}.`}</span>
+                : <div className="line"><span className="muted small">{!reachable ? `Starte zuerst ${program}.` : testing && act.refining ? "Die KI wertet gerade im Hintergrund aus, der Test wartet kurz, bis sie frei ist." : "Ein kurzer Probelauf lädt das Modell und misst die Antwortzeit."}</span>
                   <button className="btn primary" disabled={!reachable || testing} onClick={() => void runTest()}>{testing ? "Teste …" : "Test starten"}</button></div>}
           {test && <div className={test.ok ? "ok-text" : "warn-text"}>{test.ok
             ? `✓ Das Modell antwortet · Antwort in ${(test.ms / 1000).toFixed(1).replace(".", ",")} s${status?.capabilities.length ? (status.capabilities.includes("vision") ? " · versteht Bilder" : " · kein Bildverständnis (Scans nur per Texterkennung)") : ""}`

@@ -108,7 +108,17 @@ enum LocalAIPrompts {
         {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}}},"required":["sections","terms"]}
         """
 
-    static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int) -> String {
+    /// Notizen samt Überblick in einem Aufruf (Unterlagen, die in einen Aufruf passen: spart eine Anfrage).
+    static let notesOverviewSchema = """
+        {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}},"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["sections","terms","overview","examFocus"]}
+        """
+
+    private static let overviewTask = """
+        Außerdem "overview": 4 bis 6 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
+        Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
+        """
+
+    static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int, withOverview: Bool = false) -> String {
         let secs = batch.sections.enumerated().map { i, s in
             "[\(i + 1)] \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
         }.joined(separator: "\n\n")
@@ -120,8 +130,8 @@ enum LocalAIPrompts {
             - "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
             - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
             Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
-
-            Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
+            \(withOverview ? overviewTask + "\n" : "")
+            Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]\(withOverview ? #","overview":"…","examFocus":["…"]"# : "")}
 
             Abschnitte:
             \(secs)

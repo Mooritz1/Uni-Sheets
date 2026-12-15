@@ -77,7 +77,17 @@ export const NOTES_SCHEMA = {
   required: ["sections", "terms"],
 };
 
-export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number }): string {
+/** Notizen samt Überblick in einem Aufruf (Unterlagen, die in einen Aufruf passen: spart eine Anfrage). */
+export const NOTES_OVERVIEW_SCHEMA = {
+  ...NOTES_SCHEMA,
+  properties: { ...NOTES_SCHEMA.properties, overview: { type: "string" }, examFocus: { type: "array", items: { type: "string" } } },
+  required: ["sections", "terms", "overview", "examFocus"],
+};
+
+const OVERVIEW_TASK = `Außerdem "overview": 4 bis 6 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
+Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.`;
+
+export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean }): string {
   const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). Lies dort auch Diagramme, Tabellen, Formeln und Handschrift.\n` : "";
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"})${o.parts > 1 ? `, Teil ${o.part} von ${o.parts}` : ""}.
@@ -86,8 +96,8 @@ Aufgabe für jeden Abschnitt [n]:
 - "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
 - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
 Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
-
-Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
+${o.withOverview ? OVERVIEW_TASK + "\n" : ""}
+Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]${o.withOverview ? `,"overview":"…","examFocus":["…"]` : ""}}
 
 Abschnitte:
 ${secs}`;

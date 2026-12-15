@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   LocalAIClient, LocalAIError, applyRefinement, cardsPrompt, clearRefinement, defaultLocalAI, extractJSON, isConfigured, isLoopbackURL, needsAIRefinement,
   normalizeLocalAI, notesPrompt, ollamaBase, openAIBase, parseCards, parseImage, parseNotes, parseOverview, planBatches, recommendModel, refinementProgress,
-  sectionSpecs, fillSections, sameModel, ensureModuleDeck, addAICards, aiGenKey, type AIBatch, type FetchLike,
+  sectionSpecs, fillSections, sameModel, autoModelChoice, ensureModuleDeck, addAICards, aiGenKey, type AIBatch, type FetchLike,
 } from "../src/core/localai";
 import { normalizeStore } from "../src/core/cards";
 import { mergeSettings, type IndexedDocument } from "../src/core/types";
@@ -212,5 +212,11 @@ describe("Lokale KI – Modellverwaltung und Karten", () => {
     const made = b.store.cards.filter((c) => c.deckID === d.deckID);
     expect(made.length).toBe(1); expect(made[0].origin).toBe("ai"); expect(made[0].source?.pageIndex).toBe(3); expect(made[0].tags).toEqual(["KI"]);
     expect(aiGenKey("Was besagt das ohmsche Gesetz?")).toBe("ai|was besagt das ohmsche gesetz");
+  });
+  it("wählt nach dem Umschalten ein installiertes Modell von selbst", () => {
+    expect(autoModelChoice(["llava:7b", "qwen3.5:4b"], "qwen3.5:4b")).toBe("qwen3.5:4b");
+    expect(autoModelChoice(["llava:7b", "qwen3.5:2b"], "qwen3.5:4b")).toBe("qwen3.5:2b");
+    expect(autoModelChoice(["llava:7b"], "qwen3.5:4b")).toBe("llava:7b");
+    expect(autoModelChoice([], "qwen3.5:4b")).toBeNull();
   });
 });

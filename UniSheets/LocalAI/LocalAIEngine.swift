@@ -34,19 +34,26 @@ struct LocalAIEngine: Sendable {
         }
 
         var results: [LocalAIPrompts.NotesResult] = []
+        // Passt die Unterlage in einen Aufruf, kommt der Überblick gleich mit (eine Anfrage weniger, deutlich schneller).
+        let single = src.batches.count == 1
+        var overview: String?, focus: [String] = []
         for (i, batch) in src.batches.enumerated() {
             try Task.checkCancellation()
             let images = batch.imagePages.compactMap { src.images[$0] }
             let text = try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system,
-                prompt: LocalAIPrompts.notesPrompt(documentTitle: title, kind: kind, batch: batch, part: i + 1, parts: src.batches.count),
-                images: images, schema: LocalAIPrompts.notesSchema, maxTokens: 2_400))
+                prompt: LocalAIPrompts.notesPrompt(documentTitle: title, kind: kind, batch: batch, part: i + 1, parts: src.batches.count, withOverview: single),
+                images: images, schema: single ? LocalAIPrompts.notesOverviewSchema : LocalAIPrompts.notesSchema, maxTokens: single ? 3_000 : 2_400))
             results.append(LocalAIPrompts.parseNotes(text, batch: batch))
+            if single {
+                let o = LocalAIPrompts.parseOverview(text)
+                overview = o.overview
+                focus = o.examFocus
+            }
         }
         let all = results.flatMap(\.summaries)
         let summaries = sections.enumerated().compactMap { i, s in i < all.count ? all[i].map { (title: s.title, summary: $0) } : nil }
-        var overview: String?, focus: [String] = []
-        if !summaries.isEmpty {
+        if !single, !summaries.isEmpty {
             try Task.checkCancellation()
             let o = LocalAIPrompts.parseOverview(try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system, prompt: LocalAIPrompts.overviewPrompt(documentTitle: title, kind: kind, summaries: summaries),

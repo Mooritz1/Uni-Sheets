@@ -108,6 +108,13 @@ struct CatalogModel: Identifiable, Hashable, Sendable {
         return catalog[0]
     }
 
+    /// Modell, das nach dem Umschalten auf einen Server von selbst gewählt wird: die Empfehlung, sonst ein anderes
+    /// installiertes Katalog-Modell, sonst das erste installierte. Spiegel: `autoModelChoice` (settings.ts).
+    static func autoChoice(installed: [String], recommended: String) -> String? {
+        func has(_ id: String) -> String? { installed.first { LocalAISetup.sameModel($0, id) } }
+        return has(recommended) ?? catalog.lazy.compactMap { has($0.id) }.first ?? installed.first
+    }
+
     static var installedRAMGB: Int { Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded()) }
 
     var sizeLabel: String { sizeGB.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "de_DE"))) + " GB" }

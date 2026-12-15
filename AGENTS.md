@@ -29,7 +29,8 @@ Gilt für jede KI, die an Uni-Sheets arbeitet (Claude, Gemini, Codex …). Diese
 - Fehlerberichte: nur **nach Rückfrage**, **anonym** (keine Pfade, Dateinamen, Modulnamen, Mails), als vorbefülltes GitHub-Issue oder lokale Datei, nie automatisch, kein Server. Gilt in beiden Apps.
 
 ## 6. Analyse und Ressourcen
-- Die Analyse arbeitet 100 % offline ohne KI-Pflicht. Optionale KI (Apples FoundationModels) darf nichts Wesentliches ändern.
+- Die Analyse arbeitet 100 % offline ohne KI-Pflicht. Optionale KI (Apples FoundationModels auf dem Mac, ein lokales Modell über Ollama oder LM Studio auf beiden Plattformen) läuft **nach** der eingebauten Analyse im Hintergrund und darf Inhalte erzeugen und ersetzen, wenn sie deutlich besser sind (Moritz, 2026-12-15). KI-Ergebnisse liegen **zusätzlich** in eigenen Feldern (`ai*`), die Originalfassung bleibt erhalten und ist per Umschalter sichtbar.
+- Lokale KI spricht nur mit dem Programm auf demselben Rechner (Standard `127.0.0.1`); Unterlagen verlassen den Rechner nie. Andere Adressen nur nach ausdrücklicher Eingabe im Bereich „Erweitert“ mit Warnhinweis.
 - **Unveränderte Dateien werden nie erneut gelesen** (Größe + Änderungsdatum gegen den Index). „Alle Dateien analysieren“, Start-Nachlesen und die Live-Überwachung lesen nur neue oder geänderte Dateien. Nur „Modul neu analysieren“ erzwingt ein komplettes Neulesen. Speicherverbrauch niedrig halten (Dateien nacheinander, Ressourcen pro Datei freigeben).
 
 ## 7. Prüfen und Bauen

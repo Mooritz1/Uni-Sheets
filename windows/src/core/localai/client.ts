@@ -84,7 +84,7 @@ export class LocalAIClient {
       const base = ollamaBase(this.settings.baseURL);
       const v = JSON.parse(await this.request(`${base}/api/version`, { timeoutMs: 5000 }));
       const t = JSON.parse(await this.request(`${base}/api/tags`, { timeoutMs: 5000 }));
-      const models: InstalledModel[] = (t?.models ?? []).map((m: any) => ({ name: String(m.name ?? m.model), sizeBytes: m.size, parameterSize: m.details?.parameter_size, family: m.details?.family }));
+      const models: InstalledModel[] = (t?.models ?? []).map((m: any) => ({ name: String(m.name ?? m.model), sizeBytes: m.size, parameterSize: m.details?.parameter_size || undefined, family: m.details?.family }));
       return { reachable: true, version: v?.version, models };
     } catch (e: any) {
       return { reachable: false, models: [], error: e?.message ?? String(e) };

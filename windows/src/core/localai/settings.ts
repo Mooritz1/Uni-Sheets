@@ -96,6 +96,13 @@ export function recommendModel(totalRAMGB: number): CatalogModel {
 }
 
 /** Lesbare Größe („3,4 GB“). */
+/** Modell, das nach dem Umschalten auf einen Server von selbst gewählt wird: die Empfehlung, sonst ein anderes
+ *  installiertes Katalog-Modell, sonst das erste installierte. Spiegel: `CatalogModel.autoChoice` (Swift). */
+export function autoModelChoice(installed: string[], recommended: string): string | null {
+  const has = (id: string) => installed.find((n) => sameModel(n, id));
+  return has(recommended) ?? MODEL_CATALOG.map((m) => has(m.id)).find(Boolean) ?? installed[0] ?? null;
+}
+
 export function formatGB(bytes: number): string {
   const gb = bytes / 1e9;
   return `${gb >= 10 ? Math.round(gb) : gb.toFixed(1).replace(".", ",")} GB`;

@@ -47,6 +47,12 @@ struct LocalAISettingsTab: View {
         }
         .task(id: "\(ai.provider.rawValue)|\(ai.baseURL)|\(ai.model)") {
             await setup.refresh(ai)
+            // Noch kein Modell gewählt, aber eines ist schon installiert: gleich das passende nehmen.
+            if ai.provider.usesServer, ai.model.isEmpty, let names = setup.status?.models.map(\.name),
+               let pick = CatalogModel.autoChoice(installed: names, recommended: CatalogModel.recommended(forRAMGB: CatalogModel.installedRAMGB).id) {
+                model.settings.localAI.model = pick
+                return
+            }
             // Solange der Server fehlt, regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün.
             while !Task.isCancelled, ai.provider.usesServer {
                 try? await Task.sleep(for: .seconds(setup.reachable ? 20 : 4))
@@ -347,7 +353,9 @@ struct LocalAISettingsTab: View {
                 }
             } else {
                 HStack {
-                    Text(setup.reachable ? "Ein kurzer Probelauf lädt das Modell und misst die Antwortzeit." : "Starte zuerst \(programName).")
+                    Text(!setup.reachable ? "Starte zuerst \(programName)."
+                         : setup.testing && model.analysis.aiProgress.running ? "Die KI wertet gerade im Hintergrund aus, der Test wartet kurz, bis sie frei ist."
+                         : "Ein kurzer Probelauf lädt das Modell und misst die Antwortzeit.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button(setup.testing ? "Teste …" : "Test starten") { Task { await setup.test(ai) } }

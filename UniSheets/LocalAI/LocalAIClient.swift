@@ -109,7 +109,7 @@ struct LocalAIClient: Sendable {
             let models = (t["models"] as? [[String: Any]] ?? []).compactMap { m -> InstalledModel? in
                 guard let name = (m["name"] ?? m["model"]) as? String else { return nil }
                 let details = m["details"] as? [String: Any]
-                return InstalledModel(name: name, sizeBytes: (m["size"] as? NSNumber)?.int64Value, parameterSize: details?["parameter_size"] as? String)
+                return InstalledModel(name: name, sizeBytes: (m["size"] as? NSNumber)?.int64Value, parameterSize: (details?["parameter_size"] as? String).flatMap { $0.isEmpty ? nil : $0 })
             }
             return AIServerStatus(reachable: true, version: v["version"] as? String, models: models)
         } catch {

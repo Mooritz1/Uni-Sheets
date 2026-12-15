@@ -60,6 +60,13 @@ struct LocalAITests {
     ]
     static let batch = AIBatch(sections: sections, imagePages: [])
 
+    @Test func autoChoicePrefersRecommendedThenCatalog() {
+        #expect(CatalogModel.autoChoice(installed: ["llava:7b", "qwen3.5:4b"], recommended: "qwen3.5:4b") == "qwen3.5:4b")
+        #expect(CatalogModel.autoChoice(installed: ["llava:7b", "qwen3.5:2b"], recommended: "qwen3.5:4b") == "qwen3.5:2b")
+        #expect(CatalogModel.autoChoice(installed: ["llava:7b"], recommended: "qwen3.5:4b") == "llava:7b")
+        #expect(CatalogModel.autoChoice(installed: [], recommended: "qwen3.5:4b") == nil)
+    }
+
     @Test func batchesFollowBudgetAndPickImagePages() {
         let texts = (0..<10).map { i in i == 3 ? "" : String(repeating: "x", count: i == 7 ? 100 : 2_000) }
         let specs = [
@@ -184,6 +191,11 @@ struct LocalAITests {
         #expect(notes.aiModel == "qwen3.5:4b")
         #expect(!LocalAIRefinement.needsRefinement(refined))
         #expect(LocalAIRefinement.progress([refined, doc]) == (done: 1, total: 2))
+        var apple = refined
+        apple.notes?.aiModel = nil
+        #expect(!LocalAIRefinement.needsRefinement(apple))
+        #expect(LocalAIRefinement.needsRefinement(apple, replacingApple: true))
+        #expect(!LocalAIRefinement.needsRefinement(refined, replacingApple: true))
         let cleared = LocalAIRefinement.clear(refined)
         #expect(cleared.notes?.aiOverview == nil)
         #expect(cleared.notes?.digests.allSatisfy { $0.aiSummary == nil } == true)

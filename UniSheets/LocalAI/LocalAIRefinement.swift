@@ -14,9 +14,16 @@ enum LocalAIRefinement {
     }
 
     /// Braucht die Datei (noch) eine KI-Auswertung?
-    static func needsRefinement(_ doc: IndexedDocument) -> Bool {
-        guard let notes = doc.notes, notes.aiRefinedAt == nil else { return false }
-        return doc.kind != .organisational && doc.pageCount > 0
+    /// `replacingApple`: Ergebnisse von Apple Intelligence (ohne Modellnamen oder „Apple Intelligence“) gelten als
+    /// offen, damit ein eingerichtetes lokales Modell sie durch die ausführlichere Auswertung ersetzt.
+    static func needsRefinement(_ doc: IndexedDocument, replacingApple: Bool = false) -> Bool {
+        guard let notes = doc.notes, doc.kind != .organisational, doc.pageCount > 0 else { return false }
+        if notes.aiRefinedAt == nil { return true }
+        return replacingApple && isAppleResult(notes)
+    }
+
+    static func isAppleResult(_ notes: DocumentNotes) -> Bool {
+        notes.aiRefinedAt != nil && (notes.aiModel == nil || notes.aiModel == "Apple Intelligence")
     }
 
     /// Abschnitte: Themen der obersten Ebene mit Seitenbereich, sonst Seitenblöcke.
@@ -97,9 +104,9 @@ enum LocalAIRefinement {
         return d
     }
 
-    static func progress(_ docs: [IndexedDocument]) -> (done: Int, total: Int) {
+    static func progress(_ docs: [IndexedDocument], replacingApple: Bool = false) -> (done: Int, total: Int) {
         let eligible = docs.filter { $0.notes != nil && $0.kind != .organisational && $0.pageCount > 0 }
-        return (eligible.filter { $0.notes?.aiRefinedAt != nil }.count, eligible.count)
+        return (eligible.filter { !needsRefinement($0, replacingApple: replacingApple) }.count, eligible.count)
     }
 
     private static func normKey(_ s: String) -> String {

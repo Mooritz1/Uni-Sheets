@@ -340,7 +340,7 @@ final class AnalysisCoordinator {
     var aiProgress: (done: Int, total: Int, running: Bool) {
         var done = 0, total = 0
         for index in indexes.values {
-            let p = LocalAIRefinement.progress(index.documents)
+            let p = LocalAIRefinement.progress(index.documents, replacingApple: usesServerAI)
             done += p.done
             total += p.total
         }
@@ -395,11 +395,11 @@ final class AnalysisCoordinator {
             let documents = indexes[moduleID]?.documents ?? []
             let server = usesServerAI
             let candidates = documents.filter {
-                (server ? LocalAIRefinement.needsRefinement($0) : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
+                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
             }
             if let next = candidates.first {
                 if server {
-                    let p = LocalAIRefinement.progress(documents)
+                    let p = LocalAIRefinement.progress(documents, replacingApple: true)
                     refinement[moduleID] = (done: p.done, total: p.total)
                 } else {
                     let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
