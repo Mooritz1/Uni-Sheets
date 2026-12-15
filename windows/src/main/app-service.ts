@@ -85,7 +85,7 @@ export class AppService implements Omit<Api, never> {
       emitIndex: (id) => this.emit({ type: "index", moduleID: id }),
       log: (l, m) => this.logs.add(l, m),
       aiNotes: this.settings.aiNotesEnabled,
-      onModuleDone: (id) => this.ai.schedule(id),
+      onModuleDone: (id) => { this.ai.schedule(id); this.chat.scheduleContexts([id]); },
       saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
     });
     this.chat = new ChatService(store, {
@@ -94,6 +94,8 @@ export class AppService implements Omit<Api, never> {
       loadIndex: (id) => this.analysis.loadIndex(id),
       emit: (moduleID, file, st) => this.emit({ type: "aiChat", moduleID, file, ...st }),
       log: (l, m) => this.logs.add(l, m),
+      analysisBusy: () => this.analysis.isBusy(),
+      currentModule: () => this.currentModuleID,
     });
     this.ai = new AIService({
       settings: () => this.settings.localAI,
@@ -109,7 +111,8 @@ export class AppService implements Omit<Api, never> {
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });
     // Bereits analysierte Module beim Start nachträglich auswerten (nur wenn die KI eingerichtet ist).
-    setTimeout(() => this.ai.scheduleAll(this.linkedModuleIDs()), 8000).unref?.();
+    // Dazu: jedes Modul bekommt seinen Chat-Kontext (Dateien, die vor dieser Version analysiert wurden, werden nachgeholt).
+    setTimeout(() => { this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); }, 8000).unref?.();
     // Geplanter Durchlauf: alle 30 Sekunden prüfen, ob ein Zeitraum beginnt oder endet.
     this.scheduleTimer = setInterval(() => this.scheduleTick(), 30_000);
     this.scheduleTimer.unref?.();
@@ -428,7 +431,7 @@ export class AppService implements Omit<Api, never> {
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
-    if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); this.scheduleTick(); }
+    if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); this.scheduleTick(); }
     if ("hideFileExtensions" in patch) {
       syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
       if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();

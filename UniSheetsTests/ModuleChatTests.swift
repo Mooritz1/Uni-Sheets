@@ -75,6 +75,13 @@ struct ModuleChatTests {
         let doc = try #require(result.index.documents.first)
         #expect(ctx.matches(doc.fingerprint))
         #expect(ModuleChatContext(documents: result.chatContexts).missing(in: result.index).isEmpty)
+
+        // Chat-Stellen: Seitentext aus dem Kontext; ohne Text (z. B. Scan) helfen Themen und Überblick aus dem Index.
+        let withText = ChatRetriever.snippets(index: result.index, context: ModuleChatContext(documents: result.chatContexts))
+        #expect(withText.contains { $0.text.contains("geschlossener Wirkungsablauf") })
+        let thin = ChatRetriever.snippets(index: result.index, context: ModuleChatContext(documents: ["VL1.pdf": DocumentChatContext(fingerprint: doc.fingerprint, pages: [])]))
+        #expect(thin.contains { $0.text.contains("Regelkreis") })
+        #expect(ModuleChatContext(documents: ["VL1.pdf": DocumentChatContext(fingerprint: doc.fingerprint, pages: [])]).missing(in: result.index).isEmpty)
     }
 
     @Test func roleModels() throws {

@@ -144,6 +144,16 @@ describe("Modul-Chat im Hauptprozess", () => {
     expect(saved.messages[1].sources).toEqual([{ n: 1, documentPath: "VL1.pdf", page: 1, label: "Regelkreis · S. 2" }]);
     expect(JSON.parse(fs.readFileSync(path.join(tmp, "data", "Chats", "m1.json"), "utf8")).chats).toHaveLength(1);
 
+    // Ältere Analyse ohne Kontext: das Nachholen im Hintergrund legt ihn für jedes Modul an, ohne Modulordner anzufassen.
+    fs.rmSync(path.join(tmp, "data", "ChatContext", "m1.json"));
+    chat.scheduleContexts(["m1", "gibtsnicht"]);
+    for (let i = 0; i < 100 && !fs.existsSync(path.join(tmp, "data", "ChatContext", "m1.json")); i++) await new Promise((res) => setTimeout(res, 50));
+    expect(chat.loadContext("m1").documents["VL1.pdf"].passages.length).toBe(2);
+    expect(fs.readdirSync(mod)).toEqual(["VL1.pdf"]);
+    // Seiten ohne Text (Scan): Themen aus dem Index springen ein, dazu der Überblick.
+    const thin = chatSnippets(svc.loadIndex("m1")!, { version: 1, documents: { "VL1.pdf": { size: 1, modifiedAt: 1, passages: [] } } });
+    expect(thin.some((x) => x.text.includes("Sensoren"))).toBe(true);
+
     chat.delete("m1", null);
     expect(chat.list("m1").chats).toHaveLength(0);
     chat.forget("m1");

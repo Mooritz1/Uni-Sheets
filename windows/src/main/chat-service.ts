@@ -18,6 +18,9 @@ export interface ChatHost {
   loadIndex(moduleID: string): ModuleIndex | null;
   emit(moduleID: string, file: ModuleChatFile, state: { answering: boolean; status?: string; preparing?: boolean }): void;
   log(level: "info" | "warn" | "error", msg: string): void;
+  /** Läuft gerade die eingebaute Analyse? Dann wartet das Nachholen der Kontexte. */
+  analysisBusy?(): boolean;
+  currentModule?(): string | null;
 }
 
 export interface ChatFocus { path?: string | null; page?: number | null; onlyFocus?: boolean }
@@ -31,6 +34,9 @@ export class ChatService {
   /** Schreibt Kontexte nacheinander (Analyse und Nachholen können gleichzeitig laufen). */
   private contextChain: Promise<void> = Promise.resolve();
   private preparing = new Set<string>();
+  /** Module, deren Kontext noch geprüft bzw. nachgeholt werden soll. */
+  private backfill: string[] = [];
+  private backfilling = false;
 
   constructor(private store: JSONStore, private host: ChatHost) {}
 
@@ -52,6 +58,7 @@ export class ChatService {
    * gescannte Seiten steuern weiter Themen und Stichpunkte aus dem Index bei).
    */
   async ensureContext(moduleID: string, idx: ModuleIndex): Promise<ModuleChatContext> {
+    await this.contextChain;
     const ctx = this.loadContext(moduleID);
     const mod = this.host.resolveModule(moduleID);
     const missing = missingChatContext(ctx, idx).filter((d) => d.fileType !== "image");
@@ -64,11 +71,41 @@ export class ChatService {
         try {
           const passages = await chatPages(path.join(mod.dir, ...d.relativePath.split("/")), d.fileType);
           fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages };
-        } catch (e: any) { this.host.log("warn", `Chat-Kontext nicht lesbar: ${e?.message ?? e}`); }
+        } catch (e: any) {
+          // Nicht lesbar: leeren Kontext merken, damit die Datei nicht bei jedem Start erneut versucht wird.
+          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages: [] };
+          this.host.log("warn", `Chat-Kontext nicht lesbar: ${e?.message ?? e}`);
+        }
       }
       await this.saveContexts(moduleID, fresh, new Set(idx.documents.map((d) => d.relativePath)));
     } finally { this.preparing.delete(moduleID); }
     return this.loadContext(moduleID);
+  }
+
+  /**
+   * Jedes Modul bekommt seinen eigenen Kontext: Module prüfen und Fehlendes im Hintergrund nachholen, nach der
+   * eingebauten Analyse und das geöffnete Modul zuerst. Nur bei eingerichteter lokaler KI. Spiegel: `scheduleChatContexts`.
+   */
+  scheduleContexts(moduleIDs: string[]) {
+    if (!isConfigured(this.host.settings())) return;
+    for (const id of moduleIDs) if (!this.backfill.includes(id)) this.backfill.push(id);
+    void this.runBackfill();
+  }
+
+  private async runBackfill() {
+    if (this.backfilling) return;
+    this.backfilling = true;
+    try {
+      while (this.backfill.length) {
+        if (this.host.analysisBusy?.()) { await new Promise((r) => setTimeout(r, 2000)); continue; }
+        const cur = this.host.currentModule?.() ?? null;
+        const i = cur ? this.backfill.indexOf(cur) : -1;
+        const id = this.backfill.splice(i >= 0 ? i : 0, 1)[0];
+        const idx = this.host.loadIndex(id);
+        if (!idx) continue;
+        try { await this.ensureContext(id, idx); } catch (e: any) { this.host.log("warn", `Chat-Kontext: ${e?.message ?? e}`); }
+      }
+    } finally { this.backfilling = false; }
   }
 
   // ----- Chats -----
@@ -98,6 +135,7 @@ export class ChatService {
 
   /** Modul entfernt: Chats und Kontext löschen. */
   forget(moduleID: string) {
+    this.backfill = this.backfill.filter((id) => id !== moduleID);
     this.files.delete(moduleID);
     this.store.delete(`Chats/${moduleID}.json`);
     this.store.delete(`ChatContext/${moduleID}.json`);

@@ -80,7 +80,8 @@ Text in der PDF stehen, in Zusammenfassung, Stichpunkten, Erklärungen und Karte
 dem Dokument, das du am Kopf frei verschieben kannst. Die KI antwortet aus den Unterlagen des Moduls und nennt die Stellen;
 ein Klick auf eine Quelle öffnet die Seite. Mit „Geöffnete Datei“ fragst du nur zur gerade offenen Datei, Fragen wie „Was bedeutet
 diese Formel?“ beziehen sich auf die angezeigte Seite. Steht etwas nicht in den Unterlagen, sagt die KI das und kennzeichnet
-Allgemeinwissen. Den Text dafür legt die Analyse schon beim Einlesen an. Chats bleiben je Modul gespeichert, und zwar nur im
+Allgemeinwissen. Den Text dafür legt die Analyse schon beim Einlesen an; Module, die vorher analysiert wurden, holt Uni-Sheets im Hintergrund
+nach. Bei gescannten Seiten helfen die erkannten Themen und Stichpunkte, dazu der Überblick jeder Datei. Chats bleiben je Modul gespeichert, und zwar nur im
 Uni-Sheets-Datenordner (`Chats/`), nie im Modulordner.
 
 **Modelle je Aufgabe:** Unter **Modelle je Aufgabe** wählst du getrennt, welches Modell tagsüber neue Dateien auswertet (schnell),

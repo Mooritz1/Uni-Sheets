@@ -22,10 +22,9 @@ extension AnalysisCoordinator {
     var chatStore: ModuleChatStore? { model.map { ModuleChatStore(base: $0.paths.base) } }
 
     /// Nach der Analyse: Seitentexte der gelesenen Dateien für den Chat speichern.
-    func saveChatContexts(_ contexts: [String: DocumentChatContext], index: ModuleIndex, moduleID: UUID) {
+    func saveChatContexts(_ contexts: [String: DocumentChatContext], index: ModuleIndex, moduleID: UUID) async {
         guard let writer = chatContextWriter else { return }
-        let paths = Set(index.documents.map(\.relativePath))
-        Task.detached(priority: .utility) { await writer.merge(contexts, keeping: paths, moduleID: moduleID) }
+        await writer.merge(contexts, keeping: Set(index.documents.map(\.relativePath)), moduleID: moduleID)
     }
 
     /// Kontext für Dateien nachholen, die vor dieser Version analysiert wurden (nur Textebene, ohne Texterkennung;
@@ -46,7 +45,12 @@ extension AnalysisCoordinator {
                 let url = root.appending(path: doc.relativePath)
                 let extractor: any TextExtracting = doc.fileType == .pdf
                     ? PDFTextExtractor(ocrThreshold: 0) : DocumentAnalyzer.extractor(for: doc.fileType)
-                guard let extracted = try? autoreleasepool(invoking: { try extractor.extract(from: url) }) else { continue }
+                // Nicht lesbar: leeren Kontext merken, damit die Datei nicht bei jedem Start erneut versucht wird
+                // (der Chat nutzt dann Themen und Notizen aus dem Index).
+                guard let extracted = try? autoreleasepool(invoking: { try extractor.extract(from: url) }) else {
+                    out[doc.relativePath] = DocumentChatContext(fingerprint: doc.fingerprint, pages: [])
+                    continue
+                }
                 out[doc.relativePath] = DocumentChatContext(fingerprint: doc.fingerprint,
                                                             pages: extracted.pages.map { ($0.index, $0.plainText) })
             }

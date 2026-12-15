@@ -95,23 +95,36 @@ const flat = (ts: Topic[]): Topic[] => ts.flatMap((t) => [t, ...flat(t.subtopics
 const titleOf = (d: IndexedDocument) => d.displayTitle || d.title;
 
 /** Kontext-Stellen eines Moduls; Dateien ohne Kontext steuern Themen, Kurzfassungen und Stichpunkte aus dem Index bei. */
+/** Seiten mit weniger Text gelten als dünn: Dort ergänzt der Index (Texterkennung, Themen, KI-Notizen). */
+export const CHAT_THIN_PAGE = 200;
+
+/**
+ * Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans, Themen,
+ * Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je Datei ein
+ * Überblick mit Klausur-Schwerpunkten. Spiegel: `ChatRetriever.snippets`.
+ */
 export function chatSnippets(idx: ModuleIndex, ctx: ModuleChatContext): ChatSnippet[] {
   const out: ChatSnippet[] = [];
   for (const d of idx.documents) {
     const title = titleOf(d);
-    const c = ctx.documents[d.relativePath];
-    if (c?.passages.length) {
-      for (const p of c.passages) out.push({ documentPath: d.relativePath, documentTitle: title, page: p.page, text: p.text });
-      continue;
-    }
+    const passages = ctx.documents[d.relativePath]?.passages ?? [];
+    for (const p of passages) out.push({ documentPath: d.relativePath, documentTitle: title, page: p.page, text: p.text });
+    const covered = new Set(passages.filter((p) => p.text.length >= CHAT_THIN_PAGE).map((p) => p.page));
     const byPage = new Map<number, string[]>();
     const add = (page: number, ...lines: string[]) => byPage.set(page, [...(byPage.get(page) ?? []), ...lines]);
     for (const t of flat(d.topics)) add(t.pageIndex, t.title, ...t.keyPoints.slice(0, 6).map((k) => k.text));
     for (const g of d.notes?.digests ?? []) add(g.pageIndex, g.aiSummary ?? g.summary);
     for (const t of [...(d.notes?.aiTerms ?? []), ...(d.notes?.definitions ?? [])]) add(t.pageIndex, `${t.term}: ${t.explanation}`);
-    for (const [page, lines] of byPage) {
+    for (const [page, lines] of [...byPage].sort((a, b) => a[0] - b[0])) {
+      if (covered.has(page)) continue;
       const text = cleanChatText(lines.join("\n"));
       if (text) out.push({ documentPath: d.relativePath, documentTitle: title, page, text: text.slice(0, 1400) });
+    }
+    if (d.notes) {
+      const overview = d.notes.aiOverview?.trim() ? d.notes.aiOverview : d.notes.overview;
+      const lines = [overview ? `Überblick über die Datei: ${overview}` : "", d.notes.aiExamFocus?.length ? `Klausur-Schwerpunkte: ${d.notes.aiExamFocus.join("; ")}` : ""].filter(Boolean);
+      const text = cleanChatText(lines.join("\n"));
+      if (text) out.push({ documentPath: d.relativePath, documentTitle: title, page: d.topics[0]?.pageIndex ?? passages[0]?.page ?? 0, text: text.slice(0, 1400) });
     }
   }
   return out;

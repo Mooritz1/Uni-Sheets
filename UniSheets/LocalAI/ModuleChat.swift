@@ -134,15 +134,19 @@ enum ChatRetriever {
         return word
     }
 
-    /// Kontext-Stellen eines Moduls; Dateien ohne Kontext steuern Themen, Kurzfassungen und Stichpunkte aus dem Index bei.
+    /// Seiten mit weniger Text gelten als dünn: Dort ergänzt der Index (Texterkennung, Themen, KI-Notizen).
+    static let thinPage = 200
+
+    /// Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans,
+    /// Themen, Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je
+    /// Datei ein Überblick mit Klausur-Schwerpunkten.
     static func snippets(index: ModuleIndex, context: ModuleChatContext) -> [ChatSnippet] {
         var out: [ChatSnippet] = []
         for doc in index.documents {
             let title = doc.displayTitle ?? doc.title
-            if let ctx = context.documents[doc.relativePath], !ctx.passages.isEmpty {
-                out += ctx.passages.map { ChatSnippet(documentPath: doc.relativePath, documentTitle: title, page: $0.page, text: $0.text) }
-                continue
-            }
+            let passages = context.documents[doc.relativePath]?.passages ?? []
+            out += passages.map { ChatSnippet(documentPath: doc.relativePath, documentTitle: title, page: $0.page, text: $0.text) }
+            let covered = Set(passages.filter { $0.text.count >= thinPage }.map(\.page))
             var byPage: [Int: [String]] = [:]
             for topic in doc.topics.flatMap(\.flattened) {
                 byPage[topic.pageIndex, default: []].append(topic.title)
@@ -154,9 +158,19 @@ enum ChatRetriever {
             for term in (doc.notes?.aiTerms ?? []) + (doc.notes?.definitions ?? []) {
                 byPage[term.pageIndex, default: []].append("\(term.term): \(term.explanation)")
             }
-            for (page, lines) in byPage {
+            for (page, lines) in byPage.sorted(by: { $0.key < $1.key }) where !covered.contains(page) {
                 let text = DocumentChatContext.clean(lines.joined(separator: "\n"))
                 if !text.isEmpty { out.append(ChatSnippet(documentPath: doc.relativePath, documentTitle: title, page: page, text: String(text.prefix(1_400)))) }
+            }
+            if let notes = doc.notes {
+                var lines: [String] = []
+                if !notes.bestOverview.isEmpty { lines.append("Überblick über die Datei: \(notes.bestOverview)") }
+                if let focus = notes.aiExamFocus, !focus.isEmpty { lines.append("Klausur-Schwerpunkte: " + focus.joined(separator: "; ")) }
+                let text = DocumentChatContext.clean(lines.joined(separator: "\n"))
+                if !text.isEmpty {
+                    let page = doc.topics.first?.pageIndex ?? passages.first?.page ?? 0
+                    out.append(ChatSnippet(documentPath: doc.relativePath, documentTitle: title, page: page, text: String(text.prefix(1_400))))
+                }
             }
         }
         return out

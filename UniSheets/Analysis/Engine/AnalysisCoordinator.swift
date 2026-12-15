@@ -44,6 +44,8 @@ final class AnalysisCoordinator {
     var chatContextLoading: Set<UUID> = []
     @ObservationIgnored private(set) var chatContextWriter: ModuleChatContextWriter?
     @ObservationIgnored private var queue: [UUID] = []
+    /// Module, deren Chat-Kontext noch geprüft bzw. nachgeholt werden soll (nach der Analyse, vor der KI-Auswertung).
+    @ObservationIgnored private var chatBackfill: [UUID] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     /// Module, deren Notizen noch mit dem lokalen Sprachmodell verfeinert werden sollen.
     @ObservationIgnored private var refineModules: [UUID] = []
@@ -120,6 +122,7 @@ final class AnalysisCoordinator {
     /// Modul wurde entfernt: Cache und Warteschlange bereinigen (Index-Datei löscht `AppModel`).
     func forget(_ moduleID: UUID) {
         queue.removeAll { $0 == moduleID }
+        chatBackfill.removeAll { $0 == moduleID }
         refineModules.removeAll { $0 == moduleID }
         refinement[moduleID] = nil
         phases[moduleID] = nil
@@ -129,6 +132,7 @@ final class AnalysisCoordinator {
     /// Bricht alle laufenden und wartenden Analysen ab (vor „App komplett zurücksetzen“).
     func stopAll() {
         queue.removeAll()
+        chatBackfill.removeAll()
         refineModules.removeAll()
         worker?.cancel()
     }
@@ -157,6 +161,9 @@ final class AnalysisCoordinator {
             while let self {
                 if let next = self.dequeue() {
                     await self.process(next)
+                    self.queueChatContext(next)
+                } else if let id = self.dequeueChatContext() {
+                    _ = await self.ensureChatContext(for: id)
                 } else if let job = self.nextRefinement() {
                     await self.refine(moduleID: job.moduleID, documentID: job.documentID)
                 } else {
@@ -169,6 +176,25 @@ final class AnalysisCoordinator {
                 await LocalAIClient(settings: settings).unload()
             }
         }
+    }
+
+    /// Jedes Modul bekommt seinen eigenen Chat-Kontext: alle verknüpften Module prüfen und Fehlendes nachholen
+    /// (nur bei eingerichteter lokaler KI; neue Analysen legen den Kontext ohnehin an).
+    func scheduleChatContexts() {
+        guard let model, model.settings.localAI.isServerConfigured else { return }
+        for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder { queueChatContext(node.id) }
+    }
+
+    private func queueChatContext(_ moduleID: UUID) {
+        guard model?.settings.localAI.isServerConfigured == true, !chatBackfill.contains(moduleID) else { return }
+        chatBackfill.append(moduleID)
+        startWorkerIfNeeded()
+    }
+
+    private func dequeueChatContext() -> UUID? {
+        guard !chatBackfill.isEmpty else { return nil }
+        if let current = model?.currentNodeID, let i = chatBackfill.firstIndex(of: current) { return chatBackfill.remove(at: i) }
+        return chatBackfill.removeFirst()
     }
 
     private func dequeue() -> UUID? {
@@ -225,7 +251,7 @@ final class AnalysisCoordinator {
                 }
                 indexes[moduleID] = index
                 try await model.indexStore.save(index)
-                saveChatContexts(result.chatContexts, index: index, moduleID: moduleID)
+                await saveChatContexts(result.chatContexts, index: index, moduleID: moduleID)
                 logger.info("Modul analysiert: \(result.analyzedFiles) Datei(en), \(result.failedFiles.count) Fehler")
             }
             phases[moduleID] = queue.contains(moduleID) ? .queued : nil
@@ -360,6 +386,7 @@ final class AnalysisCoordinator {
     /// Nach Änderungen an der KI-Einstellung: alle verknüpften Module (erneut) zur Auswertung vormerken.
     func scheduleAllRefinements() {
         guard let model else { return }
+        scheduleChatContexts()
         aiLastError = nil
         failedRefinements.removeAll()
         for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
