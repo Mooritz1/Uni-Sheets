@@ -36,6 +36,7 @@ struct LocalAISettingsTab: View {
                 stepInstall
                 stepModel
                 stepTest
+                if setup.reachable, !(setup.status?.models ?? []).isEmpty { rolesSection }
             }
             if ai.provider != .off {
                 featuresSection
@@ -59,9 +60,10 @@ struct LocalAISettingsTab: View {
                 model.settings.localAI.model = pick
                 return
             }
-            // Solange der Server fehlt, regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün.
+            // Regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün, und Modelle,
+            // die per Terminal (`ollama pull …`) dazukommen oder verschwinden, erscheinen ohne Neustart.
             while !Task.isCancelled, ai.provider.usesServer {
-                try? await Task.sleep(for: .seconds(setup.reachable ? 20 : 4))
+                try? await Task.sleep(for: .seconds(setup.reachable ? 6 : 4))
                 guard !Task.isCancelled else { break }
                 await setup.refresh(ai, quiet: true)
             }
@@ -273,14 +275,19 @@ struct LocalAISettingsTab: View {
                         tooBig: entry.minRAMGB > ram
                     ) { choose(entry.id) }
                 }
-                let others = (setup.status?.models ?? []).filter { m in !CatalogModel.catalog.contains { LocalAISetup.sameModel($0.id, m.name) } }
+                let others = (setup.status?.models ?? [])
+                    .filter { m in !CatalogModel.catalog.contains { LocalAISetup.sameModel($0.id, m.name) } }
+                    .sorted { $0.name < $1.name }
                 if !others.isEmpty {
-                    Picker("Andere installierte Modelle", selection: Binding(
-                        get: { others.contains { LocalAISetup.sameModel($0.name, ai.model) } ? ai.model : "" },
-                        set: { if !$0.isEmpty { choose($0) } }
-                    )) {
-                        Text("–").tag("")
-                        ForEach(others) { Text($0.name).tag($0.name) }
+                    Text("Weitere installierte Modelle").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    ForEach(others) { m in
+                        let a = setup.assessment(m)
+                        InstalledChoiceRow(model: m, verdict: a.verdict, note: a.notes.first { $0.level != .good }?.text,
+                                           result: setup.benchmarkResult(m.name),
+                                           isNew: setup.newlyInstalled.contains(m.name),
+                                           selected: LocalAISetup.sameModel(ai.model, m.name)) { choose(m.name) }
+                            .disabled(a.verdict == .unusable)
                     }
                 }
             } else {
@@ -313,6 +320,61 @@ struct LocalAISettingsTab: View {
             }
             .font(.caption)
             .help("canirun.ai erkennt im Browser deinen Chip und Arbeitsspeicher und zeigt, welche Modelle flüssig laufen. Für PDFs und Bilder ein Modell mit „Vision“ wählen.")
+        }
+    }
+
+    // MARK: Modelle je Aufgabe
+
+    /// Tagsüber, nachts und im Chat darf je ein anderes Modell arbeiten.
+    private var rolesSection: some View {
+        let installed = (setup.status?.models ?? []).filter { setup.assessment($0).verdict != .unusable }.map(\.name).sorted()
+        let rec = setup.recommendation
+        return Section {
+            if !setup.newlyInstalled.isEmpty {
+                HStack(alignment: .firstTextBaseline) {
+                    Label("Neu installiert: \(setup.newlyInstalled.joined(separator: ", "))", systemImage: "sparkles")
+                        .font(.callout)
+                    Spacer()
+                    Button("Jetzt testen") {
+                        setup.runBenchmark(setup.newlyInstalled, settings: ai,
+                                           pause: { model.analysis.stopRefinement() },
+                                           resume: { model.analysis.scheduleAllRefinements() })
+                        setup.dismissNewModels()
+                    }
+                    .controlSize(.small)
+                    .disabled(setup.benchmarking != nil)
+                    Button { setup.dismissNewModels() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless).help("Hinweis ausblenden")
+                }
+            }
+            RolePicker(title: "Tagsüber", subtitle: "Auswertung neuer Dateien im Hintergrund. Ein schnelles Modell hält den Rechner ruhig.",
+                       selection: ai.model, sameAsLabel: nil, models: installed, recommended: rec.day) { choose($0) }
+            RolePicker(title: "Nachtlauf", subtitle: "Geplanter Durchlauf. Zeit spielt keine Rolle, hier darf das gründlichste Modell arbeiten.",
+                       selection: ai.nightModel, sameAsLabel: "Wie tagsüber", models: installed, recommended: rec.night) {
+                model.settings.localAI.nightModel = $0
+            }
+            if !ai.nightModel.isEmpty, !LocalAISetup.sameModel(ai.nightModel, ai.model) {
+                Toggle("Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern", isOn: Binding(
+                    get: { ai.schedule.upgradeToNightModel }, set: { model.settings.localAI.schedule.upgradeToNightModel = $0 }))
+                    .font(.callout)
+                if !ai.schedule.enabled {
+                    Label("Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.", systemImage: "moon.zzz")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            RolePicker(title: "Chat und Erklärungen", subtitle: "Fragen im Modul und „Erklären“. Hier zählt eine flüssige Antwort.",
+                       selection: ai.chatModel, sameAsLabel: "Wie tagsüber", models: installed, recommended: rec.chat) {
+                model.settings.localAI.chatModel = $0
+            }
+            if setup.benchmarkResults.isEmpty {
+                Text("Empfehlungen erscheinen, sobald du unten unter „Bestes Modell finden“ die Modelle verglichen hast.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Modelle je Aufgabe")
+        } footer: {
+            Text("Es ist immer nur ein Modell gleichzeitig im Arbeitsspeicher. Wechselt die Aufgabe, lädt Ollama das andere Modell nach (einige Sekunden).")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -697,10 +759,13 @@ struct LocalAISettingsTab: View {
 
     private var compareSection: some View {
         let candidates = (setup.status?.models ?? []).filter { setup.assessment($0).verdict != .unusable }.map(\.name).sorted()
-        let results = setup.benchmarkResults.sorted { ($0.score?.total ?? -1) > ($1.score?.total ?? -1) }
-        let best = LocalAIBenchmark.best(setup.benchmarkResults)
+        let results = setup.benchmarkResults.sorted {
+            ($0.score.map { LocalAIBenchmark.quality($0, nil) } ?? -1, $0.model) > ($1.score.map { LocalAIBenchmark.quality($0, nil) } ?? -1, $1.model)
+        }.sorted { LocalAIBenchmark.dayScore($0) > LocalAIBenchmark.dayScore($1) }
+        let rec = setup.recommendation
+        let untested = candidates.filter { name in setup.benchmarkResult(name)?.tasks == nil }
         return Section {
-            Text("Uni-Sheets gibt jedem installierten Modell dieselbe Probe-Unterlage (Text und ein Seitenbild mit Schaltplan) und bewertet Aufbau, Inhalt, Bildverständnis und Tempo. So siehst du auf deinem Rechner, welches Modell am besten passt.")
+            Text("Uni-Sheets gibt jedem Modell dieselben Aufgaben: eine Probe-Unterlage mit Seitenbild auswerten, Fragen wie im Modul-Chat mit Quellen beantworten, bei fehlendem Stoff ehrlich bleiben und Lernkarten schreiben. Daraus ergibt sich, welches Modell tagsüber, nachts und im Chat am besten passt.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -711,9 +776,16 @@ struct LocalAISettingsTab: View {
                     Spacer()
                     Button("Abbrechen") { setup.cancelBenchmark() }.controlSize(.small)
                 } else {
-                    Text(candidates.isEmpty ? "Kein nutzbares Modell installiert." : "\(candidates.count) Modell(e) · etwa \(candidates.count) Minute(n)")
+                    Text(candidates.isEmpty ? "Kein nutzbares Modell installiert." : "\(candidates.count) Modell(e) · etwa \(candidates.count * 2) Minuten")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
+                    if !results.isEmpty, !untested.isEmpty {
+                        Button("Nur neue testen (\(untested.count))") {
+                            setup.runBenchmark(untested, settings: ai,
+                                               pause: { model.analysis.stopRefinement() },
+                                               resume: { model.analysis.scheduleAllRefinements() })
+                        }
+                    }
                     Button(results.isEmpty ? "Modelle vergleichen" : "Erneut vergleichen") {
                         setup.runBenchmark(candidates, settings: ai,
                                            pause: { model.analysis.stopRefinement() },
@@ -724,19 +796,56 @@ struct LocalAISettingsTab: View {
                 }
             }
             ForEach(results) { r in
-                BenchmarkRow(result: r, best: best?.model == r.model, active: LocalAISetup.sameModel(r.model, ai.model), use: { choose(r.model) })
+                BenchmarkRow(result: r,
+                             roles: roles(of: r.model, in: rec),
+                             inUse: rolesInUse(r.model),
+                             useDay: { choose(r.model) },
+                             useNight: { model.settings.localAI.nightModel = LocalAISetup.sameModel(r.model, ai.model) ? "" : r.model },
+                             useChat: { model.settings.localAI.chatModel = LocalAISetup.sameModel(r.model, ai.model) ? "" : r.model })
             }
-            if let best, !LocalAISetup.sameModel(best.model, ai.model), setup.benchmarking == nil {
-                Label("Beste Wahl auf deinem Rechner: \(best.model). Mit „Verwenden“ übernehmen, danach am besten „Neu auswerten …“.", systemImage: "lightbulb")
-                    .font(.caption)
+            if setup.benchmarking == nil, !results.isEmpty, !matchesRecommendation(rec) {
+                HStack {
+                    Label("Empfehlung für deinen Rechner: tagsüber \(rec.day ?? "–"), nachts \(rec.night ?? "–"), Chat \(rec.chat ?? "–").", systemImage: "lightbulb")
+                        .font(.caption)
+                    Spacer()
+                    Button("Alle übernehmen") { applyRecommendation(rec) }.controlSize(.small)
+                }
             }
         } header: {
             Text("Bestes Modell finden")
         } footer: {
-            Text("Punkte: Aufbau 25, Inhalt 25, Formeln exakt 10, Bildverständnis 20, Tempo 20. Die Probe läuft mit deiner Feinabstimmung; die Hintergrund-Auswertung pausiert so lange. Andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.")
+            Text("Qualität (0–100) aus Aufbau, Inhalt, exakten Formeln, Bildverständnis, Antworten mit Quellen, Ehrlichkeit und Lernkarten. Tempo zählt nur für die Empfehlung „tagsüber“ und „Chat“. Die Ergebnisse bleiben gespeichert. Die Hintergrund-Auswertung pausiert während des Vergleichs, andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func roles(of name: String, in rec: LocalAIBenchmark.Recommendation) -> [String] {
+        var out: [String] = []
+        if rec.day.map({ LocalAISetup.sameModel($0, name) }) == true { out.append("Tagsüber") }
+        if rec.night.map({ LocalAISetup.sameModel($0, name) }) == true { out.append("Nachts") }
+        if rec.chat.map({ LocalAISetup.sameModel($0, name) }) == true { out.append("Chat") }
+        return out
+    }
+
+    private func rolesInUse(_ name: String) -> [String] {
+        var out: [String] = []
+        if LocalAISetup.sameModel(ai.model(for: .background), name) { out.append("Tagsüber") }
+        if LocalAISetup.sameModel(ai.model(for: .night), name) { out.append("Nachts") }
+        if LocalAISetup.sameModel(ai.model(for: .chat), name) { out.append("Chat") }
+        return out
+    }
+
+    private func matchesRecommendation(_ rec: LocalAIBenchmark.Recommendation) -> Bool {
+        func same(_ a: String?, _ role: LocalAISettings.Role) -> Bool { a.map { LocalAISetup.sameModel($0, ai.model(for: role)) } ?? true }
+        return same(rec.day, .background) && same(rec.night, .night) && same(rec.chat, .chat)
+    }
+
+    private func applyRecommendation(_ rec: LocalAIBenchmark.Recommendation) {
+        if let day = rec.day { choose(day) }
+        let base = model.settings.localAI.model
+        if let night = rec.night { model.settings.localAI.nightModel = LocalAISetup.sameModel(night, base) ? "" : night }
+        if let chat = rec.chat { model.settings.localAI.chatModel = LocalAISetup.sameModel(chat, base) ? "" : chat }
     }
 
     // MARK: Ollama selbst
@@ -871,6 +980,86 @@ private struct Badge: View {
     }
 }
 
+/// Installiertes Modell außerhalb der Auswahlliste (z. B. per Terminal geladen) als wählbare Zeile.
+private struct InstalledChoiceRow: View {
+    var model: InstalledModel
+    var verdict: ModelAssessment.Verdict
+    var note: String?
+    var result: LocalAIBenchmark.Result?
+    var isNew: Bool
+    var selected: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: Theme.Spacing.s) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .font(.system(size: 14))
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(model.name).fontWeight(.medium)
+                        if isNew { Badge(text: "Neu", tint: .accentColor) }
+                        Badge(text: verdict.label, tint: verdict == .suitable ? .green : verdict == .unusable ? .red : .orange)
+                        if let score = result?.score { Badge(text: "Qualität \(LocalAIBenchmark.quality(score, result?.tasks))", tint: .secondary) }
+                    }
+                    Text([model.parameterSize, model.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }, note]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Auswahl des Modells für eine Aufgabe, mit Empfehlung aus dem Vergleich.
+private struct RolePicker: View {
+    var title: String
+    var subtitle: String
+    var selection: String
+    /// Eintrag für „leer = wie tagsüber“ (nil: kein solcher Eintrag).
+    var sameAsLabel: String?
+    var models: [String]
+    var recommended: String?
+    var onChange: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Picker(title, selection: Binding(get: { current }, set: onChange)) {
+                    if let sameAsLabel { Text(sameAsLabel).tag("") }
+                    if sameAsLabel == nil, selection.isEmpty { Text("Bitte wählen").tag("") }
+                    ForEach(choices, id: \.self) { name in
+                        Text(name == recommended ? "\(name)  (empfohlen)" : name).tag(name)
+                    }
+                }
+                if let recommended, !LocalAISetup.sameModel(recommended, selection) {
+                    Button("Empfehlung") { onChange(recommended) }
+                        .controlSize(.small)
+                        .help("\(recommended) übernehmen")
+                }
+            }
+            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var current: String {
+        guard !selection.isEmpty else { return "" }
+        return choices.first { LocalAISetup.sameModel($0, selection) } ?? selection
+    }
+
+    private var choices: [String] {
+        models.contains { LocalAISetup.sameModel($0, selection) } || selection.isEmpty ? models : models + [selection]
+    }
+}
+
 private struct RowLabel: View {
     var title: String
     var detail: String
@@ -979,27 +1168,37 @@ private extension InstalledModelRow {
 
 private struct BenchmarkRow: View {
     var result: LocalAIBenchmark.Result
-    var best: Bool
-    var active: Bool
-    var use: () -> Void
+    /// Empfohlen für …
+    var roles: [String]
+    /// Verwendet für …
+    var inUse: [String]
+    var useDay: () -> Void
+    var useNight: () -> Void
+    var useChat: () -> Void
 
     private static func num(_ d: Double, _ digits: Int = 0) -> String {
         d.formatted(.number.precision(.fractionLength(digits)).locale(Locale(identifier: "de_DE")))
     }
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .top, spacing: Theme.Spacing.s) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(result.model).fontWeight(.medium)
-                    if best { Badge(text: "Beste Wahl", tint: .green) }
-                    if active { Badge(text: "In Verwendung", tint: .accentColor) }
+                    ForEach(roles, id: \.self) { Badge(text: "Empfohlen: \($0)", tint: .green) }
+                    if !inUse.isEmpty { Badge(text: "In Verwendung: \(inUse.joined(separator: ", "))", tint: .accentColor) }
                 }
                 if let s = result.score {
-                    ProgressView(value: Double(s.total), total: 100).frame(maxWidth: 220)
-                    Text("\(s.total) Punkte · Aufbau \(s.structure)/25 · Inhalt \(s.facts)/25 · Formeln \(s.accuracy)/10 · Bild \(result.vision ? "\(s.image)/20" : "–") · Tempo \(s.speed)/20")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text([result.seconds.map { "Probe in \(Self.num($0, 1)) s" },
+                    let quality = LocalAIBenchmark.quality(s, result.tasks)
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(quality), total: 100).frame(maxWidth: 200)
+                        Text("Qualität \(quality)").font(.caption.weight(.semibold))
+                        Text("Tempo \(s.speed)/20").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(breakdown(s)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text([result.seconds.map { "Auswertung \(Self.num($0, 1)) s" },
+                          result.answerSeconds.map { "Chat-Antwort \(Self.num($0, 1)) s" },
                           result.tokensPerSecond.map { "\(Self.num($0)) Token/s" },
                           result.loadSeconds.map { "Laden \(Self.num($0, 1)) s" }].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
@@ -1008,9 +1207,26 @@ private struct BenchmarkRow: View {
                 }
             }
             Spacer()
-            if result.score != nil, !active {
-                Button("Verwenden", action: use).controlSize(.small)
+            if result.score != nil {
+                Menu("Verwenden") {
+                    Button("Tagsüber (Hintergrund)", action: useDay)
+                    Button("Für den Nachtlauf", action: useNight)
+                    Button("Für Chat und Erklärungen", action: useChat)
+                }
+                .controlSize(.small)
+                .fixedSize()
             }
         }
+    }
+
+    private func breakdown(_ s: LocalAIBenchmark.Score) -> String {
+        var parts = ["Aufbau \(s.structure)/25", "Inhalt \(s.facts)/25", "Formeln \(s.accuracy)/10",
+                     "Bild \(result.vision ? "\(s.image)/20" : "–")"]
+        if let t = result.tasks {
+            parts += ["Antworten \(t.answer + t.citation)/15", "Ehrlichkeit \(t.honesty)/10", "Karten \(t.cards)/10"]
+        } else {
+            parts.append("Fragen und Karten nicht getestet")
+        }
+        return parts.joined(separator: " · ")
     }
 }

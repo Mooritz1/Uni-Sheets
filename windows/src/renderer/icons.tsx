@@ -1,7 +1,7 @@
 // Dünne Linien-Symbole als Gegenstück zu den SF-Symbols der macOS-App (BubbleNode.symbol).
 import type { BubbleNode } from "../core/types";
 
-export type IconName = "book" | "timer" | "library" | "cap" | "gear" | "folder" | "calendar" | "bookClosed" | "doc" | "docText" | "docRich" | "slides" | "image" | "docs" | "link" | "alert" | "play" | "pause" | "chevronLeft" | "cards" | "sparkles" | "palette" | "drive" | "shield" | "check" | "trash" | "cube";
+export type IconName = "book" | "timer" | "library" | "cap" | "gear" | "folder" | "calendar" | "bookClosed" | "doc" | "docText" | "docRich" | "slides" | "image" | "docs" | "link" | "alert" | "play" | "pause" | "chevronLeft" | "cards" | "sparkles" | "palette" | "drive" | "shield" | "check" | "trash" | "cube" | "chat" | "chatFilled";
 
 const P: Record<IconName, string[]> = {
   book: ["M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z", "M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"],
@@ -30,6 +30,8 @@ const P: Record<IconName, string[]> = {
   check: ["M20 6 9 17l-5-5"],
   trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
   cube: ["M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z", "M3.3 7 12 12l8.7-5", "M12 22V12"],
+  chat: ["M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z", "M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"],
+  chatFilled: ["M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z", "M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1", "M6 6h4"],
   cards: ["M7 7h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z", "M9 7V6a2 2 0 0 1 2-2h8", "M5 11V9"],
 };
 

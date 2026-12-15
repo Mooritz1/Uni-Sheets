@@ -487,6 +487,8 @@ final class AppModel {
             scheduleSave(.graph, .bookmarks)
             restartWatchers()
             Task { for id in removedModules { try? await indexStore.delete(moduleNodeID: id) } }
+            let chatStore = ModuleChatStore(base: paths.base)
+            for id in removedModules { chatStore.removeAll(for: id) }
         } catch {
             report(error, title: "Entfernen fehlgeschlagen")
         }

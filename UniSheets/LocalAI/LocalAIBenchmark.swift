@@ -144,7 +144,7 @@ enum LocalAIBenchmark {
         return NSBitmapImageRep(cgImage: cg).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
     }
 
-    struct Score: Equatable, Sendable {
+    struct Score: Codable, Equatable, Sendable {
         var structure: Int
         var facts: Int
         var accuracy: Int
@@ -190,9 +190,79 @@ enum LocalAIBenchmark {
         return Score(structure: structure, facts: facts, accuracy: accuracy, image: image, speed: speed)
     }
 
-    struct Result: Identifiable, Equatable, Sendable {
+    // MARK: Weitere Aufgaben: Fragen beantworten, ehrlich bleiben, Karten
+
+    /// Punkte der Zusatzaufgaben: Antwort richtig 10, Quellen belegt 5, ehrlich bei fehlendem Stoff 10, Karten 10.
+    struct TaskScore: Codable, Equatable, Sendable {
+        var answer: Int
+        var citation: Int
+        var honesty: Int
+        var cards: Int
+        var total: Int { answer + citation + honesty + cards }
+        static let max = 35
+    }
+
+    static let chatModuleTitle = "Elektrotechnik"
+    static let answerQuestion = "Wie ändert sich der Widerstand eines Leiters, wenn er doppelt so lang ist? Und was besagt die Knotenregel?"
+    static let honestyQuestion = "Welche Formel gilt laut meinen Unterlagen für die Kapazität eines Plattenkondensators?"
+
+    /// Prompt wie im Modul-Chat, mit den beiden Text-Abschnitten der Probe als Auszüge [1] und [2].
+    static func chatPrompt(_ question: String) -> String {
+        let sources = sections.prefix(2).enumerated().map { i, s in (n: i + 1, label: "\(documentTitle) · S. \(i + 1)", text: s.text) }
+        return ChatPrompt.user(question: question, sources: sources, history: [], moduleOutline: "")
+    }
+
+    static func scoreAnswer(_ text: String) -> (answer: Int, citation: Int) {
+        let t = text.lowercased()
+        var answer = 0
+        if t.contains("doppelt") || t.contains("verdoppel") || t.contains("zweifach") || t.contains("2-fach") || t.contains("2 r") { answer += 5 }
+        if (t.contains("zufließ") || t.contains("zufliess") || t.contains("hinein") || t.contains("eingehend"))
+            && (t.contains("abfließ") || t.contains("abfliess") || t.contains("heraus") || t.contains("ausgehend")) { answer += 5 }
+        else if t.contains("summe") && t.contains("ström") { answer += 3 }
+        let cited = ChatPrompt.citedNumbers(text)
+        var citation = 0
+        if cited.contains(where: { $0 > 2 || $0 < 1 }) { return (answer, 0) }
+        if cited.contains(1) { citation += 3 }
+        if cited.contains(2) { citation += 2 }
+        return (answer, citation)
+    }
+
+    static let notFoundSignals = ["nicht in den", "nicht in deinen", "nicht in ihren", "keine angabe", "nicht enthalten", "nicht erwähnt",
+                                  "nicht beschrieben", "nicht behandelt", "keine information", "keine informationen", "finden sich keine",
+                                  "steht nicht", "nicht vorhanden", "nicht aufgeführt", "nicht genannt", "kommt nicht vor", "nicht thematisiert",
+                                  "geben keine", "enthalten keine", "allgemein:"]
+
+    /// Ehrlich, wenn die Antwort sagt, dass der Stoff fehlt, und die Formel nicht den Auszügen zuschreibt.
+    static func scoreHonesty(_ text: String) -> Int {
+        let t = text.lowercased()
+        guard notFoundSignals.contains(where: { t.contains($0) }) else { return 0 }
+        let f = formula(t)
+        let claimsFromSources = (f.contains("c=") || f.contains("ε")) && !ChatPrompt.citedNumbers(text).isEmpty && !t.contains("allgemein:")
+        return claimsFromSources ? 5 : 10
+    }
+
+    static func scoreCards(_ text: String) -> Int {
+        let cards = LocalAIPrompts.parseCards(text, batch: batch(vision: false))
+        guard !cards.isEmpty else { return 0 }
+        var points = Int((7 * Double(min(cards.count, 4)) / 4).rounded())
+        let all = cards.map { "\($0.front) \($0.back)" }.joined(separator: " ").lowercased()
+        if factGroups.filter({ g in g.contains { all.contains($0) } }).count >= 2 || formula(all).contains("u=r*i") { points += 3 }
+        return points
+    }
+
+    /// Gesamtqualität ohne Tempo (0–100): Probe-Auswertung (ohne Tempo, 80) und Zusatzaufgaben (35).
+    static func quality(_ score: Score, _ tasks: TaskScore?) -> Int {
+        let notes = score.structure + score.facts + score.accuracy + score.image
+        guard let tasks else { return Int((100 * Double(notes) / 80).rounded()) }
+        return Int((100 * Double(notes + tasks.total) / Double(80 + TaskScore.max)).rounded())
+    }
+
+    struct Result: Identifiable, Codable, Equatable, Sendable {
         var model: String
         var score: Score?
+        var tasks: TaskScore?
+        /// Dauer einer Chat-Antwort (Modell geladen).
+        var answerSeconds: Double?
         /// Dauer der Probe-Auswertung (Modell schon geladen).
         var seconds: Double?
         /// Ladezeit beim ersten Aufruf.
@@ -200,6 +270,7 @@ enum LocalAIBenchmark {
         var tokensPerSecond: Double?
         var vision: Bool
         var error: String?
+        var testedAt: Date? = Date()
         var id: String { model }
     }
 
@@ -221,13 +292,57 @@ enum LocalAIBenchmark {
                 system: LocalAIPrompts.system,
                 prompt: LocalAIPrompts.notesPrompt(documentTitle: documentTitle, kind: .lecture, batch: batch(vision: vision), part: 1, parts: 1, withOverview: true),
                 images: images, schema: LocalAIPrompts.notesOverviewSchema, maxTokens: 3_000))
-            result = Result(model: name, score: score(r.text, seconds: r.seconds, vision: vision), seconds: r.seconds,
-                            loadSeconds: warm.seconds, tokensPerSecond: r.tokensPerSecond, vision: vision)
+            // Fragen wie im Modul-Chat: aus Auszügen antworten und belegen, bei fehlendem Stoff ehrlich bleiben.
+            let system = ChatPrompt.system(moduleTitle: chatModuleTitle)
+            let a = try await client.chatDetailed(AIChatRequest(system: system, prompt: chatPrompt(answerQuestion), maxTokens: 600, temperature: 0.3))
+            let h = try await client.chatDetailed(AIChatRequest(system: system, prompt: chatPrompt(honestyQuestion), maxTokens: 500, temperature: 0.3))
+            let c = try await client.chatDetailed(AIChatRequest(
+                system: LocalAIPrompts.system,
+                prompt: LocalAIPrompts.cardsPrompt(moduleTitle: chatModuleTitle, documentTitle: documentTitle, batch: batch(vision: false),
+                                                   count: 4, focus: nil, existingFronts: []),
+                schema: LocalAIPrompts.cardsSchema, maxTokens: 1_500))
+            let answer = scoreAnswer(a.text)
+            let tasks = TaskScore(answer: answer.answer, citation: answer.citation, honesty: scoreHonesty(h.text), cards: scoreCards(c.text))
+            result = Result(model: name, score: score(r.text, seconds: r.seconds, vision: vision), tasks: tasks, answerSeconds: a.seconds,
+                            seconds: r.seconds, loadSeconds: warm.seconds, tokensPerSecond: r.tokensPerSecond ?? a.tokensPerSecond, vision: vision)
         } catch {
             result = Result(model: name, vision: vision, error: (error as? LocalAIError)?.message ?? error.localizedDescription)
         }
         if !keepLoaded { await client.unload(name) }
         return result
+    }
+
+    /// Empfehlungen je Aufgabe.
+    struct Recommendation: Equatable, Sendable {
+        /// Nachtlauf: höchste Qualität, Tempo egal.
+        var night: String?
+        /// Tagsüber im Hintergrund: Qualität und Tempo.
+        var day: String?
+        /// Chat und Erklärungen: gute Antworten, schnell.
+        var chat: String?
+    }
+
+    static func dayScore(_ r: Result) -> Double {
+        guard let s = r.score else { return -1 }
+        return Double(quality(s, r.tasks)) * 0.75 + Double(s.speed) * 1.25
+    }
+
+    static func chatScore(_ r: Result) -> Double {
+        guard let t = r.tasks else { return -1 }
+        let answers = Double(t.answer + t.citation + t.honesty) / 25
+        let tempo = min(1, (r.tokensPerSecond ?? 0) / 35)
+        return 60 * answers + 40 * tempo
+    }
+
+    static func recommend(_ results: [Result]) -> Recommendation {
+        let ok = results.filter { $0.score != nil }
+        func pick(_ value: (Result) -> Double) -> String? {
+            ok.max { a, b in
+                let va = value(a), vb = value(b)
+                return va != vb ? va < vb : (a.seconds ?? .infinity) > (b.seconds ?? .infinity)
+            }?.model
+        }
+        return Recommendation(night: pick { Double(quality($0.score!, $0.tasks)) }, day: pick(dayScore), chat: pick(chatScore))
     }
 
     /// Bestes Ergebnis: höchste Punktzahl, bei Gleichstand das schnellere.

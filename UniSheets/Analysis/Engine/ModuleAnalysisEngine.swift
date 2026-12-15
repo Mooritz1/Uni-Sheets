@@ -25,6 +25,8 @@ struct ModuleAnalysisEngine: Sendable {
         var changed: Bool
         var analyzedFiles: Int
         var failedFiles: [String]
+        /// Seitentexte der neu gelesenen Dateien für den Modul-Chat (Schlüssel = relativer Pfad).
+        var chatContexts: [String: DocumentChatContext] = [:]
     }
 
     struct DocumentFile: Sendable, Hashable {
@@ -65,6 +67,7 @@ struct ModuleAnalysisEngine: Sendable {
         var documents = known.filter { currentPaths.contains($0.key) }
         var examSources: [(lines: [String], source: ExamDate.Source, planFile: Bool)] = []
         var failed: [String] = []
+        var chatContexts: [String: DocumentChatContext] = [:]
         progress(Progress(completed: 0, total: pending.count, currentFile: pending.first?.relativePath))
         for (offset, file) in pending.enumerated() {
             try Task.checkCancellation()
@@ -77,6 +80,8 @@ struct ModuleAnalysisEngine: Sendable {
                                                  fileType: file.type, documentID: documentID, moduleName: moduleName)
                 }
                 documents[file.relativePath] = detailed.document
+                chatContexts[file.relativePath] = DocumentChatContext(fingerprint: detailed.document.fingerprint,
+                                                                      pages: detailed.pages.map { ($0.index, $0.plainText) })
                 let name = file.url.lastPathComponent
                 let source: ExamDate.Source = (file.type == .image || detailed.document.usedOCR) ? .extractedFromImage : .extractedFromPDF
                 examSources.append((lines: Self.examRelevantLines(detailed, fileName: name), source: source,
@@ -128,7 +133,8 @@ struct ModuleAnalysisEngine: Sendable {
         }
         index.lastAnalyzedAt = Date()
         index.schemaVersion = ModuleIndex.currentSchemaVersion
-        return Result(index: index, changed: true, analyzedFiles: pending.count - failed.count, failedFiles: failed)
+        return Result(index: index, changed: true, analyzedFiles: pending.count - failed.count, failedFiles: failed,
+                      chatContexts: chatContexts)
     }
 
     /// Alle unterstützten Dokumente unterhalb des Modulordners (rekursiv, ohne versteckte Dateien,

@@ -39,7 +39,10 @@ final class AnalysisCoordinator {
 
     var isWorking: Bool { !phases.values.allSatisfy { if case .failed = $0 { true } else { false } } }
 
-    @ObservationIgnored private weak var model: AppModel?
+    @ObservationIgnored private(set) weak var model: AppModel?
+    /// Module, deren Chat-Kontext gerade nachgeholt wird.
+    var chatContextLoading: Set<UUID> = []
+    @ObservationIgnored private(set) var chatContextWriter: ModuleChatContextWriter?
     @ObservationIgnored private var queue: [UUID] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     /// Module, deren Notizen noch mit dem lokalen Sprachmodell verfeinert werden sollen.
@@ -55,6 +58,7 @@ final class AnalysisCoordinator {
 
     func attach(_ model: AppModel) {
         self.model = model
+        chatContextWriter = ModuleChatContextWriter(store: ModuleChatStore(base: model.paths.base))
     }
 
     // MARK: Warteschlange
@@ -221,6 +225,7 @@ final class AnalysisCoordinator {
                 }
                 indexes[moduleID] = index
                 try await model.indexStore.save(index)
+                saveChatContexts(result.chatContexts, index: index, moduleID: moduleID)
                 logger.info("Modul analysiert: \(result.analyzedFiles) Datei(en), \(result.failedFiles.count) Fehler")
             }
             phases[moduleID] = queue.contains(moduleID) ? .queued : nil
@@ -400,8 +405,10 @@ final class AnalysisCoordinator {
         while let moduleID = refineModules.first {
             let documents = indexes[moduleID]?.documents ?? []
             let server = usesServerAI
+            let upgrade = nightUpgradeModel
             let candidates = documents.filter {
-                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
+                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || Self.needsUpgrade($0, to: upgrade)
+                        : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
             }
             if let next = candidates.first {
                 if server {
@@ -419,6 +426,18 @@ final class AnalysisCoordinator {
         return nil
     }
 
+    /// Im geplanten Durchlauf mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachbessern.
+    private var nightUpgradeModel: String? {
+        guard scheduledRunUntil != nil, let ai = model?.settings.localAI, ai.schedule.upgradeToNightModel,
+              !ai.nightModel.isEmpty, !LocalAISetup.sameModel(ai.nightModel, ai.model) else { return nil }
+        return ai.nightModel
+    }
+
+    nonisolated static func needsUpgrade(_ document: IndexedDocument, to model: String?) -> Bool {
+        guard let model, let used = document.notes?.aiModel, document.notes?.aiRefinedAt != nil else { return false }
+        return used != "Apple Intelligence" && !LocalAISetup.sameModel(used, model)
+    }
+
     static func needsRefinement(_ document: IndexedDocument) -> Bool {
         guard let notes = document.notes, notes.aiRefinedAt == nil else { return false }
         return !document.topics.isEmpty && !notes.digests.isEmpty
@@ -433,8 +452,11 @@ final class AnalysisCoordinator {
             return
         }
         var ai = model.settings.localAI
-        // Im geplanten Durchlauf auf Wunsch gründlicher: Zeit spielt dann keine Rolle.
-        if scheduledRunUntil != nil && ai.schedule.thorough { ai.preset = .thorough }
+        // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlicher, Zeit spielt dann keine Rolle.
+        if scheduledRunUntil != nil {
+            ai = ai.forRole(.night)
+            if ai.schedule.thorough { ai.preset = .thorough }
+        }
         let engine = LocalAIEngine(settings: ai)
         let access = SecurityScopedAccess(moduleURL)
         refiningFile = LocalAIEngine.title(of: document)
@@ -525,7 +547,7 @@ final class AnalysisCoordinator {
         let source = await Task.detached(priority: .userInitiated) { SourceText.load(fileURL, type: type, pages: pages) }.value
         defer { withExtendedLifetime(access) {} }
         do {
-            let text = try await LocalAIEngine(settings: settings).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type)
+            let text = try await LocalAIEngine(settings: settings.forRole(.chat)).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type)
             guard text.count >= 20 else { return nil }
             _ = try await mutateIndex(moduleID) { $0.updateTopic(topicID) { $0.aiExplanation = text } }
             return text

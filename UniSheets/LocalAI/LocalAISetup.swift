@@ -16,6 +16,9 @@ final class LocalAISetup {
     }
 
     private(set) var status: AIServerStatus?
+    /// Seit dem Öffnen neu aufgetauchte Modelle (z. B. per Terminal mit `ollama pull` installiert).
+    private(set) var newlyInstalled: [String] = []
+    @ObservationIgnored private var knownModels: Set<String>?
     private(set) var checking = false
     /// Modell, das gerade heruntergeladen wird.
     private(set) var pulling: String?
@@ -42,7 +45,30 @@ final class LocalAISetup {
     @ObservationIgnored private var pullTask: Task<Void, Never>?
     @ObservationIgnored private var statusKey = ""
 
-    private init() {}
+    private init() {
+        benchmarkResults = Self.loadBenchmark()
+    }
+
+    /// Ergebnisse des Modell-Vergleichs bleiben gespeichert (Datenordner, `Cache/model-benchmark.json`).
+    private static var benchmarkURL: URL { AppSupportPaths.standard.base.appending(path: "Cache/model-benchmark.json") }
+
+    private static func loadBenchmark() -> [LocalAIBenchmark.Result] {
+        guard let data = try? Data(contentsOf: benchmarkURL) else { return [] }
+        return (try? JSONDecoder().decode([LocalAIBenchmark.Result].self, from: data)) ?? []
+    }
+
+    private func saveBenchmark() {
+        let results = benchmarkResults, url = Self.benchmarkURL
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(results).write(to: url, options: .atomic)
+        }
+    }
+
+    /// Empfehlungen aus dem letzten Vergleich, nur für noch installierte Modelle.
+    var recommendation: LocalAIBenchmark.Recommendation {
+        LocalAIBenchmark.recommend(benchmarkResults.filter { isInstalled($0.model) || status == nil })
+    }
 
     var reachable: Bool { status?.reachable == true }
 
@@ -68,11 +94,19 @@ final class LocalAISetup {
             return
         }
         let key = "\(settings.provider.rawValue)|\(settings.baseURL)"
-        if key != statusKey { status = nil; testResult = nil; statusKey = key }
+        if key != statusKey { status = nil; testResult = nil; statusKey = key; knownModels = nil; newlyInstalled = [] }
         if !quiet { checking = true }
         let client = LocalAIClient(settings: settings)
         let s = await client.status()
         status = s
+        if s.reachable {
+            let names = Set(s.models.map(\.name))
+            if let known = knownModels {
+                let added = names.subtracting(known).sorted()
+                newlyInstalled = (newlyInstalled + added).filter { names.contains($0) }
+            }
+            knownModels = names
+        }
         loaded = s.reachable ? await client.loaded() : [:]
         capabilities = s.reachable && settings.provider == .ollama && !settings.model.isEmpty && isInstalled(settings.model)
             ? await client.capabilities()
@@ -102,7 +136,8 @@ final class LocalAISetup {
     func runBenchmark(_ models: [String], settings: LocalAISettings, pause: @escaping @MainActor () -> Void, resume: @escaping @MainActor () -> Void) {
         guard benchmarking == nil, !models.isEmpty else { return }
         pause()
-        benchmarkResults = []
+        // Ältere Ergebnisse anderer Modelle bleiben stehen; die verglichenen werden ersetzt.
+        benchmarkResults.removeAll { r in models.contains { Self.sameModel($0, r.model) } }
         benchmarkStep = (0, models.count)
         // Das aktive Modell zuletzt, damit es danach geladen bleibt.
         let ordered = models.filter { !Self.sameModel($0, settings.model) } + models.filter { Self.sameModel($0, settings.model) }
@@ -114,6 +149,7 @@ final class LocalAISetup {
                 guard !Task.isCancelled else { break }
                 self.benchmarkResults.append(r)
                 self.benchmarkStep.done += 1
+                self.saveBenchmark()
             }
             self?.benchmarking = nil
             self?.benchmarkTask = nil
@@ -121,6 +157,8 @@ final class LocalAISetup {
             await self?.refresh(settings, quiet: true)
         }
     }
+
+    func dismissNewModels() { newlyInstalled = [] }
 
     func cancelBenchmark() {
         benchmarkTask?.cancel()

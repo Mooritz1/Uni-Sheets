@@ -2,6 +2,7 @@ import path from "node:path";
 import type { ExtractedDocument } from "../core/analysis/extracted";
 import type { DocumentFileType } from "../core/types";
 import type { ExtractOptions } from "./extraction";
+import type { ChatPassage } from "../core/localai";
 import { runJob, type AISource, type AnalyzedFile, type ExtractionJob } from "./extraction-jobs";
 
 /**
@@ -101,6 +102,11 @@ export function analyzeFile(job: Omit<Extract<ExtractionJob, { op: "analyzeFile"
 /** Abschnittstexte und Seitenbilder für die lokale KI (läuft im Analyse-Prozess). */
 export function aiSource(job: Omit<Extract<ExtractionJob, { op: "aiSource" }>, "op">): Promise<AISource> {
   return send<AISource>({ op: "aiSource", ...job });
+}
+
+/** Seitentexte für den Modul-Chat nachholen (ohne Texterkennung). */
+export function chatPages(filePath: string, type: DocumentFileType): Promise<ChatPassage[]> {
+  return send<ChatPassage[]>({ op: "chatPages", filePath, type });
 }
 
 export async function shutdownExtraction() {

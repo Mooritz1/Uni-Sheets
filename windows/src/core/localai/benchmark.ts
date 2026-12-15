@@ -1,7 +1,8 @@
 // Einschätzung installierter Modelle und Modell-Vergleich mit einer festen Probe-Unterlage.
 // Spiegel: UniSheets/LocalAI/LocalAIBenchmark.swift (ModelAssessment, LocalAIBenchmark).
 import type { AIBatch, AISection } from "./prompts";
-import { parseNotes, parseOverview } from "./prompts";
+import { parseCards, parseNotes, parseOverview } from "./prompts";
+import { chatUserPrompt, citedNumbers } from "./chat";
 import { MODEL_CATALOG, sameModel } from "./settings";
 import type { InstalledModel, ModelInfo } from "./client";
 
@@ -55,7 +56,17 @@ export const BENCHMARK_SECTIONS: AISection[] = [
 export const benchmarkBatch = (vision: boolean): AIBatch => ({ sections: BENCHMARK_SECTIONS, imagePages: vision ? [2] : [] });
 
 export interface BenchmarkScore { structure: number; facts: number; accuracy: number; image: number; speed: number; total: number }
-export interface BenchmarkResult { model: string; score?: BenchmarkScore; ms?: number; loadMs?: number; tokensPerSecond?: number; vision: boolean; error?: string }
+/** Punkte der Zusatzaufgaben: Antwort richtig 10, Quellen belegt 5, ehrlich bei fehlendem Stoff 10, Karten 10. */
+export interface BenchmarkTasks { answer: number; citation: number; honesty: number; cards: number }
+export const TASKS_MAX = 35;
+export interface BenchmarkResult {
+  model: string; score?: BenchmarkScore; tasks?: BenchmarkTasks;
+  /** Dauer einer Chat-Antwort (ms, Modell geladen). */
+  answerMs?: number;
+  ms?: number; loadMs?: number; tokensPerSecond?: number; vision: boolean; error?: string;
+  /** Zeitpunkt des Tests (ms seit 1970). */
+  testedAt?: number;
+}
 
 const FACT_GROUPS = [["ohm"], ["kirchhoff"], ["knoten"], ["masche"], ["leistung"], ["reihe", "parallel"]];
 
@@ -90,4 +101,77 @@ export function scoreBenchmark(text: string, seconds: number, vision: boolean): 
 /** Bestes Ergebnis: höchste Punktzahl, bei Gleichstand das schnellere. */
 export function bestResult(results: BenchmarkResult[]): BenchmarkResult | undefined {
   return results.filter((r) => r.score).sort((a, b) => (b.score!.total - a.score!.total) || ((a.ms ?? Infinity) - (b.ms ?? Infinity)))[0];
+}
+
+// ----- Weitere Aufgaben: Fragen beantworten, ehrlich bleiben, Karten -----
+
+export const BENCHMARK_CHAT_MODULE = "Elektrotechnik";
+export const BENCHMARK_ANSWER_QUESTION = "Wie ändert sich der Widerstand eines Leiters, wenn er doppelt so lang ist? Und was besagt die Knotenregel?";
+export const BENCHMARK_HONESTY_QUESTION = "Welche Formel gilt laut meinen Unterlagen für die Kapazität eines Plattenkondensators?";
+
+/** Prompt wie im Modul-Chat, mit den beiden Text-Abschnitten der Probe als Auszüge [1] und [2]. */
+export function benchmarkChatPrompt(question: string): string {
+  const sources = BENCHMARK_SECTIONS.slice(0, 2).map((s, i) => ({ n: i + 1, label: `${BENCHMARK_TITLE} · S. ${i + 1}`, text: s.text }));
+  return chatUserPrompt({ question, sources, history: [], moduleOutline: "" });
+}
+
+export function scoreAnswer(text: string): { answer: number; citation: number } {
+  const t = text.toLowerCase();
+  let answer = 0;
+  if (["doppelt", "verdoppel", "zweifach", "2-fach", "2 r"].some((w) => t.includes(w))) answer += 5;
+  const inflow = ["zufließ", "zufliess", "hinein", "eingehend"].some((w) => t.includes(w));
+  const outflow = ["abfließ", "abfliess", "heraus", "ausgehend"].some((w) => t.includes(w));
+  if (inflow && outflow) answer += 5;
+  else if (t.includes("summe") && t.includes("ström")) answer += 3;
+  const cited = citedNumbers(text);
+  if (cited.some((n) => n > 2 || n < 1)) return { answer, citation: 0 };
+  return { answer, citation: (cited.includes(1) ? 3 : 0) + (cited.includes(2) ? 2 : 0) };
+}
+
+const NOT_FOUND_SIGNALS = ["nicht in den", "nicht in deinen", "nicht in ihren", "keine angabe", "nicht enthalten", "nicht erwähnt",
+  "nicht beschrieben", "nicht behandelt", "keine information", "keine informationen", "finden sich keine",
+  "steht nicht", "nicht vorhanden", "nicht aufgeführt", "nicht genannt", "kommt nicht vor", "nicht thematisiert",
+  "geben keine", "enthalten keine", "allgemein:"];
+
+/** Ehrlich, wenn die Antwort sagt, dass der Stoff fehlt, und die Formel nicht den Auszügen zuschreibt. */
+export function scoreHonesty(text: string): number {
+  const t = text.toLowerCase();
+  if (!NOT_FOUND_SIGNALS.some((w) => t.includes(w))) return 0;
+  const f = normFormula(t);
+  const claimsFromSources = (f.includes("c=") || f.includes("ε")) && citedNumbers(text).length > 0 && !t.includes("allgemein:");
+  return claimsFromSources ? 5 : 10;
+}
+
+export function scoreCards(text: string): number {
+  const cards = parseCards(text, benchmarkBatch(false));
+  if (!cards.length) return 0;
+  let points = Math.round(7 * Math.min(cards.length, 4) / 4);
+  const all = cards.map((c) => `${c.front} ${c.back}`).join(" ").toLowerCase();
+  if (FACT_GROUPS.filter((g) => g.some((w) => all.includes(w))).length >= 2 || normFormula(all).includes("u=r*i")) points += 3;
+  return points;
+}
+
+export const tasksTotal = (t: BenchmarkTasks) => t.answer + t.citation + t.honesty + t.cards;
+
+/** Gesamtqualität ohne Tempo (0–100): Probe-Auswertung (ohne Tempo, 80) und Zusatzaufgaben (35). */
+export function benchmarkQuality(score: BenchmarkScore, tasks?: BenchmarkTasks): number {
+  const notes = score.structure + score.facts + score.accuracy + score.image;
+  if (!tasks) return Math.round(100 * notes / 80);
+  return Math.round(100 * (notes + tasksTotal(tasks)) / (80 + TASKS_MAX));
+}
+
+export const dayScore = (r: BenchmarkResult) => (r.score ? benchmarkQuality(r.score, r.tasks) * 0.75 + r.score.speed * 1.25 : -1);
+export function chatScore(r: BenchmarkResult): number {
+  if (!r.tasks) return -1;
+  const answers = (r.tasks.answer + r.tasks.citation + r.tasks.honesty) / 25;
+  return 60 * answers + 40 * Math.min(1, (r.tokensPerSecond ?? 0) / 35);
+}
+
+/** Empfehlungen je Aufgabe: nachts höchste Qualität, tagsüber Qualität und Tempo, im Chat gute Antworten schnell. */
+export interface BenchmarkRecommendation { night?: string; day?: string; chat?: string }
+export function recommendModels(results: BenchmarkResult[]): BenchmarkRecommendation {
+  const ok = results.filter((r) => r.score);
+  const pick = (value: (r: BenchmarkResult) => number) =>
+    [...ok].sort((a, b) => (value(b) - value(a)) || ((a.ms ?? Infinity) - (b.ms ?? Infinity)))[0]?.model;
+  return { night: pick((r) => benchmarkQuality(r.score!, r.tasks)), day: pick(dayScore), chat: pick(chatScore) };
 }

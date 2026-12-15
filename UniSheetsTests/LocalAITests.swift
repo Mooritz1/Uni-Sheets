@@ -335,12 +335,21 @@ struct LocalAITests {
             try jpeg.write(to: url)
             print("Probe-Folie: \(url.path)")
         }
-        for m in status.models {
+        // Optional nur bestimmte Modelle: UNISHEETS_AI_BENCH_MODELS=qwen3.5:4b,gemma4
+        let only = ProcessInfo.processInfo.environment["UNISHEETS_AI_BENCH_MODELS"]?.split(separator: ",").map(String.init)
+        for m in status.models where only.map({ $0.contains { LocalAISetup.sameModel($0, m.name) } }) ?? true {
             let info = await client.modelInfo(m.name)
             let notes = ModelAssessment.notes(m, info: info, ramGB: CatalogModel.installedRAMGB)
             print("Einschätzung \(m.name): \(ModelAssessment.verdict(notes, info: info).label) – \(notes.map(\.text))")
             let r = await LocalAIBenchmark.run(model: m.name, settings: settings, keepLoaded: false)
-            print("Vergleich \(m.name): \(r.score.map { "\($0.total) (Aufbau \($0.structure), Inhalt \($0.facts), Bild \($0.image), Tempo \($0.speed))" } ?? "–") · \(r.seconds.map { String(format: "%.1f s", $0) } ?? "–") · \(r.tokensPerSecond.map { String(format: "%.0f tok/s", $0) } ?? "–") · Laden \(r.loadSeconds.map { String(format: "%.1f s", $0) } ?? "–") · \(r.error ?? "ok")")
+            print("Vergleich \(m.name): \(r.score.map { "\($0.total) (Aufbau \($0.structure), Inhalt \($0.facts), Bild \($0.image), Tempo \($0.speed))" } ?? "–") · \(r.seconds.map { String(format: "%.1f s", $0) } ?? "–") · \(r.tokensPerSecond.map { String(format: "%.0f tok/s", $0) } ?? "–") · Laden \(r.loadSeconds.map { String(format: "%.1f s", $0) } ?? "–") · Aufgaben \(r.tasks.map { "Antwort \($0.answer), Quellen \($0.citation), Ehrlich \($0.honesty), Karten \($0.cards)" } ?? "–") · Qualität \(r.score.map { LocalAIBenchmark.quality($0, r.tasks) } ?? 0) · \(r.error ?? "ok")")
+            // Modul-Chat mit Stream: dieselbe Frage wie in der Probe.
+            var chatSettings = settings
+            chatSettings.model = m.name
+            let streamed = try? await LocalAIClient(settings: chatSettings).chatStream(AIChatRequest(
+                system: ChatPrompt.system(moduleTitle: LocalAIBenchmark.chatModuleTitle),
+                prompt: LocalAIBenchmark.chatPrompt(LocalAIBenchmark.answerQuestion), maxTokens: 400)) { _ in }
+            print("Chat-Stream \(m.name): \(streamed.map { String($0.text.prefix(300)) } ?? "Fehler")")
         }
     }
 

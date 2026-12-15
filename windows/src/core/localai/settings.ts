@@ -30,7 +30,23 @@ export interface LocalAISettings {
   thinking: boolean;
   /** Geplanter Durchlauf (z. B. nachts). */
   schedule: AISchedule;
+  /** Modell für den geplanten Durchlauf (leer = wie `model`). Nachts darf es größer und langsamer sein. */
+  nightModel: string;
+  /** Modell für Chat und Erklärungen (leer = wie `model`). Hier zählt eine schnelle Antwort. */
+  chatModel: string;
 }
+
+/** Wofür ein Modell gerade arbeitet. */
+export type AIRole = "background" | "night" | "chat";
+
+/** Modell für eine Aufgabe (fällt auf das Standardmodell zurück). */
+export function modelFor(s: LocalAISettings, role: AIRole): string {
+  if (role === "night") return s.nightModel || s.model;
+  if (role === "chat") return s.chatModel || s.model;
+  return s.model;
+}
+/** Einstellungen mit dem Modell der Aufgabe. */
+export const forRole = (s: LocalAISettings, role: AIRole): LocalAISettings => ({ ...s, model: modelFor(s, role) });
 
 /** Voreinstellungen für Tempo und Gründlichkeit (Spiegel: `AIPreset` in LocalAISettings.swift). */
 export type AIPreset = "fast" | "balanced" | "thorough" | "custom";
@@ -69,7 +85,7 @@ export const LMSTUDIO_URL = "https://lmstudio.ai";
 
 export const defaultLocalAI = (): LocalAISettings => ({
   provider: "off", baseURL: DEFAULT_OLLAMA_URL, model: "", notes: true, vision: true, cards: true, explanations: true, keepAliveMinutes: 2,
-  preset: "balanced", contextTokens: 16384, imageMaxSide: 1280, imagesPerCall: 3, thinking: false, schedule: defaultSchedule(),
+  preset: "balanced", contextTokens: 16384, imageMaxSide: 1280, imagesPerCall: 3, thinking: false, schedule: defaultSchedule(), nightModel: "", chatModel: "",
 });
 
 /** Gespeicherte Werte tolerant übernehmen (fehlende/kaputte Felder → Standard). */
@@ -91,6 +107,8 @@ export function normalizeLocalAI(raw: unknown): LocalAISettings {
     contextTokens: num("contextTokens", 2048, 131072), imageMaxSide: num("imageMaxSide", 512, 2048), imagesPerCall: num("imagesPerCall", 1, 8),
     thinking: bool("thinking"),
     schedule: normalizeSchedule(r.schedule),
+    nightModel: typeof r.nightModel === "string" ? r.nightModel.trim() : "",
+    chatModel: typeof r.chatModel === "string" ? r.chatModel.trim() : "",
   };
 }
 

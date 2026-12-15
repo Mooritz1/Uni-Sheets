@@ -257,6 +257,73 @@ struct LocalAIClient: Sendable {
         return AIChatResult(text: content, outputTokens: count, tokensPerSecond: tps, seconds: Date().timeIntervalSince(start))
     }
 
+    /// Antwort Stück für Stück (Ollama-Stream), für den Modul-Chat. OpenAI-kompatible Server: ganze Antwort auf einmal.
+    /// `onDelta` bekommt jeweils den neuen Text.
+    func chatStream(_ r: AIChatRequest, onDelta: @Sendable (String) -> Void) async throws -> AIChatResult {
+        guard !settings.model.isEmpty else { throw LocalAIError(message: "Kein Modell gewählt", kind: .model) }
+        let start = Date()
+        if settings.provider == .openAI {
+            let (text, tokens) = try await chatOpenAI(r, schema: nil)
+            onDelta(text)
+            let secs = Date().timeIntervalSince(start)
+            return AIChatResult(text: text, outputTokens: tokens, tokensPerSecond: tokens.map { Double($0) / max(secs, 0.001) }, seconds: secs)
+        }
+        let caps = await capabilities()
+        let tuning = settings.tuning
+        let think = tuning.thinking && caps.contains("thinking")
+        var options: [String: Any] = ["temperature": r.temperature, "num_ctx": r.contextTokens ?? tuning.contextTokens]
+        if let max = r.maxTokens { options["num_predict"] = think ? max * 3 : max }
+        var body: [String: Any] = [
+            "model": settings.model, "stream": true,
+            "keep_alive": "\(max(0, settings.keepAliveMinutes))m",
+            "messages": [["role": "system", "content": r.system], ["role": "user", "content": r.prompt]],
+            "options": options,
+        ]
+        if caps.contains("thinking") { body["think"] = think }
+        guard let url = URL(string: "\(Self.ollamaBase(settings.baseURL))/api/chat") else {
+            throw LocalAIError(message: "Ungültige Server-Adresse", kind: .unreachable)
+        }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        var text = ""
+        var count: Int?, nanos: Double?
+        do {
+            let (bytes, response) = try await session.bytes(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            if status >= 400 {
+                var raw = ""
+                for try await line in bytes.lines { raw += line; if raw.count > 300 { break } }
+                let message = (json(Data(raw.utf8))["error"] as? String) ?? raw
+                throw LocalAIError(message: "Server meldet \(status): \(message)", kind: status == 404 ? .model : .server)
+            }
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                let j = json(Data(line.utf8))
+                if let e = j["error"] as? String { throw LocalAIError(message: e, kind: .server) }
+                if let piece = (j["message"] as? [String: Any])?["content"] as? String, !piece.isEmpty {
+                    text += piece
+                    onDelta(piece)
+                }
+                if j["done"] as? Bool == true {
+                    count = (j["eval_count"] as? NSNumber)?.intValue
+                    nanos = (j["eval_duration"] as? NSNumber)?.doubleValue
+                }
+            }
+        } catch let error as URLError {
+            switch error.code {
+            case .cancelled: throw LocalAIError(message: "Abgebrochen", kind: .cancelled)
+            case .timedOut: throw LocalAIError(message: "Zeitüberschreitung des lokalen KI-Servers", kind: .timeout)
+            default: throw LocalAIError(message: "Lokaler KI-Server nicht erreichbar (\(error.localizedDescription))", kind: .unreachable)
+            }
+        } catch is CancellationError {
+            throw LocalAIError(message: "Abgebrochen", kind: .cancelled)
+        }
+        let tps = count.flatMap { c in nanos.flatMap { $0 > 0 ? Double(c) / ($0 / 1e9) : nil } }
+        return AIChatResult(text: text, outputTokens: count, tokensPerSecond: tps, seconds: Date().timeIntervalSince(start))
+    }
+
     private func chatOpenAI(_ r: AIChatRequest, schema: Any?) async throws -> (String, Int?) {
         let user: Any
         if r.images.isEmpty {

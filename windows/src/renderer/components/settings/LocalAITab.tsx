@@ -1,6 +1,6 @@
 // Tab „Lokale KI“: Anbindung eines lokalen Modells (Ollama oder LM Studio) mit Anleitung in drei Schritten
 // und Modellverwaltung ohne Kommandozeile. Spiegel: `UniSheets/Views/Settings/LocalAISettingsTab.swift`.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/bridge";
 import { useApp } from "../../store";
 import { confirmDialog } from "../../ui";
@@ -10,7 +10,8 @@ import {
   CONTEXT_CHOICES, IMAGE_CHOICES, PRESETS, autoModelChoice, isLoopbackURL, presetTuning, recommendedPreset, sameModel, tuningOf,
   type AIPreset, type AIProvider, type LocalAISettings,
 } from "../../../core/localai/settings";
-import { VERDICT_LABELS, assessModel, bestResult, verdictOf, type BenchmarkResult, type Verdict } from "../../../core/localai/benchmark";
+import { VERDICT_LABELS, assessModel, benchmarkQuality, dayScore, recommendModels, verdictOf, type BenchmarkRecommendation, type BenchmarkResult, type Verdict } from "../../../core/localai/benchmark";
+import { modelFor, type AIRole } from "../../../core/localai/settings";
 import type { ModelInfo } from "../../../core/localai/client";
 import { allowsRefinement, clock, parseClock, scheduleStatus, type AISchedule } from "../../../core/localai/schedule";
 import type { AIStatusDTO } from "../../../shared/api";
@@ -48,6 +49,9 @@ export function LocalAITab() {
   const [advanced, setAdvanced] = useState(false);
   const [copied, setCopied] = useState(false);
   const [infos, setInfos] = useState<Record<string, ModelInfo>>({});
+  /** Seit dem Öffnen neu aufgetauchte Modelle (z. B. per Terminal mit `ollama pull` installiert). */
+  const [newModels, setNewModels] = useState<string[]>([]);
+  const known = useRef<Set<string> | null>(null);
 
   const server = ai.provider !== "off";
   const reachable = !!status?.reachable;
@@ -59,16 +63,29 @@ export function LocalAITab() {
   const refresh = useCallback(async (quiet = false) => {
     if (app.settings.localAI.provider === "off") { setStatus(null); return; }
     if (!quiet) setChecking(true);
-    try { setStatus(await api.aiStatus()); } finally { setChecking(false); }
+    try {
+      const st = await api.aiStatus();
+      setStatus(st);
+      if (st.reachable) {
+        const names = new Set(st.models.map((m) => m.name));
+        if (known.current) {
+          const added = [...names].filter((n) => !known.current!.has(n));
+          setNewModels((prev) => [...prev, ...added].filter((n, i, a) => names.has(n) && a.indexOf(n) === i));
+        }
+        known.current = names;
+      }
+    } finally { setChecking(false); }
   }, [app.settings.localAI.provider]);
+  useEffect(() => { known.current = null; setNewModels([]); }, [ai.provider, ai.baseURL]);
 
-  // Regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün.
+  // Regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün, und Modelle, die per Terminal
+  // (`ollama pull …`) dazukommen oder verschwinden, erscheinen ohne Neustart.
   useEffect(() => {
     if (!server) { setStatus(null); return; }
     let alive = true; let t: ReturnType<typeof setTimeout>;
     const loop = async (quiet: boolean) => {
       await refresh(quiet);
-      if (alive) t = setTimeout(() => void loop(true), reachable ? 20_000 : 4_000);
+      if (alive) t = setTimeout(() => void loop(true), reachable ? 6_000 : 4_000);
     };
     void loop(false);
     return () => { alive = false; clearTimeout(t); };
@@ -127,8 +144,26 @@ export function LocalAITab() {
   const verdictFor = (m: { name: string }) => verdictOf(notesOf(m), ai.provider === "ollama" ? infoOf(m.name) : { readable: true, capabilities: [] });
   const bench = act.benchmark ?? { running: false, done: 0, total: 0, results: [] as BenchmarkResult[] };
   const benchOf = (name: string) => bench.results.find((r) => sameModel(r.model, name));
-  const best = bestResult(bench.results);
   const candidates = (status?.models ?? []).filter((m) => verdictFor(m) !== "unusable").map((m) => m.name);
+  const recs: BenchmarkRecommendation = recommendModels(bench.results.filter((r) => !status || installed(r.model)));
+  const untested = candidates.filter((n) => !benchOf(n)?.tasks);
+  const qualityOf = (r?: BenchmarkResult) => (r?.score ? benchmarkQuality(r.score, r.tasks) : null);
+  const ROLE_LABEL: Record<AIRole, string> = { background: "Tagsüber", night: "Nachts", chat: "Chat" };
+  const rolesFor = (name: string, which: "rec" | "use") => (["background", "night", "chat"] as AIRole[]).filter((role) => {
+    const m = which === "use" ? modelFor(ai, role) : role === "background" ? recs.day : role === "night" ? recs.night : recs.chat;
+    return !!m && sameModel(m, name);
+  }).map((r) => ROLE_LABEL[r]);
+  const useFor = (role: AIRole, name: string) => {
+    if (role === "background") return choose(name);
+    const same = sameModel(name, ai.model);
+    setAI(role === "night" ? { nightModel: same ? "" : name } : { chatModel: same ? "" : name });
+  };
+  const matchesRecs = (!recs.day || sameModel(recs.day, modelFor(ai, "background"))) && (!recs.night || sameModel(recs.night, modelFor(ai, "night"))) && (!recs.chat || sameModel(recs.chat, modelFor(ai, "chat")));
+  const applyRecs = () => {
+    const day = recs.day ?? ai.model;
+    setAI({ model: day, nightModel: recs.night && !sameModel(recs.night, day) ? recs.night : "", chatModel: recs.chat && !sameModel(recs.chat, day) ? recs.chat : "" });
+  };
+  const benchmark = (models: string[]) => { setNewModels([]); void api.aiBenchmark(models); };
   const tuning = tuningOf(ai);
   const recPreset = recommendedPreset(ram || 16);
   const choosePreset = (p: AIPreset) => {
@@ -190,9 +225,18 @@ export function LocalAITab() {
                   <span className="small muted">{m.blurb} {String(m.sizeGB).replace(".", ",")} GB Download.</span></span>
               </button>
             ))}
-            {others.length > 0 && <div className="line"><span>Andere installierte Modelle</span>
-              <select value={others.some((m) => sameModel(m.name, ai.model)) ? ai.model : ""} onChange={(e) => choose(e.target.value)}>
-                <option value="">–</option>{others.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}</select></div>}
+            {others.length > 0 && <div className="small muted" style={{ fontWeight: 600, marginTop: 6 }}>Weitere installierte Modelle</div>}
+            {[...others].sort((a, b) => a.name.localeCompare(b.name)).map((m) => {
+              const v = verdictFor(m), q = qualityOf(benchOf(m.name)), note = notesOf(m).find((n) => n.level !== "good")?.text;
+              return (
+                <button key={m.name} className={`ai-model ${sameModel(ai.model, m.name) ? "sel" : ""}`} disabled={v === "unusable"} onClick={() => choose(m.name)}>
+                  <span className="radio" />
+                  <span><span className="ai-model-title">{m.name}
+                    {newModels.includes(m.name) && <Badge tone="accent">Neu</Badge>}<Badge tone={VERDICT_TONE[v]}>{VERDICT_LABELS[v]}</Badge>{q != null && <Badge>Qualität {q}</Badge>}</span>
+                    <span className="small muted">{[m.parameterSize, gb(m.sizeBytes), note].filter(Boolean).join(" · ")}</span></span>
+                </button>
+              );
+            })}
           </> : (status?.models.length ? <div className="line"><span>Modell</span>
             <select value={ai.model} onChange={(e) => choose(e.target.value)}>{!ai.model && <option value="">Bitte wählen</option>}{status.models.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}</select></div>
             : <div className="small muted">{reachable ? "In LM Studio ist noch kein Modell geladen." : "Sobald der Server läuft, erscheinen hier deine Modelle."}</div>)}
@@ -221,6 +265,23 @@ export function LocalAITab() {
             : `⚠ ${test.error ?? "Keine Antwort"}`}
             {test.ok && <div className="small muted">Fertig eingerichtet. Uni-Sheets wertet deine Unterlagen jetzt im Hintergrund aus; den Fortschritt siehst du unten.</div>}</div>}
         </div>
+
+        {reachable && candidates.length > 0 && <div className="group glass-card">
+          <h3>Modelle je Aufgabe</h3>
+          {newModels.length > 0 && <div className="line"><span>✦ Neu installiert: {newModels.join(", ")}</span>
+            <span className="row-l"><button className="btn small" disabled={bench.running} onClick={() => benchmark(newModels)}>Jetzt testen</button>
+              <button className="btn small" onClick={() => setNewModels([])} aria-label="Hinweis ausblenden">✕</button></span></div>}
+          <RolePicker label="Tagsüber" hint="Auswertung neuer Dateien im Hintergrund. Ein schnelles Modell hält den Rechner ruhig." value={ai.model} sameAs={null} models={candidates} recommended={recs.day} onChange={(v) => choose(v)} />
+          <RolePicker label="Nachtlauf" hint="Geplanter Durchlauf. Zeit spielt keine Rolle, hier darf das gründlichste Modell arbeiten." value={ai.nightModel} sameAs="Wie tagsüber" models={candidates} recommended={recs.night} onChange={(v) => setAI({ nightModel: v })} />
+          {!!ai.nightModel && !sameModel(ai.nightModel, ai.model) && <>
+            <div className="line"><span>Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern</span>
+              <input type="checkbox" checked={ai.schedule.upgradeToNightModel} onChange={(e) => setSchedule({ upgradeToNightModel: e.target.checked })} /></div>
+            {!ai.schedule.enabled && <div className="small muted">Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.</div>}
+          </>}
+          <RolePicker label="Chat und Erklärungen" hint="Fragen im Modul und „Erklären“. Hier zählt eine flüssige Antwort." value={ai.chatModel} sameAs="Wie tagsüber" models={candidates} recommended={recs.chat} onChange={(v) => setAI({ chatModel: v })} />
+          {!bench.results.length && <div className="small muted">Empfehlungen erscheinen, sobald du unten unter „Bestes Modell finden“ die Modelle verglichen hast.</div>}
+          <div className="small muted">Es ist immer nur ein Modell gleichzeitig im Arbeitsspeicher. Wechselt die Aufgabe, lädt {program} das andere Modell nach (einige Sekunden).</div>
+        </div>}
 
         <div className="group glass-card">
           <h3>Was die KI übernimmt</h3>
@@ -294,23 +355,30 @@ export function LocalAITab() {
 
         {reachable && candidates.length > 0 && <div className="group glass-card">
           <h3>Bestes Modell finden</h3>
-          <div className="small muted">Uni-Sheets gibt jedem installierten Modell dieselbe Probe-Unterlage (Text und ein Seitenbild mit Schaltplan) und bewertet Aufbau, Inhalt, exakte Formeln, Bildverständnis und Tempo. So siehst du auf deinem Rechner, welches Modell am besten passt.</div>
+          <div className="small muted">Uni-Sheets gibt jedem Modell dieselben Aufgaben: eine Probe-Unterlage mit Seitenbild auswerten, Fragen wie im Modul-Chat mit Quellen beantworten, bei fehlendem Stoff ehrlich bleiben und Lernkarten schreiben. Daraus ergibt sich, welches Modell tagsüber, nachts und im Chat am besten passt.</div>
           {bench.running ? <>
             <div className="line"><span>Teste {Math.min(bench.done + 1, bench.total)} von {bench.total}{bench.step ? `: ${bench.step}` : ""}</span><button className="btn small" onClick={() => void api.aiCancelBenchmark()}>Abbrechen</button></div>
             <div className="ai-bar"><div style={{ width: `${Math.round((bench.done / Math.max(1, bench.total)) * 100)}%` }} /></div>
-          </> : <div className="line"><span className="small muted">{candidates.length} Modell(e) · etwa {Math.max(1, candidates.length)} Minute(n)</span>
-            <button className="btn" disabled={!!pulling} onClick={() => void api.aiBenchmark(candidates)}>{bench.results.length ? "Erneut vergleichen" : "Modelle vergleichen"}</button></div>}
-          {[...bench.results].sort((a, b) => (b.score?.total ?? -1) - (a.score?.total ?? -1)).map((r) => <div className="line ai-installed" key={r.model}>
-            <span><span className="ai-model-title">{r.model}{best && sameModel(best.model, r.model) && <Badge tone="ok">Beste Wahl</Badge>}{sameModel(r.model, ai.model) && <Badge tone="accent">In Verwendung</Badge>}</span>
-              {r.score ? <>
-                <div className="ai-bar" style={{ width: 180 }}><div style={{ width: `${r.score.total}%` }} /></div>
-                <span className="small muted">{r.score.total} Punkte · Aufbau {r.score.structure}/25 · Inhalt {r.score.facts}/25 · Formeln {r.score.accuracy}/10 · Bild {r.vision ? `${r.score.image}/20` : "–"} · Tempo {r.score.speed}/20</span>
-                <span className="small muted">Probe in {sec(r.ms)}{r.tokensPerSecond ? ` · ${Math.round(r.tokensPerSecond)} Token/s` : ""}{r.loadMs != null ? ` · Laden ${sec(r.loadMs)}` : ""}</span>
-              </> : <span className="small warn-text">⚠ {r.error ?? "Kein Ergebnis"}</span>}</span>
-            {r.score && !sameModel(r.model, ai.model) && <button className="btn small" onClick={() => choose(r.model)}>Verwenden</button>}
-          </div>)}
-          {best && !sameModel(best.model, ai.model) && !bench.running && <div className="small">Tipp: „{best.model}“ schneidet auf deinem Rechner am besten ab.</div>}
-          <div className="small muted">Punkte: Aufbau 25, Inhalt 25, Formeln exakt 10, Bildverständnis 20, Tempo 20. Die Probe läuft mit deiner Feinabstimmung; die Hintergrund-Auswertung pausiert so lange. Andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.</div>
+          </> : <div className="line"><span className="small muted">{candidates.length} Modell(e) · etwa {candidates.length * 2} Minuten</span>
+            <span className="row-l">{!!bench.results.length && untested.length > 0 && <button className="btn" disabled={!!pulling} onClick={() => benchmark(untested)}>Nur neue testen ({untested.length})</button>}
+              <button className="btn" disabled={!!pulling} onClick={() => benchmark(candidates)}>{bench.results.length ? "Erneut vergleichen" : "Modelle vergleichen"}</button></span></div>}
+          {[...bench.results].sort((a, b) => dayScore(b) - dayScore(a)).map((r) => {
+            const q = qualityOf(r), rec = rolesFor(r.model, "rec"), use = rolesFor(r.model, "use");
+            return <div className="line ai-installed" key={r.model}>
+              <span><span className="ai-model-title">{r.model}{rec.map((x) => <Badge key={x} tone="ok">Empfohlen: {x}</Badge>)}{use.length > 0 && <Badge tone="accent">In Verwendung: {use.join(", ")}</Badge>}</span>
+                {r.score && q != null ? <>
+                  <span className="row-l"><span className="ai-bar" style={{ width: 180, display: "inline-block" }}><div style={{ width: `${q}%` }} /></span><b className="small">Qualität {q}</b><span className="small muted">Tempo {r.score.speed}/20</span></span>
+                  <span className="small muted">{[`Aufbau ${r.score.structure}/25`, `Inhalt ${r.score.facts}/25`, `Formeln ${r.score.accuracy}/10`, `Bild ${r.vision ? `${r.score.image}/20` : "–"}`,
+                    ...(r.tasks ? [`Antworten ${r.tasks.answer + r.tasks.citation}/15`, `Ehrlichkeit ${r.tasks.honesty}/10`, `Karten ${r.tasks.cards}/10`] : ["Fragen und Karten nicht getestet"])].join(" · ")}</span>
+                  <span className="small muted">{[`Auswertung ${sec(r.ms)}`, r.answerMs != null ? `Chat-Antwort ${sec(r.answerMs)}` : "", r.tokensPerSecond ? `${Math.round(r.tokensPerSecond)} Token/s` : "", r.loadMs != null ? `Laden ${sec(r.loadMs)}` : ""].filter(Boolean).join(" · ")}</span>
+                </> : <span className="small warn-text">⚠ {r.error ?? "Kein Ergebnis"}</span>}</span>
+              {r.score && <select className="small" value="" aria-label={`${r.model} verwenden für`} onChange={(e) => { if (e.target.value) useFor(e.target.value as AIRole, r.model); }}>
+                <option value="">Verwenden …</option><option value="background">Tagsüber (Hintergrund)</option><option value="night">Für den Nachtlauf</option><option value="chat">Für Chat und Erklärungen</option></select>}
+            </div>;
+          })}
+          {!bench.running && bench.results.length > 0 && !matchesRecs && <div className="line"><span className="small">💡 Empfehlung für deinen Rechner: tagsüber {recs.day ?? "–"}, nachts {recs.night ?? "–"}, Chat {recs.chat ?? "–"}.</span>
+            <button className="btn small" onClick={applyRecs}>Alle übernehmen</button></div>}
+          <div className="small muted">Qualität (0–100) aus Aufbau, Inhalt, exakten Formeln, Bildverständnis, Antworten mit Quellen, Ehrlichkeit und Lernkarten. Tempo zählt nur für die Empfehlung „tagsüber“ und „Chat“. Die Ergebnisse bleiben gespeichert. Die Hintergrund-Auswertung pausiert während des Vergleichs, andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.</div>
         </div>}
 
         {ai.provider === "ollama" && reachable && <div className="group glass-card">
@@ -324,7 +392,7 @@ export function LocalAITab() {
               <span className="ai-model-name"><Icon name="cube" size={16} /><span>
                 <span className="ai-model-title">{m.name}{sameModel(m.name, ai.model) && <Badge tone="accent">In Verwendung</Badge>}{mem != null && <Badge tone="ok">Im Arbeitsspeicher · {gb(mem)}</Badge>}</span>
                 <span className="small muted">{[m.parameterSize && `${m.parameterSize} Parameter`, m.quantization, gb(m.sizeBytes)].filter(Boolean).join(" · ")}</span>
-                <span className="ai-model-title"><Badge tone={VERDICT_TONE[verdict]}>{VERDICT_LABELS[verdict]}</Badge>{result?.score && <Badge>Vergleich: {result.score.total} Punkte</Badge>}</span>
+                <span className="ai-model-title"><Badge tone={VERDICT_TONE[verdict]}>{VERDICT_LABELS[verdict]}</Badge>{result?.score && <Badge>Qualität {qualityOf(result)}</Badge>}</span>
                 {notesOf(m).map((n, i) => <span key={i} className={`small ${n.level === "good" ? "muted" : n.level === "warn" ? "warn-text" : "bad-text"}`}>{n.level === "good" ? "✓" : n.level === "warn" ? "⚠" : "⊗"} {n.text}</span>)}</span></span>
               <span className="row-l">{busyModel === m.name ? <span className="spinner" /> : <>
                 {mem != null && <button className="btn small" title="Nimmt das Modell sofort aus dem Arbeitsspeicher." onClick={() => void unload(m.name)}>Freigeben</button>}
@@ -359,5 +427,25 @@ export function LocalAITab() {
 
       <div className="group glass-card"><div className="small muted">🔒 Uni-Sheets spricht nur mit dem KI-Programm auf diesem Rechner. Deine Unterlagen verlassen den Rechner nicht; nur das Modell selbst wird einmalig aus dem Internet geladen.</div></div>
     </>
+  );
+}
+
+/** Auswahl des Modells für eine Aufgabe, mit Empfehlung aus dem Vergleich. Spiegel: `RolePicker` in LocalAISettingsTab.swift. */
+function RolePicker({ label, hint, value, sameAs, models, recommended, onChange }: {
+  label: string; hint: string; value: string; sameAs: string | null; models: string[]; recommended?: string; onChange: (v: string) => void;
+}) {
+  const current = value ? models.find((m) => sameModel(m, value)) ?? value : "";
+  const choices = !value || models.some((m) => sameModel(m, value)) ? models : [...models, value];
+  return (
+    <div className="line"><span>{label}<div className="small muted">{hint}</div></span>
+      <span className="row-l">
+        <select value={current} onChange={(e) => onChange(e.target.value)} aria-label={label}>
+          {sameAs !== null && <option value="">{sameAs}</option>}
+          {sameAs === null && !value && <option value="">Bitte wählen</option>}
+          {choices.map((m) => <option key={m} value={m}>{m === recommended ? `${m} (empfohlen)` : m}</option>)}
+        </select>
+        {recommended && !sameModel(recommended, value || "") && <button className="btn small" title={`${recommended} übernehmen`} onClick={() => onChange(recommended)}>Empfehlung</button>}
+      </span>
+    </div>
   );
 }

@@ -7,6 +7,7 @@ import { makeGroups } from "../core/analysis/grouping";
 import { type ExamCandidate, candidates, confidentCandidate, isExamPlanName } from "../core/exam";
 import { INDEX_SCHEMA_VERSION, type AnalysisPhase, type DocumentFileType, type ExamDate, type IndexedDocument, type ModuleIndex, type ModuleMode, type ScannedItem } from "../core/types";
 import { analyzeFile, extract } from "./extraction-client";
+import type { DocumentChatContext } from "../core/localai";
 import type { JSONStore } from "./store";
 
 const IGNORED = new Set([".git", "node_modules", "__MACOSX", "$RECYCLE.BIN", "System Volume Information"]);
@@ -49,6 +50,8 @@ export interface AnalysisHost {
   aiNotes: boolean;
   /** Modul fertig analysiert (z. B. für die KI-Auswertung im Hintergrund). */
   onModuleDone?(moduleID: string): void;
+  /** Seitentexte der neu gelesenen Dateien für den Modul-Chat speichern (Datenordner, nicht Modulordner). */
+  saveChatContexts?(moduleID: string, contexts: Record<string, DocumentChatContext>, keep: Set<string>): void;
 }
 
 export class AnalysisService {
@@ -146,6 +149,7 @@ export class AnalysisService {
     const byPath = new Map((prev?.documents ?? []).map((d) => [d.relativePath, d]));
     const documents: IndexedDocument[] = [];
     const examLines: { lines: string[]; source: ExamDate["source"]; planFile: boolean }[] = [];
+    const chatContexts: Record<string, DocumentChatContext> = {};
     let done = 0;
     for (const f of files) {
       this.host.emitPhase(moduleID, { state: "running", completed: done, total: files.length, currentFile: f.rel.split("/").pop() });
@@ -155,6 +159,7 @@ export class AnalysisService {
         // Läuft im Analyse-Prozess (utilityProcess), damit der Hauptprozess frei bleibt.
         const r = await analyzeFile({ filePath: f.abs, type: f.type, build: { fileName: path.basename(f.rel), relativePath: f.rel, fileType: f.type, fingerprint: { size: f.size, modifiedAt: f.mtime }, documentID: old?.id, moduleName: mod.name } });
         documents.push(r.document);
+        chatContexts[f.rel] = { size: f.size, modifiedAt: f.mtime, passages: r.chatPages ?? [] };
         examLines.push({ lines: r.lines, source: f.type === "image" ? "extractedFromImage" : "extractedFromPDF", planFile: isExamPlanName(path.basename(f.rel)) });
       } catch (e: any) {
         // Fehlerhafte Dateien erscheinen ohne Themen (kein Endlos-Retry).
@@ -177,6 +182,7 @@ export class AnalysisService {
       documents, groups: [], examDate: exam, lastAnalyzedAt: new Date().toISOString(), ...(examScan ? { examScan } : {}) };
     idx.groups = makeGroups(documents, mode, prev?.groups ?? []);
     this.saveIndex(idx);
+    this.host.saveChatContexts?.(moduleID, chatContexts, new Set(documents.map((d) => d.relativePath)));
     this.host.emitIndex(moduleID);
   }
 }

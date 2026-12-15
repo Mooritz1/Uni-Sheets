@@ -16,9 +16,11 @@ export interface AISchedule {
   keepAwake: boolean;
   /** Beim nächsten Durchlauf einmal alles verwerfen und vollständig neu auswerten. */
   redoAllNext: boolean;
+  /** Mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachts damit nachbessern. */
+  upgradeToNightModel: boolean;
 }
 
-export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false });
+export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, upgradeToNightModel: true });
 
 export function normalizeSchedule(raw: unknown): AISchedule {
   const d = defaultSchedule();
@@ -26,7 +28,7 @@ export function normalizeSchedule(raw: unknown): AISchedule {
   const r = raw as Record<string, unknown>;
   const bool = (k: keyof AISchedule) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
   const min = (k: "startMinutes" | "endMinutes") => (typeof r[k] === "number" && isFinite(r[k] as number) ? Math.min(1439, Math.max(0, Math.round(r[k] as number))) : d[k]);
-  return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext") };
+  return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext"), upgradeToNightModel: bool("upgradeToNightModel") };
 }
 
 /** Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden). */

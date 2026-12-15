@@ -15,6 +15,8 @@ struct AISchedule: Codable, Equatable, Sendable {
     var keepAwake = true
     /// Beim nächsten Durchlauf einmal alles verwerfen und vollständig neu auswerten.
     var redoAllNext = false
+    /// Mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachts damit nachbessern.
+    var upgradeToNightModel = true
 
     init() {}
 
@@ -29,6 +31,7 @@ struct AISchedule: Codable, Equatable, Sendable {
         thorough = (try? c.decodeIfPresent(Bool.self, forKey: .thorough)) ?? d.thorough
         keepAwake = (try? c.decodeIfPresent(Bool.self, forKey: .keepAwake)) ?? d.keepAwake
         redoAllNext = (try? c.decodeIfPresent(Bool.self, forKey: .redoAllNext)) ?? d.redoAllNext
+        upgradeToNightModel = (try? c.decodeIfPresent(Bool.self, forKey: .upgradeToNightModel)) ?? d.upgradeToNightModel
     }
 
     /// Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden).

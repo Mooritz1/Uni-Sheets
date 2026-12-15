@@ -104,6 +104,29 @@ struct LocalAISettings: Codable, Sendable, Equatable {
     var thinking: Bool = false
     /// Geplanter Durchlauf (z. B. nachts).
     var schedule = AISchedule()
+    /// Modell für den geplanten Durchlauf (leer = wie `model`). Nachts darf es größer und langsamer sein.
+    var nightModel: String = ""
+    /// Modell für Chat und Erklärungen (leer = wie `model`). Hier zählt eine schnelle Antwort.
+    var chatModel: String = ""
+
+    /// Wofür ein Modell gerade arbeitet.
+    enum Role: Sendable { case background, night, chat }
+
+    /// Modell für eine Aufgabe (fällt auf das Standardmodell zurück).
+    func model(for role: Role) -> String {
+        switch role {
+        case .background: model
+        case .night: nightModel.isEmpty ? model : nightModel
+        case .chat: chatModel.isEmpty ? model : chatModel
+        }
+    }
+
+    /// Einstellungen mit dem Modell der Aufgabe (für `LocalAIClient`/`LocalAIEngine`).
+    func forRole(_ role: Role) -> LocalAISettings {
+        var copy = self
+        copy.model = model(for: role)
+        return copy
+    }
 
     /// Werte, die tatsächlich verwendet werden.
     var tuning: AITuning {
@@ -134,6 +157,8 @@ struct LocalAISettings: Codable, Sendable, Equatable {
         imagesPerCall = min(8, max(1, (try? c.decodeIfPresent(Int.self, forKey: .imagesPerCall)) ?? d.imagesPerCall))
         thinking = (try? c.decodeIfPresent(Bool.self, forKey: .thinking)) ?? d.thinking
         schedule = (try? c.decodeIfPresent(AISchedule.self, forKey: .schedule)) ?? d.schedule
+        nightModel = ((try? c.decodeIfPresent(String.self, forKey: .nightModel)) ?? nil)?.trimmingCharacters(in: .whitespaces) ?? ""
+        chatModel = ((try? c.decodeIfPresent(String.self, forKey: .chatModel)) ?? nil)?.trimmingCharacters(in: .whitespaces) ?? ""
     }
 
     /// Server-KI eingeschaltet und vollständig eingerichtet (Server + Modell)?

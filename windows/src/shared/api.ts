@@ -2,7 +2,7 @@ import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, M
 import type { FlashStore } from "../core/cards";
 import type { Handnote, ModuleAnnotations } from "../core/annotations";
 import type { StudyGuide } from "../core/studyguide";
-import type { AIStatus, BenchmarkResult, LocalAISettings, ModelInfo } from "../core/localai";
+import type { AIStatus, BenchmarkResult, LocalAISettings, ModelInfo, ModuleChatFile } from "../core/localai";
 import type { AIActivity, AICardResult } from "../main/ai-service";
 
 export type { AIActivity, AICardResult };
@@ -129,8 +129,19 @@ export interface Api {
   aiExplain(moduleID: string, topicID: string): Promise<string | null>;
   aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }): Promise<{ cards: AICardResult[]; errors: string[] }>;
   aiCancelCards(): Promise<void>;
+  /** Modul-Chat: gespeicherte Chats eines Moduls (Datenordner der App, nicht Modulordner). */
+  chatList(moduleID: string): Promise<{ file: ModuleChatFile; answering: boolean; preparing: boolean }>;
+  /** Frage stellen; die Antwort kommt Stück für Stück über das Ereignis `aiChat`. `chatID` null = neuer Chat. */
+  chatSend(moduleID: string, chatID: string | null, question: string, focus: ChatFocusDTO): Promise<{ chatID: string } | { error: string }>;
+  chatRetry(moduleID: string, chatID: string, focus: ChatFocusDTO): Promise<{ chatID: string } | { error: string }>;
+  chatStop(): Promise<void>;
+  /** `chatID` null = alle Chats des Moduls löschen. */
+  chatDelete(moduleID: string, chatID: string | null): Promise<void>;
   openExternal(url: string): Promise<void>;
 }
+
+/** Geöffnete Datei und Seite im Viewer; `onlyFocus` = nur in dieser Datei suchen. */
+export interface ChatFocusDTO { path?: string | null; page?: number | null; onlyFocus?: boolean }
 
 export type AppEvent =
   | { type: "graph"; graph: AppState["graph"] }
@@ -141,7 +152,8 @@ export type AppEvent =
   | { type: "cards" }
   | { type: "alert"; title: string; message: string }
   | { type: "ai"; activity: AIActivity }
-  | { type: "aiCards"; done: number; total: number; file?: string };
+  | { type: "aiCards"; done: number; total: number; file?: string }
+  | { type: "aiChat"; moduleID: string; file: ModuleChatFile; answering: boolean; status?: string; preparing?: boolean };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiModelInfos", "aiBenchmark", "aiCancelBenchmark", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiModelInfos", "aiBenchmark", "aiCancelBenchmark", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards", "chatList", "chatSend", "chatRetry", "chatStop", "chatDelete"];
 export type _Unused = ModuleEvent;

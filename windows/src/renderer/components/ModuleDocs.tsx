@@ -86,7 +86,7 @@ type SortMode = "auto" | "lectures" | "topics";
 let lastNavToken = 0; // jeder Sprung aus dem Lesezeichen-Tab wird nur einmal ausgeführt
 export interface DocsNav { path: string; page: number; token: number; handID?: string }
 
-export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { moduleID: string; index: ModuleIndex | null; annotations: AnnotationsHandle; nav?: DocsNav }) {
+export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocus }: { moduleID: string; index: ModuleIndex | null; annotations: AnnotationsHandle; nav?: DocsNav; onFocus?: (path: string | null, page: number) => void }) {
   const app = useApp();
   const ann = annotations;
   // Eigene Titel, ausgeblendete und angelegte Abschnitte – nur in der Anzeige, der Analyse-Index bleibt unberührt.
@@ -115,6 +115,8 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
   const doc = index?.documents.find((d) => d.id === docID) ?? null;
   const topic = doc && topicID ? doc.topics.flatMap(flattenTopic).find((t) => t.id === topicID) ?? null : null;
 
+  // Geöffnete Datei und Seite für den Modul-Chat („Geöffnete Datei“, Fragen zur aktuellen Seite).
+  useEffect(() => { onFocus?.(doc?.relativePath ?? null, page); }, [doc?.relativePath, page]); // eslint-disable-line
   useEffect(() => { if (index && !doc && index.documents.length) setDocID(sections(index)[0]?.documentIDs[0] ?? index.documents[0].id); }, [index]); // eslint-disable-line
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setShowCard((v) => !v); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
   useEffect(() => { app.updateSettings({ moduleShowsKeyPointCard: showCard }); }, [showCard]); // eslint-disable-line

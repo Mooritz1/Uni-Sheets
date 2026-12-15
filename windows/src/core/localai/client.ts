@@ -161,6 +161,79 @@ export class LocalAIClient {
     } finally { signal?.removeEventListener("abort", onAbort); }
   }
 
+  /**
+   * Antwort Stück für Stück (Ollama-Stream), für den Modul-Chat. OpenAI-kompatible Server: ganze Antwort auf einmal.
+   * `onDelta` bekommt jeweils den neuen Text.
+   */
+  async chatStream(req: ChatRequest, onDelta: (piece: string) => void, signal?: AbortSignal): Promise<ChatResult> {
+    const model = this.settings.model;
+    if (!model) throw new LocalAIError("Kein Modell gewählt", "model");
+    const t0 = Date.now();
+    if (this.settings.provider === "openai") {
+      const { text, tokens } = await this.chatOpenAI(model, req, signal);
+      onDelta(text);
+      const ms = Date.now() - t0;
+      return { text, outputTokens: tokens, tokensPerSecond: tokens != null ? tokens / Math.max(ms / 1000, 0.001) : undefined, ms };
+    }
+    const tuning = tuningOf(this.settings);
+    const caps = await this.capabilities(model);
+    const think = tuning.thinking && caps.includes("thinking");
+    const body = {
+      model, stream: true,
+      keep_alive: `${Math.max(0, this.settings.keepAliveMinutes)}m`,
+      messages: [{ role: "system", content: req.system }, { role: "user", content: req.prompt }],
+      options: { temperature: req.temperature ?? 0.2, num_ctx: req.contextTokens ?? tuning.contextTokens, ...(req.maxTokens ? { num_predict: think ? req.maxTokens * 3 : req.maxTokens } : {}) },
+      ...(caps.includes("thinking") ? { think } : {}),
+    };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new LocalAIError("Zeitüberschreitung des lokalen KI-Servers", "timeout")), this.timeoutMs);
+    const onAbort = () => ctrl.abort(new LocalAIError("Abgebrochen", "cancelled"));
+    signal?.addEventListener("abort", onAbort);
+    let text = "", count: number | undefined, nanos: number | undefined;
+    const handle = (line: string) => {
+      const j = parseLine(line.trim());
+      if (!j) return;
+      if (j.error) throw new LocalAIError(String(j.error), "server");
+      const piece = j.message?.content;
+      if (typeof piece === "string" && piece) { text += piece; onDelta(piece); }
+      if (j.done) { count = typeof j.eval_count === "number" ? j.eval_count : undefined; nanos = j.eval_duration; }
+    };
+    try {
+      const res = await this.fetchImpl(`${ollamaBase(this.settings.baseURL)}/api/chat`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        const raw = await res.text();
+        let msg = raw.slice(0, 300);
+        try { msg = JSON.parse(raw)?.error ?? msg; } catch { /* Klartext */ }
+        throw new LocalAIError(`Server meldet ${res.status}: ${msg}`, res.status === 404 ? "model" : "server");
+      }
+      const stream = res.body;
+      if (stream && typeof stream.getReader === "function") {
+        const reader = stream.getReader(); const dec = new TextDecoder(); let buf = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i: number;
+          while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+        }
+        if (buf.trim()) handle(buf);
+      } else {
+        for (const line of (await res.text()).split("\n")) handle(line);
+      }
+    } catch (e: any) {
+      if (e instanceof LocalAIError) throw e;
+      if (ctrl.signal.aborted) throw (ctrl.signal.reason instanceof LocalAIError ? ctrl.signal.reason : new LocalAIError("Abgebrochen", "cancelled"));
+      throw new LocalAIError(`Lokaler KI-Server nicht erreichbar (${e?.cause?.code ?? e?.message ?? e})`, "unreachable");
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    const tps = count != null && nanos && nanos > 0 ? count / (nanos / 1e9) : undefined;
+    return { text, outputTokens: count, tokensPerSecond: tps, ms: Date.now() - t0 };
+  }
+
   /** Eine Anfrage, Antwort als Text (bei Schema: JSON-Text). */
   async chat(req: ChatRequest, signal?: AbortSignal): Promise<string> {
     return (await this.chatDetailed(req, signal)).text;

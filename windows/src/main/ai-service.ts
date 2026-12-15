@@ -8,7 +8,8 @@ import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
   applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
   parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf, allowsRefinement,
-  BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark,
+  BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark, forRole,
+  BENCHMARK_CHAT_MODULE, BENCHMARK_ANSWER_QUESTION, BENCHMARK_HONESTY_QUESTION, benchmarkChatPrompt, chatSystemPrompt, scoreAnswer, scoreCards, scoreHonesty,
   type AICard, type AIStatus, type BenchmarkResult, type LocalAISettings, type ModelInfo, type NotesResult,
 } from "../core/localai";
 import { benchmarkSlideJPEG } from "./benchmark-slide";
@@ -41,6 +42,15 @@ export interface AIHost {
   analysisBusy(): boolean;
   currentModule(): string | null;
   log(level: "info" | "warn" | "error", msg: string): void;
+  /** Ergebnisse des Modell-Vergleichs speichern/laden (Datenordner, `Cache/model-benchmark.json`). */
+  saveBenchmark?(results: BenchmarkResult[]): void;
+  loadBenchmark?(): unknown;
+}
+
+/** Datei wurde tagsüber von einem anderen Modell ausgewertet als dem Nachtmodell. */
+export function needsNightUpgrade(doc: IndexedDocument, nightModel: string | null): boolean {
+  if (!nightModel || !doc.notes?.aiRefinedAt || !doc.notes.aiModel || doc.failed) return false;
+  return doc.notes.aiModel !== "Apple Intelligence" && !sameModel(doc.notes.aiModel, nightModel);
 }
 
 export interface AICardResult extends AICard { documentPath: string; documentTitle: string }
@@ -61,7 +71,18 @@ export class AIService {
   private cardsRunning = false;
   private failed = new Set<string>();
 
-  constructor(private host: AIHost) {}
+  constructor(private host: AIHost) {
+    const saved = host.loadBenchmark?.();
+    if (Array.isArray(saved)) this.activity.benchmark.results = saved.filter((r) => r && typeof r.model === "string");
+  }
+
+  /** Im geplanten Durchlauf mit eigenem Nachtmodell: Modell, auf das tagsüber ausgewertete Dateien gehoben werden. */
+  private get nightUpgradeModel(): string | null {
+    const s = this.host.settings();
+    if (this.activity.scheduledUntil === null || !s.schedule.upgradeToNightModel || !s.nightModel || sameModel(s.nightModel, s.model)) return null;
+    return s.nightModel;
+  }
+  private needsWork(d: IndexedDocument) { return needsAIRefinement(d) || needsNightUpgrade(d, this.nightUpgradeModel); }
 
   private client(s = this.host.settings()) { return new LocalAIClient(s); }
   private emit(patch: Partial<AIActivity>) { this.activity = { ...this.activity, ...patch }; this.host.emitActivity(this.activity); }
@@ -114,13 +135,17 @@ export class AIService {
     const ctrl = new AbortController(); this.benchAbort = ctrl;
     this.benchRunning = true;
     this.refineAbort?.abort();
-    const results: BenchmarkResult[] = [];
-    const update = (step?: string) => this.emit({ benchmark: { running: this.benchRunning, step, done: results.length, total: order.length, results: [...results] } });
+    // Ältere Ergebnisse anderer Modelle bleiben stehen; die verglichenen werden ersetzt.
+    const results: BenchmarkResult[] = this.activity.benchmark.results.filter((r) => !models.some((m) => sameModel(m, r.model)));
+    let done = 0;
+    const update = (step?: string) => this.emit({ benchmark: { running: this.benchRunning, step, done, total: order.length, results: [...results] } });
     try {
       for (const model of order) {
         if (ctrl.signal.aborted) break;
         update(model);
         results.push(await this.benchmarkOne(model, base, sameModel(model, base.model), ctrl.signal));
+        done++;
+        this.host.saveBenchmark?.(results);
       }
     } finally {
       this.benchRunning = false; this.benchAbort = null;
@@ -144,7 +169,19 @@ export class AIService {
         system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: BENCHMARK_TITLE, kind: "lecture", batch: benchmarkBatch(vision), part: 1, parts: 1, withOverview: true }),
         images, schema: NOTES_OVERVIEW_SCHEMA, maxTokens: 3000,
       }, signal);
-      result = { model, score: scoreBenchmark(r.text, r.ms / 1000, vision), ms: r.ms, loadMs: warm.ms, tokensPerSecond: r.tokensPerSecond, vision };
+      // Fragen wie im Modul-Chat: aus Auszügen antworten und belegen, bei fehlendem Stoff ehrlich bleiben; dazu Lernkarten.
+      const system = chatSystemPrompt(BENCHMARK_CHAT_MODULE);
+      const a = await c.chatDetailed({ system, prompt: benchmarkChatPrompt(BENCHMARK_ANSWER_QUESTION), maxTokens: 600, temperature: 0.3 }, signal);
+      const h = await c.chatDetailed({ system, prompt: benchmarkChatPrompt(BENCHMARK_HONESTY_QUESTION), maxTokens: 500, temperature: 0.3 }, signal);
+      const k = await c.chatDetailed({
+        system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle: BENCHMARK_CHAT_MODULE, documentTitle: BENCHMARK_TITLE, batch: benchmarkBatch(false), count: 4, existingFronts: [] }),
+        schema: CARDS_SCHEMA, maxTokens: 1500,
+      }, signal);
+      const ans = scoreAnswer(a.text);
+      result = {
+        model, score: scoreBenchmark(r.text, r.ms / 1000, vision), tasks: { ...ans, honesty: scoreHonesty(h.text), cards: scoreCards(k.text) }, answerMs: a.ms,
+        ms: r.ms, loadMs: warm.ms, tokensPerSecond: r.tokensPerSecond ?? a.tokensPerSecond, vision, testedAt: Date.now(),
+      };
     } catch (e: any) {
       result = { model, vision, error: e?.message ?? String(e) };
     }
@@ -237,7 +274,7 @@ export class AIService {
     const idx = this.host.loadIndex(moduleID);
     const mod = this.host.resolveModule(moduleID);
     if (!idx || !mod) return true;
-    const doc = idx.documents.find((d) => needsAIRefinement(d) && !this.failed.has(d.id));
+    const doc = idx.documents.find((d) => this.needsWork(d) && !this.failed.has(d.id));
     const prog = refinementProgress(idx.documents);
     if (!doc) return true;
     while ((this.host.analysisBusy() || this.cardsRunning || this.benchRunning) && !this.stopped) await new Promise((r) => setTimeout(r, 1500));
@@ -270,8 +307,9 @@ export class AIService {
   /** Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick. */
   async refineDocument(doc: IndexedDocument, moduleDir: string): Promise<IndexedDocument> {
     const configured = this.host.settings();
-    // Im geplanten Durchlauf auf Wunsch gründlich (Zeit spielt nachts keine Rolle).
-    const s: LocalAISettings = this.activity.scheduledUntil !== null && configured.schedule.thorough ? { ...configured, preset: "thorough" } : configured;
+    // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlich (Zeit spielt nachts keine Rolle).
+    const night = this.activity.scheduledUntil !== null;
+    const s: LocalAISettings = night ? { ...forRole(configured, "night"), ...(configured.schedule.thorough ? { preset: "thorough" as const } : {}) } : configured;
     const c = this.client(s);
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
@@ -318,7 +356,7 @@ export class AIService {
       if (!t) continue;
       if (t.aiExplanation) return t.aiExplanation;
       const end = Math.max(t.pageIndex, t.endPageIndex ?? t.pageIndex);
-      const c = this.client(s);
+      const c = this.client(forRole(s, "chat"));
       const caps = await c.capabilities();
       // Mit Bildverständnis gehen Seiten des Themas mit Abbildungen, Diagrammen oder Scans als Bild mit.
       const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));

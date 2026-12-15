@@ -3,7 +3,7 @@ import type { ExtractedDocument } from "../core/analysis/extracted";
 import type { DocumentFileType, IndexedDocument } from "../core/types";
 import { extract, renderForAI, type ExtractOptions } from "./extraction";
 import { plainText } from "../core/analysis/extracted";
-import { budgetFor, fillSections, planBatches, presetTuning, type AIBatch, type AITuning, type SectionSpec } from "../core/localai";
+import { budgetFor, buildChatPassages, fillSections, planBatches, presetTuning, type AIBatch, type AITuning, type ChatPassage, type SectionSpec } from "../core/localai";
 
 /**
  * Aufträge, die der Analyse-Prozess (`extraction-worker.ts`) ausführt. Dieselben Funktionen
@@ -12,7 +12,9 @@ import { budgetFor, fillSections, planBatches, presetTuning, type AIBatch, type 
 export type ExtractionJob =
   | { op: "extract"; filePath: string; type: DocumentFileType; opts?: ExtractOptions }
   | { op: "analyzeFile"; filePath: string; type: DocumentFileType; build: Omit<BuildInput, "extracted"> }
-  | { op: "aiSource"; filePath: string; type: DocumentFileType; sections: SectionSpec[]; vision: boolean; tuning?: AITuning };
+  | { op: "aiSource"; filePath: string; type: DocumentFileType; sections: SectionSpec[]; vision: boolean; tuning?: AITuning }
+  /** Seitentexte für den Modul-Chat nachholen (ohne Texterkennung, schnell). */
+  | { op: "chatPages"; filePath: string; type: DocumentFileType };
 
 /** Vorbereitete Aufrufe für die lokale KI: Abschnittstexte und (optional) Seitenbilder als Base64-JPEG. */
 export interface AISource { batches: AIBatch[]; images: Record<number, string>; pageCount: number; ocrText: string }
@@ -21,17 +23,24 @@ export interface AnalyzedFile {
   document: IndexedDocument;
   /** Alle Textzeilen, für die Suche nach dem Klausurtermin. */
   lines: string[];
+  /** Seitentexte für den Modul-Chat (gekürzt). */
+  chatPages: ChatPassage[];
 }
 
-export type JobResult<J extends ExtractionJob> = J extends { op: "extract" } ? ExtractedDocument : J extends { op: "aiSource" } ? AISource : AnalyzedFile;
+export type JobResult<J extends ExtractionJob> = J extends { op: "extract" } ? ExtractedDocument : J extends { op: "aiSource" } ? AISource : J extends { op: "chatPages" } ? ChatPassage[] : AnalyzedFile;
 
-export async function runJob(job: ExtractionJob): Promise<ExtractedDocument | AnalyzedFile | AISource> {
+export async function runJob(job: ExtractionJob): Promise<ExtractedDocument | AnalyzedFile | AISource | ChatPassage[]> {
   if (job.op === "extract") return extract(job.filePath, job.type, job.opts);
   if (job.op === "aiSource") return aiSource(job);
+  if (job.op === "chatPages") {
+    const ex = await extract(job.filePath, job.type, { ocr: false });
+    return buildChatPassages(ex.pages.map((p) => ({ index: p.index, text: plainText(p) })));
+  }
   const ex = await extract(job.filePath, job.type);
   return {
     document: buildDocument({ ...job.build, extracted: ex }),
     lines: ex.pages.flatMap((p) => p.lines.map((l) => l.text)),
+    chatPages: buildChatPassages(ex.pages.map((p) => ({ index: p.index, text: plainText(p) }))),
   };
 }
 

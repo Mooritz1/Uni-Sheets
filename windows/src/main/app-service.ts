@@ -20,6 +20,7 @@ import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { AIService } from "./ai-service";
+import { ChatService, type ChatFocus } from "./chat-service";
 import { allowsRefinement, scheduleTransition, windowEnd } from "../core/localai";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
@@ -55,6 +56,7 @@ export class AppService implements Omit<Api, never> {
   logs = new LogBuffer();
   analysis: AnalysisService;
   ai: AIService;
+  chat: ChatService;
   private currentModuleID: string | null = null;
   private watcher: FolderWatcher;
   private saveTimer: NodeJS.Timeout | null = null;
@@ -84,6 +86,14 @@ export class AppService implements Omit<Api, never> {
       log: (l, m) => this.logs.add(l, m),
       aiNotes: this.settings.aiNotesEnabled,
       onModuleDone: (id) => this.ai.schedule(id),
+      saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
+    });
+    this.chat = new ChatService(store, {
+      settings: () => this.settings.localAI,
+      resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
+      loadIndex: (id) => this.analysis.loadIndex(id),
+      emit: (moduleID, file, st) => this.emit({ type: "aiChat", moduleID, file, ...st }),
+      log: (l, m) => this.logs.add(l, m),
     });
     this.ai = new AIService({
       settings: () => this.settings.localAI,
@@ -95,6 +105,8 @@ export class AppService implements Omit<Api, never> {
       analysisBusy: () => this.analysis.isBusy(),
       currentModule: () => this.currentModuleID,
       log: (l, m) => this.logs.add(l, m),
+      saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
+      loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });
     // Bereits analysierte Module beim Start nachträglich auswerten (nur wenn die KI eingerichtet ist).
     setTimeout(() => this.ai.scheduleAll(this.linkedModuleIDs()), 8000).unref?.();
@@ -171,7 +183,7 @@ export class AppService implements Omit<Api, never> {
   }
   async removeBubble(id: string) {
     const removed = this.graph.remove(id);
-    for (const r of removed) { this.analysis.deleteIndex(r); this.store.delete(`Plans/${r}.json`); this.store.delete(`Progress/${r}.json`); }
+    for (const r of removed) { this.analysis.deleteIndex(r); this.store.delete(`Plans/${r}.json`); this.store.delete(`Progress/${r}.json`); this.chat.forget(r); }
     this.restartWatchers();
     this.pushGraph();
   }
@@ -477,6 +489,11 @@ export class AppService implements Omit<Api, never> {
     return this.ai.generateCards(moduleID, opts, (done, total, file) => this.emit({ type: "aiCards", done, total, file }));
   }
   async aiCancelCards() { this.ai.cancelCards(); }
+  async chatList(moduleID: string) { return { file: this.chat.list(moduleID), answering: false, preparing: false }; }
+  async chatSend(moduleID: string, chatID: string | null, question: string, focus: ChatFocus) { return this.chat.send(moduleID, chatID, question, focus ?? {}); }
+  async chatRetry(moduleID: string, chatID: string, focus: ChatFocus) { return this.chat.retry(moduleID, chatID, focus ?? {}); }
+  async chatStop() { this.chat.stop(); }
+  async chatDelete(moduleID: string, chatID: string | null) { this.chat.delete(moduleID, chatID); }
   async analyze(moduleID: string, full: boolean) { if (this.moduleNode(moduleID)) this.analysis.enqueue(moduleID, { full }); }
   async analyzeEverything() {
     const mods = Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link);
