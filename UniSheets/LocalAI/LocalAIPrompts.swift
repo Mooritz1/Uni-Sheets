@@ -1,0 +1,395 @@
+import Foundation
+
+/// Abschnitt einer Unterlage für die KI (Seiten 0-basiert). Spiegel: `AISection` in `prompts.ts`.
+struct AISection: Sendable, Equatable {
+    var title: String
+    var firstPage: Int
+    var lastPage: Int
+    var text: String
+    var topicID: UUID?
+}
+
+/// Ein Aufruf: Abschnitte plus Seiten, die als Bild mitgehen.
+struct AIBatch: Sendable, Equatable {
+    var sections: [AISection]
+    var imagePages: [Int]
+}
+
+struct AIBudget: Sendable {
+    var charsPerCall = 9_000
+    var charsPerSection = 3_200
+    var sectionsPerCall = 6
+    var imagesPerCall = 3
+}
+
+/// Seiten-Infos für die Bildauswahl.
+struct AIPageInfo: Sendable {
+    var index: Int
+    var chars: Int
+    var ocr: Bool
+}
+
+/// Prompts, Schemas und Auswertung der Antworten. Spiegel: `windows/src/core/localai/prompts.ts`.
+enum LocalAIPrompts {
+    static let system = """
+        Du bist ein sorgfältiger Tutor an einer Hochschule und erstellst Lernmaterial für Studierende zur Klausurvorbereitung.
+        Regeln:
+        - Schreibe auf Deutsch, sachlich, präzise und knapp. Fachbegriffe wie in den Unterlagen.
+        - Nutze ausschließlich die gelieferten Unterlagen (Text und Seitenbilder). Erfinde keine Fakten, Zahlen oder Formeln.
+        - Formeln in Klartext, z. B. U = R · I oder F = m · a.
+        - Keine Verweise wie „siehe Abbildung“, „Folie 12“ oder „im Skript“. Kein Markdown.
+        - Ignoriere Organisatorisches (Termine, Literaturlisten, Impressum, Folientitel ohne Inhalt).
+        - Antworte ausschließlich mit JSON im verlangten Format.
+        """
+
+    /// Wie `system`, aber für Fließtext-Antworten (Erklärungen).
+    static var systemPlain: String { system.replacingOccurrences(of: "\n- Antworte ausschließlich mit JSON im verlangten Format.", with: "") }
+
+    static func kindLabel(_ kind: DocumentKind) -> String {
+        switch kind {
+        case .lecture: "Vorlesung"
+        case .script: "Skript"
+        case .exercise: "Übungsblatt"
+        case .solution: "Lösung"
+        case .exam: "Altklausur"
+        case .organisational: "Organisatorisches"
+        case .other: "Unterlage"
+        }
+    }
+
+    static func clean(_ s: String) -> String {
+        s.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func pages(_ s: AISection) -> String {
+        "Seite \(s.firstPage + 1)" + (s.lastPage > s.firstPage ? "–\(s.lastPage + 1)" : "")
+    }
+
+    // MARK: Planung
+
+    /// Teilt Abschnitte in Aufrufe auf und wählt gescannte bzw. textarme Seiten als Bild.
+    static func planBatches(_ sections: [AISection], pages: [AIPageInfo], vision: Bool, budget: AIBudget = AIBudget()) -> [AIBatch] {
+        var batches: [AIBatch] = []
+        var current: [AISection] = []
+        var chars = 0
+        func flush() {
+            if !current.isEmpty { batches.append(AIBatch(sections: current, imagePages: [])) }
+            current = []; chars = 0
+        }
+        for s in sections {
+            var sec = s
+            sec.text = String(clean(s.text).prefix(budget.charsPerSection))
+            if !current.isEmpty && (chars + sec.text.count > budget.charsPerCall || current.count >= budget.sectionsPerCall) { flush() }
+            current.append(sec); chars += sec.text.count
+        }
+        flush()
+        guard vision else { return batches }
+        let info = Dictionary(pages.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        for i in batches.indices {
+            var seen = Set<Int>()
+            var candidates: [AIPageInfo] = []
+            for s in batches[i].sections where s.lastPage >= s.firstPage {
+                for p in s.firstPage...s.lastPage {
+                    if let page = info[p], page.ocr || page.chars < 350, seen.insert(p).inserted { candidates.append(page) }
+                }
+            }
+            batches[i].imagePages = candidates
+                .sorted { ($0.ocr ? 0 : 1, $0.chars) < ($1.ocr ? 0 : 1, $1.chars) }
+                .prefix(budget.imagesPerCall).map(\.index).sorted()
+        }
+        return batches
+    }
+
+    // MARK: Lernnotizen
+
+    static let notesSchema = """
+        {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}}},"required":["sections","terms"]}
+        """
+
+    static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int) -> String {
+        let secs = batch.sections.enumerated().map { i, s in
+            "[\(i + 1)] \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
+        }.joined(separator: "\n\n")
+        let imgs = batch.imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")) (in dieser Reihenfolge). Lies dort auch Diagramme, Tabellen, Formeln und Handschrift.\n"
+        return """
+            Unterlage: „\(documentTitle)“ (\(kindLabel(kind)))\(parts > 1 ? ", Teil \(part) von \(parts)" : "").
+            \(imgs)
+            Aufgabe für jeden Abschnitt [n]:
+            - "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
+            - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
+            Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
+
+            Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
+
+            Abschnitte:
+            \(secs)
+            """
+    }
+
+    static let overviewSchema = """
+        {"type":"object","properties":{"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["overview","examFocus"]}
+        """
+
+    static func overviewPrompt(documentTitle: String, kind: DocumentKind, summaries: [(title: String, summary: String)]) -> String {
+        let list = String(summaries.map { "- \($0.title): \($0.summary)" }.joined(separator: "\n").prefix(9_000))
+        return """
+            Unterlage: „\(documentTitle)“ (\(kindLabel(kind))).
+            Schreibe "overview": 4 bis 6 Sätze, worum es geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
+            Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
+
+            Format: {"overview":"…","examFocus":["…"]}
+
+            Themen-Kurzfassungen:
+            \(list)
+            """
+    }
+
+    // MARK: Bilder
+
+    static let imageSchema = """
+        {"type":"object","properties":{"title":{"type":"string"},"overview":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"}},"required":["term","explanation"]}}},"required":["title","overview","keyPoints","terms"]}
+        """
+
+    static func imagePrompt(fileTitle: String, ocrText: String) -> String {
+        let ocr = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return """
+            Das Bild „\(fileTitle)“ stammt aus Uni-Unterlagen (z. B. Foto eines Tafelbilds, Screenshot, Scan, Diagramm).
+            \(ocr.isEmpty ? "" : "Automatisch erkannter Text (kann Fehler enthalten):\n\(ocr.prefix(3_000))\n")
+            Erstelle:
+            - "title": kurzer, aussagekräftiger Titel (höchstens 60 Zeichen).
+            - "overview": 2 bis 5 Sätze, was das Bild zeigt und was man daraus lernen soll (Diagramme, Formeln, Tabellen erklären).
+            - "keyPoints": 2 bis 6 prüfungsrelevante Stichpunkte (je höchstens 160 Zeichen).
+            - "terms": wichtige Fachbegriffe mit Erklärung (höchstens 6, sonst leer).
+
+            Format: {"title":"…","overview":"…","keyPoints":["…"],"terms":[{"term":"…","explanation":"…"}]}
+            """
+    }
+
+    // MARK: Erklärung
+
+    static func explanationPrompt(topicTitle: String, keyPoints: [String], sourceText: String) -> String {
+        """
+        Erkläre das Vorlesungsthema „\(topicTitle)“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
+        Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.
+
+        Stichpunkte:
+        \(keyPoints.isEmpty ? "- (keine)" : keyPoints.map { "- \($0)" }.joined(separator: "\n"))
+
+        Quelltext (Auszug):
+        \(clean(sourceText).prefix(7_000))
+        """
+    }
+
+    // MARK: Lernkarten
+
+    static let cardsSchema = """
+        {"type":"object","properties":{"format":{"type":"string"},"cards":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["basic","reversed","cloze"]},"front":{"type":"string"},"back":{"type":"string"},"text":{"type":"string"},"extra":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"page":{"type":"integer"}},"required":["type"]}}},"required":["cards"]}
+        """
+
+    static func cardsPrompt(moduleTitle: String, documentTitle: String, batch: AIBatch, count: Int, focus: String?, existingFronts: [String]) -> String {
+        let secs = batch.sections.map { s in
+            "### \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
+        }.joined(separator: "\n\n")
+        let imgs = batch.imagePages.isEmpty ? "" : "Beigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")).\n"
+        let focusLine = focus.map { $0.isEmpty ? "" : "Schwerpunkt: \($0)\n" } ?? ""
+        let avoid = existingFronts.isEmpty ? "" : "\nDiese Fragen gibt es schon (nicht wiederholen):\n\(existingFronts.prefix(40).map { "- \($0)" }.joined(separator: "\n"))\n"
+        return """
+            Modul: „\(moduleTitle)“, Unterlage: „\(documentTitle)“.
+            \(imgs)\(focusLine)
+            Erstelle etwa \(count) hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
+            - Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
+            - Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.
+            - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "text").
+            - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
+            \(avoid)
+            Format: {"format":"\(CardIO.aiFormat)","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","text":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","tags":["Thema"],"page":5}]}
+
+            Inhalt:
+            \(secs)
+            """
+    }
+
+    // MARK: Antworten auswerten
+
+    /// Erstes JSON-Objekt einer Antwort (Markdown-Zäune, Text drumherum, abgeschnittene Antworten).
+    static func extractJSON(_ text: String) -> Any? {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = body.range(of: #"```(?:json)?\s*([\s\S]*?)(```|$)"#, options: [.regularExpression, .caseInsensitive]) {
+            let inner = String(body[r]).replacingOccurrences(of: #"^```(?:json)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: "```", with: "")
+            if inner.contains("{") { body = inner.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        guard let start = body.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
+        let tail = String(body[start...])
+        if let end = tail.lastIndex(where: { $0 == "}" || $0 == "]" }),
+           let obj = try? JSONSerialization.jsonObject(with: Data(tail[...end].utf8)) {
+            return obj
+        }
+        return repairTruncated(tail)
+    }
+
+    /// Rettet eine abgeschnittene JSON-Antwort: offene Zeichenkette und Klammern schließen, notfalls kürzen.
+    static func repairTruncated(_ s: String) -> Any? {
+        let chars = Array(s)
+        var cut = chars.count
+        var attempts = 0
+        while cut > 0, attempts < 200 {
+            attempts += 1
+            let part = chars[0..<cut]
+            var stack: [Character] = []
+            var inString = false, escaped = false
+            for ch in part {
+                if inString {
+                    if escaped { escaped = false } else if ch == "\\" { escaped = true } else if ch == "\"" { inString = false }
+                    continue
+                }
+                switch ch {
+                case "\"": inString = true
+                case "{", "[": stack.append(ch)
+                case "}", "]": _ = stack.popLast()
+                default: break
+                }
+            }
+            let closing = String(stack.reversed().map { $0 == "{" ? "}" : "]" })
+            let candidate = String(part) + (inString ? "\"" : "") + closing
+            if let obj = try? JSONSerialization.jsonObject(with: Data(candidate.utf8)) { return obj }
+            guard let comma = part.lastIndex(of: ","), comma > 0 else { return nil }
+            cut = comma
+        }
+        return nil
+    }
+
+    private static func str(_ v: Any?) -> String {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private static func int(_ v: Any?) -> Int? {
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(s.trimmingCharacters(in: .whitespaces)) }
+        return nil
+    }
+
+    /// Entfernt Markdown und Aufzählungszeichen, kürzt auf `max` Zeichen (an Wortgrenze).
+    static func tidy(_ s: String, max: Int = 1_200) -> String {
+        var t = s.replacingOccurrences(of: #"\*\*|__|`"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^\s*(#+|[-*•–]|\d+[.)])\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.count > max {
+            let prefix = String(t.prefix(max))
+            if let space = prefix.lastIndex(of: " "), prefix.distance(from: prefix.startIndex, to: space) > Int(Double(max) * 0.6) {
+                t = String(prefix[..<space]).trimmingCharacters(in: .whitespaces) + " …"
+            } else {
+                t = prefix + " …"
+            }
+        }
+        return t
+    }
+
+    struct NotesResult: Sendable, Equatable {
+        var summaries: [String?]
+        var keyPoints: [(text: String, pageIndex: Int)]
+        var terms: [(term: String, explanation: String, pageIndex: Int)]
+
+        static func == (a: NotesResult, b: NotesResult) -> Bool {
+            a.summaries == b.summaries && a.keyPoints.map(\.text) == b.keyPoints.map(\.text) && a.keyPoints.map(\.pageIndex) == b.keyPoints.map(\.pageIndex)
+                && a.terms.map(\.term) == b.terms.map(\.term)
+        }
+    }
+
+    static func parseNotes(_ text: String, batch: AIBatch) -> NotesResult {
+        var out = NotesResult(summaries: Array(repeating: nil, count: batch.sections.count), keyPoints: [], terms: [])
+        guard let j = extractJSON(text) as? [String: Any] else { return out }
+        for (i, s) in ((j["sections"] as? [[String: Any]]) ?? []).enumerated() {
+            var n = i
+            if let k = int(s["n"]), k >= 1, k <= batch.sections.count { n = k - 1 }
+            guard n < batch.sections.count else { continue }
+            let sec = batch.sections[n]
+            let summary = tidy(str(s["summary"]), max: 900)
+            if summary.count >= 20, out.summaries[n] == nil { out.summaries[n] = summary }
+            for k in ((s["keyPoints"] as? [Any]) ?? []).prefix(8) {
+                let t = tidy(str(k), max: 220)
+                if t.count >= 8 { out.keyPoints.append((t, sec.firstPage)) }
+            }
+        }
+        let first = batch.sections.first?.firstPage ?? 0
+        let last = batch.sections.last?.lastPage ?? first
+        for t in ((j["terms"] as? [[String: Any]]) ?? []).prefix(12) {
+            var term = tidy(str(t["term"]), max: 80)
+            while let c = term.last, c == ":" || c == "：" { term.removeLast() }
+            let explanation = tidy(str(t["explanation"]), max: 400)
+            guard term.count >= 2, explanation.count >= 12, explanation.lowercased() != term.lowercased() else { continue }
+            var page = first
+            if let p = int(t["page"]), p - 1 >= first, p - 1 <= last { page = p - 1 }
+            out.terms.append((term, explanation, page))
+        }
+        return out
+    }
+
+    static func parseOverview(_ text: String) -> (overview: String?, examFocus: [String]) {
+        guard let j = extractJSON(text) as? [String: Any] else {
+            let t = tidy(text, max: 1_400)
+            return (t.count >= 40 && !t.contains("{") ? t : nil, [])
+        }
+        let overview = tidy(str(j["overview"]), max: 1_400)
+        let focus = ((j["examFocus"] as? [Any]) ?? []).map { tidy(str($0), max: 200) }.filter { $0.count >= 8 }.prefix(8)
+        return (overview.count >= 40 ? overview : nil, Array(focus))
+    }
+
+    static func parseImage(_ text: String) -> (title: String?, overview: String?, keyPoints: [String], terms: [(term: String, explanation: String)]) {
+        let j = (extractJSON(text) as? [String: Any]) ?? [:]
+        let title = tidy(str(j["title"]), max: 80)
+        let overview = tidy(str(j["overview"]), max: 1_200)
+        let kps = ((j["keyPoints"] as? [Any]) ?? []).map { tidy(str($0), max: 220) }.filter { $0.count >= 8 }.prefix(8)
+        let terms = ((j["terms"] as? [[String: Any]]) ?? []).map { (tidy(str($0["term"]), max: 80), tidy(str($0["explanation"]), max: 400)) }
+            .filter { $0.0.count >= 2 && $0.1.count >= 12 }.prefix(8)
+        return (title.count >= 3 ? title : nil, overview.count >= 20 ? overview : nil, Array(kps), terms.map { (term: $0.0, explanation: $0.1) })
+    }
+
+    /// Karte aus einer KI-Antwort samt Seite.
+    struct AICard: Sendable, Equatable {
+        var type: FlashCardType
+        var front: String
+        var back: String
+        var extra: String?
+        var tags: [String]
+        var pageIndex: Int
+    }
+
+    static func parseCards(_ text: String, batch: AIBatch) -> [AICard] {
+        let j = extractJSON(text)
+        let list = (j as? [[String: Any]]) ?? ((j as? [String: Any])?["cards"] as? [[String: Any]]) ?? []
+        let first = batch.sections.first?.firstPage ?? 0
+        let last = batch.sections.last?.lastPage ?? first
+        var out: [AICard] = []
+        for c in list {
+            let type = str(c["type"]).lowercased()
+            var page = first
+            if let p = int(c["page"]), p - 1 >= first, p - 1 <= last { page = p - 1 }
+            let rawTags: [String] = (c["tags"] as? [Any])?.map { str($0) } ?? (c["tags"] as? String).map { [$0] } ?? []
+            let tags = Array(rawTags.flatMap(FlashStore.parseTags).prefix(3))
+            let extraText = tidy(str(c["extra"]), max: 300)
+            let extra = extraText.isEmpty ? nil : extraText
+            var clozeText = str(c["text"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if clozeText.isEmpty, type == "cloze" { clozeText = str(c["front"]).trimmingCharacters(in: .whitespacesAndNewlines) }
+            if type == "cloze" || clozeText.range(of: #"\{\{c\d+::"#, options: .regularExpression) != nil {
+                if !Cloze.numbers(clozeText).isEmpty {
+                    let collapsed = clozeText.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                    out.append(AICard(type: .cloze, front: collapsed, back: "", extra: extra, tags: tags, pageIndex: page))
+                }
+                continue
+            }
+            let front = tidy(str(c["front"] ?? c["question"] ?? c["frage"]), max: 300)
+            let back = tidy(str(c["back"] ?? c["answer"] ?? c["antwort"]), max: 600)
+            if front.count >= 6, back.count >= 2, front.lowercased() != back.lowercased() {
+                out.append(AICard(type: type == "reversed" ? .reversed : .basic, front: front, back: back, extra: extra, tags: tags, pageIndex: page))
+            }
+        }
+        return out
+    }
+}

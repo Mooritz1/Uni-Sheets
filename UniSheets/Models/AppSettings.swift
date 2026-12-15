@@ -121,6 +121,11 @@ struct AppSettings: Codable, Sendable, Equatable {
     var moduleCardFraction: Double = 0.4
     /// Modul-Viewer: Breite der linken Seitenleiste in pt.
     var moduleSidebarWidth: Double = 290
+    /// Optionale KI: Apple Intelligence oder ein lokaler Server (Ollama, LM Studio). Ersetzt die beiden alten
+    /// Schalter `aiNotesEnabled` (→ `localAI.notes`) und `useLocalAIIfAvailable` (→ `localAI.explanations`).
+    var localAI = LocalAISettings()
+    /// Zuletzt geöffneter Tab der Einstellungen.
+    var settingsTab: String?
 
     init() {}
 
@@ -150,5 +155,13 @@ struct AppSettings: Codable, Sendable, Equatable {
         moduleShowsKeyPointCard = try c.decodeIfPresent(Bool.self, forKey: .moduleShowsKeyPointCard) ?? d.moduleShowsKeyPointCard
         moduleCardFraction = try c.decodeIfPresent(Double.self, forKey: .moduleCardFraction) ?? d.moduleCardFraction
         moduleSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .moduleSidebarWidth) ?? d.moduleSidebarWidth
+        if let ai = try? c.decodeIfPresent(LocalAISettings.self, forKey: .localAI) {
+            localAI = ai
+        } else {
+            // Ältere Einstellungen: bisherige Schalter übernehmen.
+            localAI.notes = aiNotesEnabled
+            localAI.explanations = useLocalAIIfAvailable
+        }
+        settingsTab = try? c.decodeIfPresent(String.self, forKey: .settingsTab)
     }
 }

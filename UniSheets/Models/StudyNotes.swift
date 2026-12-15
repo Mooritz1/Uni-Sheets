@@ -119,6 +119,12 @@ struct DocumentNotes: Codable, Sendable, Hashable {
     var aiOverview: String? = nil
     /// Zeitpunkt der KI-Verfeinerung (verhindert Wiederholung).
     var aiRefinedAt: Date? = nil
+    /// Lokale KI (optional): prüfungsrelevante Stichpunkte, Begriffe und Klausur-Schwerpunkte. Ergänzen die Analyse.
+    var aiKeyPoints: [KeyPoint]? = nil
+    var aiTerms: [DefinitionEntry]? = nil
+    var aiExamFocus: [String]? = nil
+    /// Modell, das die KI-Notizen erzeugt hat („qwen3.5:4b“, „Apple Intelligence“).
+    var aiModel: String? = nil
 
     static let empty = DocumentNotes(overview: "", digests: [], importantPoints: [], definitions: [], formulas: [],
                                      tasks: [], examHints: [])

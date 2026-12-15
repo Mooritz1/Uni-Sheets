@@ -28,6 +28,10 @@ final class AnalysisCoordinator {
 
     /// Fortschritt des optionalen KI-Feinschliffs je Modul (erledigte / alle Dateien).
     private(set) var refinement: [UUID: (done: Int, total: Int)] = [:]
+    /// Datei, die die KI gerade auswertet (für die Anzeige).
+    private(set) var refiningFile: String?
+    /// Letzter Fehler der lokalen KI (Server aus, Modell fehlt). `nil` = alles in Ordnung.
+    private(set) var aiLastError: String?
 
     var isWorking: Bool { !phases.values.allSatisfy { if case .failed = $0 { true } else { false } } }
 
@@ -152,6 +156,10 @@ final class AnalysisCoordinator {
                 }
             }
             self?.worker = nil
+            self?.refiningFile = nil
+            if let settings = self?.model?.settings.localAI, settings.isServerConfigured {
+                await LocalAIClient(settings: settings).unload()
+            }
         }
     }
 
@@ -318,7 +326,42 @@ final class AnalysisCoordinator {
     // MARK: KI-Feinschliff der Lernnotizen (optional)
 
     private var refinementEnabled: Bool {
-        model?.settings.aiNotesEnabled == true && LocalAIAvailability.isFoundationModelsAvailable
+        guard let ai = model?.settings.localAI, ai.notes else { return false }
+        switch ai.provider {
+        case .off: return false
+        case .apple: return LocalAIAvailability.isFoundationModelsAvailable
+        case .ollama, .openAI: return ai.isServerConfigured
+        }
+    }
+
+    private var usesServerAI: Bool { model?.settings.localAI.provider.usesServer == true }
+
+    /// Nach Änderungen an der KI-Einstellung: alle verknüpften Module (erneut) zur Auswertung vormerken.
+    func scheduleAllRefinements() {
+        guard let model else { return }
+        aiLastError = nil
+        failedRefinements.removeAll()
+        for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
+            Task { await self.loadIndex(for: node.id); self.scheduleRefinement(node.id) }
+        }
+    }
+
+    /// Verwirft die KI-Ergebnisse eines Moduls (oder aller) und wertet neu aus, z. B. nach einem Modellwechsel.
+    func redoRefinement(_ moduleID: UUID?) async {
+        guard let model else { return }
+        let ids = moduleID.map { [$0] } ?? model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }.map(\.id)
+        for id in ids {
+            guard await loadIndex(for: id) != nil else { continue }
+            _ = try? await mutateIndex(id) { index in index.documents = index.documents.map(LocalAIRefinement.clear) }
+        }
+        scheduleAllRefinements()
+    }
+
+    /// Hält die KI-Auswertung an (bis zur nächsten Einstellungsänderung oder „Jetzt auswerten“).
+    func stopRefinement() {
+        refineModules.removeAll()
+        refinement = [:]
+        refiningFile = nil
     }
 
     private func scheduleRefinement(_ moduleID: UUID) {
@@ -339,10 +382,18 @@ final class AnalysisCoordinator {
         }
         while let moduleID = refineModules.first {
             let documents = indexes[moduleID]?.documents ?? []
-            let candidates = documents.filter { Self.needsRefinement($0) && !failedRefinements.contains($0.id) }
+            let server = usesServerAI
+            let candidates = documents.filter {
+                (server ? LocalAIRefinement.needsRefinement($0) : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
+            }
             if let next = candidates.first {
-                let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
-                refinement[moduleID] = (done: total - candidates.count, total: total)
+                if server {
+                    let p = LocalAIRefinement.progress(documents)
+                    refinement[moduleID] = (done: p.done, total: p.total)
+                } else {
+                    let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
+                    refinement[moduleID] = (done: total - candidates.count, total: total)
+                }
                 return (moduleID, next.id)
             }
             refineModules.removeFirst()
@@ -356,8 +407,43 @@ final class AnalysisCoordinator {
         return !document.topics.isEmpty && !notes.digests.isEmpty
     }
 
+    /// Wertet eine Datei mit dem lokalen KI-Server aus (Ollama / LM Studio): Kurzfassungen, Stichpunkte,
+    /// Begriffe, Klausur-Schwerpunkte, Überblick – mit Seitenbildern für Scans und Grafiken.
+    private func refineWithServer(moduleID: UUID, documentID: UUID) async {
+        guard let model, let document = indexes[moduleID]?.documents.first(where: { $0.id == documentID }),
+              let moduleURL = model.resolveURL(for: moduleID) else {
+            failedRefinements.insert(documentID)
+            return
+        }
+        let engine = LocalAIEngine(settings: model.settings.localAI)
+        let access = SecurityScopedAccess(moduleURL)
+        refiningFile = LocalAIEngine.title(of: document)
+        do {
+            let updated = try await engine.refine(document, fileURL: access.url.appending(path: document.relativePath))
+            withExtendedLifetime(access) {}
+            _ = try await mutateIndex(moduleID) { index in
+                guard let d = index.documents.firstIndex(where: { $0.id == documentID }),
+                      index.documents[d].fingerprint == document.fingerprint else { return }
+                index.documents[d] = updated
+            }
+            aiLastError = nil
+        } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
+            // Server aus oder Modell fehlt: nicht jede Datei einzeln scheitern lassen, sondern anhalten.
+            if error.kind != .cancelled { aiLastError = error.message }
+            logger.notice("Lokale KI angehalten: \(error.message, privacy: .public)")
+            stopRefinement()
+        } catch {
+            failedRefinements.insert(documentID)
+            logger.notice("KI-Auswertung übersprungen: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     /// Formuliert Themen-Kurzfassungen und den Überblick einer Datei mit dem lokalen Sprachmodell.
     private func refine(moduleID: UUID, documentID: UUID) async {
+        if usesServerAI {
+            await refineWithServer(moduleID: moduleID, documentID: documentID)
+            return
+        }
         guard let model, let writer = LocalAINoteWriterFactory.make(),
               let document = indexes[moduleID]?.documents.first(where: { $0.id == documentID }),
               let notes = document.notes, let moduleURL = model.resolveURL(for: moduleID) else {
@@ -394,7 +480,10 @@ final class AnalysisCoordinator {
                       index.documents[d].fingerprint == document.fingerprint else { return }
                 index.documents[d].notes?.digests = digests
                 if let overview, overview.count >= 40 { index.documents[d].notes?.aiOverview = overview }
-                if finished { index.documents[d].notes?.aiRefinedAt = Date() }
+                if finished {
+                    index.documents[d].notes?.aiRefinedAt = Date()
+                    index.documents[d].notes?.aiModel = "Apple Intelligence"
+                }
             }
         } catch {
             failedRefinements.insert(documentID)
@@ -403,11 +492,38 @@ final class AnalysisCoordinator {
 
     // MARK: Optionaler KI-Hook
 
+    private func serverExplanation(for topicID: UUID, in moduleID: UUID, settings: LocalAISettings) async -> String? {
+        guard settings.isServerConfigured, let model, let index = await loadIndex(for: moduleID),
+              let found = index.topic(withID: topicID) else { return nil }
+        let (topic, document) = found
+        if let cached = topic.aiExplanation { return cached }
+        guard let moduleURL = model.resolveURL(for: moduleID) else { return nil }
+        let access = SecurityScopedAccess(moduleURL)
+        let fileURL = access.url.appending(path: document.relativePath)
+        let pages = topic.pageIndex...max(topic.pageIndex, topic.endPageIndex ?? topic.pageIndex)
+        let type = document.fileType
+        let source = await Task.detached(priority: .userInitiated) { SourceText.load(fileURL, type: type, pages: pages) }.value
+        withExtendedLifetime(access) {}
+        do {
+            let text = try await LocalAIEngine(settings: settings).explain(topic: topic, sourceText: source)
+            guard text.count >= 20 else { return nil }
+            _ = try await mutateIndex(moduleID) { $0.updateTopic(topicID) { $0.aiExplanation = text } }
+            return text
+        } catch {
+            aiLastError = (error as? LocalAIError)?.message
+            logger.notice("KI-Erklärung nicht möglich: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
     /// Erklärung zu einem Thema vom lokalen Sprachmodell – nur wenn in den Einstellungen aktiviert
     /// und auf dem Mac verfügbar. Ergebnis wird im Index gespeichert. Ohne KI: `nil`
     /// (die Stichpunkt-Karte nutzt dann die deterministische Zusammenfassung).
     func aiExplanation(for topicID: UUID, in moduleID: UUID) async -> String? {
-        guard let model, model.settings.useLocalAIIfAvailable,
+        guard let model, model.settings.localAI.explanations else { return nil }
+        let ai = model.settings.localAI
+        if ai.provider.usesServer { return await serverExplanation(for: topicID, in: moduleID, settings: ai) }
+        guard ai.provider == .apple,
               let summarizer = LocalAISummarizerFactory.make(),
               let index = await loadIndex(for: moduleID),
               let found = index.topic(withID: topicID) else { return nil }
@@ -430,6 +546,18 @@ final class AnalysisCoordinator {
         } catch {
             logger.notice("KI-Erklärung nicht möglich: \(error.localizedDescription, privacy: .public)")
             return nil
+        }
+    }
+}
+
+extension AnalysisCoordinator {
+    /// Ist für Erklärungen auf Abruf eine KI eingerichtet?
+    var explanationsAvailable: Bool {
+        guard let ai = model?.settings.localAI, ai.explanations else { return false }
+        switch ai.provider {
+        case .off: return false
+        case .apple: return LocalAIAvailability.isFoundationModelsAvailable
+        case .ollama, .openAI: return ai.isServerConfigured
         }
     }
 }
