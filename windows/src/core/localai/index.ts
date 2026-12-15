@@ -5,5 +5,6 @@ export * from "./refine";
 export * from "./cards";
 export * from "./benchmark";
 export * from "./schedule";
+export * from "./memory-relief";
 export * from "./chat";
 export * from "./knowledge";

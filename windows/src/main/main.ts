@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, nativeImage, Notification, dialog, ipcMain, net, powerSaveBlocker, protocol, shell, Menu } from "electron";
+import { app, BrowserWindow, Tray, nativeImage, Notification, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, shell, Menu } from "electron";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -56,6 +56,7 @@ const platform: Platform = {
   },
   desktopNotification(title, body) { if (Notification.isSupported()) { const n = new Notification({ title, body, silent: false }); n.on("click", () => { win?.show(); win?.focus(); }); n.show(); } },
   notify(title, message) { void dialog.showMessageBox(win!, { type: "info", title, message }); },
+  idleSeconds() { return powerMonitor.getSystemIdleTime(); },
   keepAwake(on) {
     // Geplanter KI-Durchlauf: Ruhezustand verhindern, solange noch Dateien ausgewertet werden (Bildschirm darf aus).
     if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start("prevent-app-suspension");

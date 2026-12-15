@@ -43,6 +43,7 @@ struct LocalAISettingsTab: View {
                 if ai.provider.usesServer { tuningSection }
                 runSection
                 scheduleSection
+                if ai.provider == .ollama, ai.schedule.enabled { MemoryReliefSection() }
             }
             if ai.provider.usesServer, setup.reachable { compareSection }
             if ai.provider == .ollama, setup.reachable {

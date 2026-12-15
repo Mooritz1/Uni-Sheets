@@ -67,6 +67,8 @@ final class AppModel {
     let analysis: AnalysisCoordinator
     /// Geplanter KI-Durchlauf (z. B. nachts).
     @ObservationIgnored private var scheduler: AIScheduler?
+    /// Speicher-Freimachen für den Nachtlauf (Protokoll und beendete Apps), erst nach `load()` vorhanden.
+    var memoryRelief: MemoryReliefRunner? { scheduler?.relief }
     /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
     let study: StudyController
     /// Eigene Titel, Lesezeichen, Markierungen, Kommentare und Mitschriften je Modul.

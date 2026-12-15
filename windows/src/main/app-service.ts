@@ -22,7 +22,8 @@ import { AnalysisService } from "./analysis-service";
 import { AIService } from "./ai-service";
 import { KnowledgeStore } from "./knowledge-store";
 import { ChatService, type ChatFocus } from "./chat-service";
-import { allowsRefinement, scheduleTransition, windowEnd } from "../core/localai";
+import { allowsRefinement, offerable, scheduleTransition, windowEnd, LocalAIClient, type RunningApp, type ClosedApp } from "../core/localai";
+import { FileReliefStore, MemoryReliefRunner, WindowsReliefSystem, ollamaReliefModels, type ReliefSystem } from "./memory-relief";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
 import { addFilesToEvent, buildICS, createEventFolder, eventToIcs, renameEventFolder, undoMoves, type MoveRecord } from "./planner";
@@ -47,6 +48,10 @@ export interface Platform {
   keepAwake?(on: boolean): void;
   /** Systembenachrichtigung (nicht blockierend). */
   desktopNotification(title: string, body: string): void;
+  /** Sekunden seit der letzten Eingabe (Nachtlauf: Speicher nur freimachen, wenn der Nutzer nichts bedient). */
+  idleSeconds?(): number;
+  /** Ersatz für den Windows-Zugriff auf Programme (Tests). */
+  reliefSystem?: ReliefSystem;
 }
 
 export class AppService implements Omit<Api, never> {
@@ -71,6 +76,13 @@ export class AppService implements Omit<Api, never> {
   /** Beginn des Zeitraums, für den der geplante Durchlauf schon gestartet wurde (ms) bzw. null. */
   private scheduledWindow: number | null = null;
   private awake = false;
+  /** Speicher freimachen vor und Apps zurückholen nach dem Nachtlauf (nur mit eingeschalteter Option aktiv). */
+  relief: MemoryReliefRunner;
+  private reliefStore: FileReliefStore;
+  private runStarted = false;
+  private redoThisRun = false;
+  private preparing = false;
+  private idleTicks = 0;
   emit: (e: AppEvent) => void = () => {};
 
   constructor(public store: JSONStore, public platform: Platform) {
@@ -114,6 +126,14 @@ export class AppService implements Omit<Api, never> {
       saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });
+    this.reliefStore = new FileReliefStore(store.root);
+    this.relief = new MemoryReliefRunner(
+      platform.reliefSystem ?? new WindowsReliefSystem(() => platform.idleSeconds?.() ?? 0),
+      ollamaReliefModels(() => new LocalAIClient(this.settings.localAI)),
+      this.reliefStore,
+    );
+    // Wurde die App im Nachtlauf beendet, sind eventuell Apps noch zu: außerhalb des Zeitraums zurückholen.
+    setTimeout(() => { if (this.relief.closed.length && this.scheduledWindow === null) void this.relief.restore(this.settings.localAI, "Nach Neustart von Uni-Sheets"); }, 12_000).unref?.();
     // Bereits analysierte Module beim Start nachträglich auswerten (nur wenn die KI eingerichtet ist).
     // Dazu: jedes Modul bekommt seinen Chat-Kontext (Dateien, die vor dieser Version analysiert wurden, werden nachgeholt).
     setTimeout(() => { this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); }, 8000).unref?.();
@@ -456,18 +476,55 @@ export class AppService implements Omit<Api, never> {
       this.ai.resume();
       this.ai.setScheduled(windowEnd(sched, now)?.getTime() ?? null);
       this.logs.add("info", `Geplanter KI-Durchlauf beginnt (${action === "startRedo" ? "alles neu" : "offene Dateien"})`);
+      this.runStarted = false; this.idleTicks = 0;
+      this.redoThisRun = action === "startRedo";
       if (action === "startRedo") {
         this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...sched, redoAllNext: false } } });
         this.emit({ type: "settings", settings: this.settings }); this.saveSoon();
-        for (const id of this.linkedModuleIDs()) this.ai.redo(id);
-      } else this.ai.scheduleAll(this.linkedModuleIDs());
+      }
     } else if (action === "end") {
       this.ai.setScheduled(null);
+      this.runStarted = false;
       this.logs.add("info", "Geplanter KI-Durchlauf beendet");
       if (sched.enabled && sched.onlyInWindow) this.ai.stop();
+      void this.relief.restore(this.settings.localAI, "Zeitraum beendet").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`));
+    }
+    if (window !== null && !this.runStarted) this.startRun();
+    // Alles ausgewertet: beendete Apps schon vor dem Ende des Zeitraums zurückholen.
+    if (window !== null && this.runStarted && this.relief.closed.length) {
+      this.idleTicks = this.ai.busy ? 0 : this.idleTicks + 1;
+      if (this.idleTicks >= 2) { this.idleTicks = 0; void this.relief.restore(this.settings.localAI, "Alles ausgewertet").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`)); }
     }
     const awake = window !== null && sched.keepAwake && this.ai.busy;
     if (awake !== this.awake) { this.awake = awake; this.platform.keepAwake?.(awake); }
+  }
+  /** Beginn des Durchlaufs: erst (falls gewünscht) Speicher freimachen, dann auswerten. */
+  private startRun() {
+    if (this.preparing) return;
+    if (!this.settings.localAI.schedule.freeMemory.enabled) { this.beginRun(); return; }
+    this.preparing = true;
+    this.relief.prepare(this.settings.localAI).then((outcome) => {
+      this.preparing = false;
+      if (this.scheduledWindow !== null && !this.runStarted && outcome === "proceed") this.beginRun();
+    }).catch((e) => {
+      this.preparing = false;
+      this.logs.add("warn", `Speicher freimachen fehlgeschlagen: ${e?.message ?? e}`);
+      if (this.scheduledWindow !== null && !this.runStarted) this.beginRun();
+    });
+  }
+  private beginRun() {
+    this.runStarted = true;
+    if (this.redoThisRun) { this.redoThisRun = false; for (const id of this.linkedModuleIDs()) this.ai.redo(id); }
+    else this.ai.scheduleAll(this.linkedModuleIDs());
+  }
+  /** Programme, die im Nachtlauf beendet werden dürfen (ohne geschützte), samt Speicher; für die Einstellungen. */
+  async memoryReliefApps(): Promise<RunningApp[]> {
+    try { return offerable(await (this.platform.reliefSystem ?? new WindowsReliefSystem(() => this.platform.idleSeconds?.() ?? 0)).runningApps()); }
+    catch (e: any) { this.logs.add("warn", `Programmliste: ${e?.message ?? e}`); return []; }
+  }
+  /** Beendete Apps und letzte Protokollzeilen des Speicher-Freimachens. */
+  async memoryReliefStatus(): Promise<{ closed: ClosedApp[]; log: string[]; logPath: string }> {
+    return { closed: this.relief.closed, log: this.relief.recentLog(12), logPath: this.reliefStore.logPath };
   }
   /** Soll die App beim Schließen des Fensters weiterlaufen (Infobereich)? */
   keepsRunningForSchedule() { const s = this.settings.localAI; return s.provider !== "off" && s.schedule.enabled; }

@@ -1,3 +1,5 @@
+import { defaultMemoryRelief, normalizeMemoryRelief, type MemoryReliefSettings } from "./memory-relief";
+
 /**
  * Geplanter KI-Durchlauf, z. B. jede Nacht von 01:00 bis 07:00 (Spiegel: `UniSheets/LocalAI/AISchedule.swift`).
  * Uni-Sheets muss dafür laufen (das Fenster darf geschlossen sein); den Rechner aufwecken kann die App nicht.
@@ -24,18 +26,20 @@ export interface AISchedule {
   prepareCards: boolean;
   /** Modul-Wissen (`Kontext/…/Modul.md`) verbessern: Kurzbeschreibung und belegte Notizen. */
   improveKnowledge: boolean;
+  /** Optional: Speicherverbraucher beenden, solange das große Nachtmodell auswertet (Standard: aus, siehe `memory-relief.ts`). */
+  freeMemory: MemoryReliefSettings;
 }
 
-export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, upgradeToNightModel: true, deepAnalysis: true, prepareCards: true, improveKnowledge: true });
+export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, upgradeToNightModel: true, deepAnalysis: true, prepareCards: true, improveKnowledge: true, freeMemory: defaultMemoryRelief() });
 
 export function normalizeSchedule(raw: unknown): AISchedule {
   const d = defaultSchedule();
   if (!raw || typeof raw !== "object") return d;
   const r = raw as Record<string, unknown>;
-  const bool = (k: keyof AISchedule) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
+  const bool = (k: Exclude<keyof AISchedule, "freeMemory">) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
   const min = (k: "startMinutes" | "endMinutes") => (typeof r[k] === "number" && isFinite(r[k] as number) ? Math.min(1439, Math.max(0, Math.round(r[k] as number))) : d[k]);
   return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext"), upgradeToNightModel: bool("upgradeToNightModel"),
-    deepAnalysis: bool("deepAnalysis"), prepareCards: bool("prepareCards"), improveKnowledge: bool("improveKnowledge") };
+    deepAnalysis: bool("deepAnalysis"), prepareCards: bool("prepareCards"), improveKnowledge: bool("improveKnowledge"), freeMemory: normalizeMemoryRelief(r.freeMemory) };
 }
 
 /** Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden). */

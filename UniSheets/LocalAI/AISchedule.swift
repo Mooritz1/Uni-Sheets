@@ -23,6 +23,8 @@ struct AISchedule: Codable, Equatable, Sendable {
     var prepareCards = true
     /// Nachts das Modul-Wissen (`Kontext/…/Modul.md`) verbessern: Kurzbeschreibung und belegte Notizen.
     var improveKnowledge = true
+    /// Optional: Speicherverbraucher beenden, solange das große Nachtmodell auswertet (Standard: aus, siehe `MemoryRelief`).
+    var freeMemory = MemoryReliefSettings()
 
     init() {}
 
@@ -41,6 +43,7 @@ struct AISchedule: Codable, Equatable, Sendable {
         deepAnalysis = (try? c.decodeIfPresent(Bool.self, forKey: .deepAnalysis)) ?? d.deepAnalysis
         prepareCards = (try? c.decodeIfPresent(Bool.self, forKey: .prepareCards)) ?? d.prepareCards
         improveKnowledge = (try? c.decodeIfPresent(Bool.self, forKey: .improveKnowledge)) ?? d.improveKnowledge
+        freeMemory = (try? c.decodeIfPresent(MemoryReliefSettings.self, forKey: .freeMemory)) ?? d.freeMemory
     }
 
     /// Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden).
