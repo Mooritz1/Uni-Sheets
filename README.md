@@ -63,6 +63,18 @@ Danach wertet Uni-Sheets im Hintergrund Datei für Datei aus (das geöffnete Mod
 oben rechts. Unter **Modelle verwalten** lädst, wechselst, gibst frei (Arbeitsspeicher) und löschst du Modelle, ganz ohne Terminal.
 Mit dem Schalter **KI / Original** siehst du jederzeit die Fassung der eingebauten Analyse.
 
+**Welches Modell ist das beste für mich?** Unter **Bestes Modell finden** gibt Uni-Sheets jedem installierten Modell dieselbe
+Probe-Unterlage (Text und eine Folie mit Schaltplan, deren Inhalt nur im Bild steht) und bewertet Aufbau, Inhalt, exakte Formeln,
+Bildverständnis und Tempo auf deinem Rechner. Die Liste unter **Modelle verwalten** schätzt jedes Modell zusätzlich ein
+(gut geeignet, eingeschränkt, nicht nutzbar) und sagt, warum, z. B. „sehr klein“, „ungepackt (BF16)“ oder „lässt sich nicht laden“.
+Unter **Feinabstimmung** wählst du Schnell, Ausgewogen (empfohlen), Gründlich oder eigene Werte (Kontextlänge, Bildauflösung,
+Bilder je Anfrage, Nachdenken). In Ollama selbst musst du nichts umstellen: Uni-Sheets schickt Kontextlänge, Speicherzeit und
+Nachdenken bei jeder Anfrage mit. „Expose Ollama to the network“ bleibt am besten aus.
+
+**Bilder und Diagramme in PDFs:** Seiten mit Abbildungen, Diagrammen, Schaltplänen, Tabellen als Grafik oder Scans erkennt
+Uni-Sheets von selbst und gibt sie als Seitenbild an das Modell (sofern es Bilder versteht). So landen auch Inhalte, die nicht als
+Text in der PDF stehen, in Zusammenfassung, Stichpunkten, Erklärungen und Karten. Logos und Folienhintergründe zählen nicht mit.
+
 ## Funktionen (macOS und Windows)
 
 > Diese Liste wird bei **jeder neuen Funktion** in beiden Versionen aktualisiert (siehe [PROGRESS.md](PROGRESS.md)).
@@ -94,7 +106,7 @@ Mit dem Schalter **KI / Original** siehst du jederzeit die Fassung der eingebaut
 | **Lernzettel** | Kapitel mit Kurzfassungen, Formelsammlung, Begriffe, Klausur-Schwerpunkte, Übungen mit Aufgaben-Gliederung, Klausurhinweise, Inhaltsverzeichnis, Fortschritt je Thema, Markdown-Export |
 | **Lernkarten** | Wie Anki: Stapel und Gruppen (z. B. je Semester) mit eigenem Titel, Wiederholung nach dem Anki-Verfahren (Nochmal/Schwer/Gut/Leicht mit Intervallvorschau, Lernschritte, Tageslimits, Rückgängig), einfache, beidseitige und Lückentext-Karten, Karten-Browser mit Suche, Statistik, Import von Anki-Text/CSV, Export, Erinnerungen je Stapel oder Gruppe (Windows: die App bleibt beim Schließen im Infobereich/Tray, solange eine Erinnerung eingeschaltet ist; „Beenden“ im Tray-Menü beendet sie), Lesezeichen-Tab, Karten automatisch aus deinen Unterlagen (nur sinnvolle Begriffe und benannte Formeln) oder per KI (kleine Schaltfläche ✦: Prompt kopieren, Antwort importieren). Lernkarten-Bubble per Rechtsklick auf dem Start-Canvas |
 | **Learning Timer** | Frei wählbare Lern- und Pausenzeit, optional lange Pause, Signal visuell (Fenster hellt auf), akustisch oder audiovisuell, kompakte Anzeige mit Pause/Play/Skip |
-| **Lokale KI (optional)** | Ollama oder LM Studio mit einem kleinen Modell auf dem eigenen Rechner (empfohlen Qwen 3.5 · 4B). Einrichtung in 3 Schritten mit Anleitung, Modellempfehlung nach Arbeitsspeicher, Link zu [canirun.ai](https://www.canirun.ai), Download mit Fortschritt und Probelauf. Im Hintergrund nach der eingebauten Analyse: Kurzfassungen, Stichpunkte, Fachbegriffe, Klausur-Schwerpunkte und Überblick je Datei, Seitenbilder für Scans, Fotos, Diagramme und Formeln. Lernkarten „Lokale KI ✦“ im Dialog „Karten erzeugen“ (ohne Doppelte), „In eigenen Worten erklären“ in der Stichpunkt-Karte, Schalter KI/Original, Modellverwaltung (laden, wechseln, Arbeitsspeicher freigeben, löschen). Unterlagen verlassen den Rechner nicht |
+| **Lokale KI (optional)** | Ollama oder LM Studio mit einem kleinen Modell auf dem eigenen Rechner (empfohlen Qwen 3.5 · 4B). Einrichtung in 3 Schritten mit Anleitung, Modellempfehlung nach Arbeitsspeicher, Link zu [canirun.ai](https://www.canirun.ai), Download mit Fortschritt und Probelauf. Im Hintergrund nach der eingebauten Analyse: Kurzfassungen, Stichpunkte, Fachbegriffe, Klausur-Schwerpunkte und Überblick je Datei, Seitenbilder für Scans, Fotos, Diagramme und Formeln. Lernkarten „Lokale KI ✦“ im Dialog „Karten erzeugen“ (ohne Doppelte), „In eigenen Worten erklären“ in der Stichpunkt-Karte, Schalter KI/Original, Modellverwaltung (laden, wechseln, Arbeitsspeicher freigeben, löschen) mit Einschätzung je Modell, „Bestes Modell finden“ (Vergleich mit Punkten, Tempo und Ladezeit), Feinabstimmung (Schnell/Ausgewogen/Gründlich/Eigene), Hinweise zu den Ollama-Einstellungen. Seiten mit Abbildungen, Diagrammen und Scans werden erkannt und als Bild ausgewertet. Unterlagen verlassen den Rechner nicht |
 | **Einstellungen** | In Tabs: Allgemein, Darstellung, Lokale KI, Daten, Datenschutz. Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
 | **Übertragen** | Einstellungen › „Übertragen“: kompakte `.unisheets`-Datei mit Aufbau, Lernstand, Planung, Klausurterminen und Einstellungen, in beide Richtungen zwischen macOS und Windows. Beim Import wählst du die passenden Ordner auf dem neuen Rechner, vorher wird eine Sicherung angelegt. Ohne Pfade und ohne Dateiinhalte, Analysen werden neu erzeugt ([Format](docs/transfer-format.md)) |
 | **Fenster (macOS)** | Das Schließen des Fensters beendet die App nicht (Beenden mit ⌘Q, Dock-Klick öffnet das Fenster wieder). Windows beendet sich beim Schließen, wie dort üblich |

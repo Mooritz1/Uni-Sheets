@@ -27,8 +27,31 @@ export interface AIBatch { sections: AISection[]; imagePages: number[] }
 export interface AIBudget { charsPerCall: number; charsPerSection: number; sectionsPerCall: number; imagesPerCall: number }
 export const DEFAULT_BUDGET: AIBudget = { charsPerCall: 9000, charsPerSection: 3200, sectionsPerCall: 6, imagesPerCall: 3 };
 
-/** Seiten-Infos für die Bildauswahl: Textmenge und ob die Seite per OCR gelesen wurde. */
-export interface PageInfo { index: number; chars: number; ocr?: boolean }
+/** Textmenge je Anfrage passend zur Kontextlänge (≈ 3,5 Zeichen je Token, Platz für Bilder und Antwort). Spiegel: `AITuning.budget`. */
+export function budgetFor(t: { contextTokens: number; imagesPerCall: number }): AIBudget {
+  const chars = Math.min(24000, Math.trunc(t.contextTokens * 0.55));
+  return { charsPerCall: chars, charsPerSection: Math.max(1600, Math.trunc(chars * 36 / 100)), sectionsPerCall: t.contextTokens >= 32768 ? 8 : 6, imagesPerCall: t.imagesPerCall };
+}
+
+/**
+ * Seiten-Infos für die Bildauswahl: Textmenge, ob die Seite per OCR gelesen wurde und wie viel Grafik sie enthält
+ * (`imageArea` = Anteil der Seite mit Bildern, `paths` = gezeichnete Linien/Flächen von Diagrammen und Schaltplänen).
+ */
+export interface PageInfo { index: number; chars: number; ocr?: boolean; imageArea?: number; paths?: number }
+
+/** Mindestgröße eines Bildes (Anteil der Seite), damit es als Abbildung zählt; kleiner = Logo oder Symbol. */
+/** Hinweis an das Modell zu den Seitenbildern (Spiegel: `LocalAIPrompts.figureNote`). */
+export const FIGURE_NOTE = "Sie zeigen Abbildungen, Diagramme, Schaltpläne, Tabellen, Formeln, Handschrift oder Scans, die im Text oben fehlen oder nur unvollständig stehen. Werte sie genau aus und nimm ihre Aussagen (was dargestellt ist, Werte, Achsen, Zusammenhänge, Formeln) in Zusammenfassung, Stichpunkte und Begriffe des passenden Abschnitts auf.";
+export const FIGURE_CARDS_NOTE = "Abbildungen, Diagramme, Tabellen und Formeln darauf sind Lernstoff wie der Text: mache auch dazu Karten.";
+export const FIGURE_MIN_IMAGE_AREA = 0.04;
+/** Ab so vielen gezeichneten Pfaden gilt eine Seite als Diagramm, Schaltplan oder Tabelle. */
+export const FIGURE_MIN_PATHS = 40;
+
+/** Seite mit Inhalt, der nicht (vollständig) im Text steht: Scan, textarm oder mit Abbildung/Diagramm. */
+export const hasFigure = (p: PageInfo) => (p.imageArea ?? 0) >= FIGURE_MIN_IMAGE_AREA || (p.paths ?? 0) >= FIGURE_MIN_PATHS;
+export const needsImage = (p: PageInfo) => !!p.ocr || p.chars < 350 || hasFigure(p);
+/** Reihenfolge, wenn nicht alle Seiten als Bild mitgehen können: Scans, dann Abbildungen (größte zuerst), dann textarme Seiten. */
+const imageRank = (p: PageInfo) => (p.ocr ? 0 : hasFigure(p) ? 1 : 2) * 10 - (hasFigure(p) ? Math.min(1, (p.imageArea ?? 0) + Math.min(p.paths ?? 0, 200) / 400) : 0);
 
 const clean = (s: string) => s.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 
@@ -38,24 +61,29 @@ const clean = (s: string) => s.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n"
  */
 export function planBatches(sections: AISection[], pages: PageInfo[], opts: { vision: boolean; budget?: AIBudget }): AIBatch[] {
   const b = opts.budget ?? DEFAULT_BUDGET;
+  const info = new Map(pages.map((p) => [p.index, p]));
+  const imagePagesOf = (s: AISection) => {
+    const out: number[] = [];
+    if (opts.vision) for (let p = s.firstPage; p <= s.lastPage; p++) { const i = info.get(p); if (i && needsImage(i)) out.push(p); }
+    return out;
+  };
   const batches: AIBatch[] = [];
-  let cur: AISection[] = []; let chars = 0;
-  const flush = () => { if (cur.length) batches.push({ sections: cur, imagePages: [] }); cur = []; chars = 0; };
+  let cur: AISection[] = []; let chars = 0; let imgs = new Set<number>();
+  const flush = () => { if (cur.length) batches.push({ sections: cur, imagePages: [] }); cur = []; chars = 0; imgs = new Set(); };
   for (const s of sections) {
     const text = clean(s.text).slice(0, b.charsPerSection);
     const sec = { ...s, text };
-    if (cur.length && (chars + text.length > b.charsPerCall || cur.length >= b.sectionsPerCall)) flush();
-    cur.push(sec); chars += text.length;
+    const own = imagePagesOf(s);
+    // Auch nach Bildern aufteilen, damit Abbildungen nicht wegen des Bild-Limits je Aufruf verloren gehen.
+    const moreImages = own.filter((p) => !imgs.has(p)).length;
+    if (cur.length && (chars + text.length > b.charsPerCall || cur.length >= b.sectionsPerCall || (moreImages > 0 && imgs.size + moreImages > b.imagesPerCall))) flush();
+    cur.push(sec); chars += text.length; for (const p of own) imgs.add(p);
   }
   flush();
   if (opts.vision) {
-    const info = new Map(pages.map((p) => [p.index, p]));
     for (const batch of batches) {
-      const candidates: PageInfo[] = [];
-      for (const s of batch.sections) for (let p = s.firstPage; p <= s.lastPage; p++) { const i = info.get(p); if (i && (i.ocr || i.chars < 350)) candidates.push(i); }
-      // Gescannte Seiten zuerst, dann die textärmsten (meist Grafiken). Reihenfolge danach wieder nach Seite.
-      batch.imagePages = [...new Map(candidates.map((c) => [c.index, c])).values()]
-        .sort((x, y) => Number(!!y.ocr) - Number(!!x.ocr) || x.chars - y.chars)
+      const candidates = [...new Set(batch.sections.flatMap(imagePagesOf))].map((p) => info.get(p)!);
+      batch.imagePages = candidates.sort((x, y) => imageRank(x) - imageRank(y) || x.chars - y.chars)
         .slice(0, b.imagesPerCall).map((c) => c.index).sort((x, y) => x - y);
     }
   }
@@ -89,7 +117,7 @@ Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer 
 
 export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean }): string {
   const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
-  const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). Lies dort auch Diagramme, Tabellen, Formeln und Handschrift.\n` : "";
+  const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). ${FIGURE_NOTE}\n` : "";
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"})${o.parts > 1 ? `, Teil ${o.part} von ${o.parts}` : ""}.
 ${imgs}
 Aufgabe für jeden Abschnitt [n]:
@@ -147,9 +175,9 @@ Format: {"title":"…","overview":"…","keyPoints":["…"],"terms":[{"term":"�
 
 // MARK: Erklärung auf Abruf ---------------------------------------------------------------------
 
-export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string }): string {
+export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string; imagePages?: number[] }): string {
   return `Erkläre das Vorlesungsthema „${o.topicTitle}“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
-Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.
+Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.${o.imagePages?.length ? `\nBeigefügt sind Bilder der Seiten ${o.imagePages.map((p) => p + 1).join(", ")}; beziehe Abbildungen, Diagramme und Formeln darauf ein.` : ""}
 
 Stichpunkte:
 ${o.keyPoints.map((k) => `- ${k}`).join("\n") || "- (keine)"}
@@ -174,7 +202,7 @@ export const CARDS_SCHEMA = {
 
 export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[] }): string {
   const secs = o.batch.sections.map((s) => `### ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
-  const imgs = o.batch.imagePages.length ? `Beigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")}.\n` : "";
+  const imgs = o.batch.imagePages.length ? `Beigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")}. ${FIGURE_CARDS_NOTE}\n` : "";
   const avoid = o.existingFronts?.length ? `\nDiese Fragen gibt es schon (nicht wiederholen):\n${o.existingFronts.slice(0, 40).map((f) => `- ${f}`).join("\n")}\n` : "";
   return `Modul: „${o.moduleTitle}“, Unterlage: „${o.documentTitle}“.
 ${imgs}${o.focus ? `Schwerpunkt: ${o.focus}\n` : ""}

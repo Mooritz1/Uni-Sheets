@@ -13,11 +13,12 @@ struct LocalAIEngine: Sendable {
     /// Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick.
     func refine(_ doc: IndexedDocument, fileURL: URL) async throws -> IndexedDocument {
         let client = self.client
+        let tuning = settings.tuning
         let vision = await client.supportsVision()
         let specs = LocalAIRefinement.sectionSpecs(doc)
         let type = doc.fileType
         let src = await Task.detached(priority: .utility) {
-            AISourceLoader.load(fileURL, type: type, sections: specs, vision: vision)
+            AISourceLoader.load(fileURL, type: type, sections: specs, vision: vision, tuning: tuning)
         }.value
         let title = Self.title(of: doc)
         let kind = doc.resolvedKind
@@ -65,11 +66,25 @@ struct LocalAIEngine: Sendable {
     }
 
     /// Erklärung zu einem Thema (Fließtext).
-    func explain(topic: Topic, sourceText: String) async throws -> String {
+    /// `fileURL`/`type`: Mit Bildverständnis gehen Seiten des Themas mit Abbildungen, Diagrammen oder Scans als Bild mit.
+    func explain(topic: Topic, sourceText: String, fileURL: URL? = nil, type: DocumentFileType = .pdf) async throws -> String {
+        var images: [Data] = []
+        var pages: [Int] = []
+        if let fileURL, await client.supportsVision() {
+            let tuning = settings.tuning
+            let first = topic.pageIndex, last = max(topic.pageIndex, topic.endPageIndex ?? topic.pageIndex)
+            let spec = LocalAIRefinement.SectionSpec(title: topic.title, firstPage: first, lastPage: last, topicID: topic.id)
+            let src = await Task.detached(priority: .userInitiated) {
+                AISourceLoader.load(fileURL, type: type, sections: [spec], vision: true, tuning: tuning)
+            }.value
+            pages = src.batches.flatMap(\.imagePages).prefix(tuning.imagesPerCall).map { $0 }
+            images = pages.compactMap { src.images[$0] }
+        }
         let text = try await client.chat(AIChatRequest(
             system: LocalAIPrompts.systemPlain,
-            prompt: LocalAIPrompts.explanationPrompt(topicTitle: topic.title, keyPoints: topic.keyPoints.map(\.text), sourceText: sourceText),
-            maxTokens: 600))
+            prompt: LocalAIPrompts.explanationPrompt(topicTitle: topic.title, keyPoints: topic.keyPoints.map(\.text), sourceText: sourceText,
+                                                     imagePages: images.isEmpty ? [] : pages),
+            images: images, maxTokens: 600))
         return LocalAIPrompts.tidy(text, max: 1_600)
     }
 
@@ -83,11 +98,12 @@ struct LocalAIEngine: Sendable {
     /// Lernkarten aus einer Datei. `wanted` = ungefähre Anzahl (sonst nach Seitenzahl).
     func cards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String, wanted: Int?, focus: String?, existingFronts: [String]) async throws -> [GeneratedCard] {
         let client = self.client
+        let tuning = settings.tuning
         let vision = await client.supportsVision()
         let specs = LocalAIRefinement.sectionSpecs(doc)
         let type = doc.fileType
         let src = await Task.detached(priority: .userInitiated) {
-            AISourceLoader.load(fileURL, type: type, sections: specs, vision: vision)
+            AISourceLoader.load(fileURL, type: type, sections: specs, vision: vision, tuning: tuning)
         }.value
         let target = wanted ?? min(30, max(4, Int((Double(doc.pageCount) * 0.6).rounded())))
         let totalSections = max(1, src.batches.reduce(0) { $0 + $1.sections.count })

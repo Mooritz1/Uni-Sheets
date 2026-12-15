@@ -22,11 +22,28 @@ struct AIBudget: Sendable {
     var imagesPerCall = 3
 }
 
-/// Seiten-Infos für die Bildauswahl.
+/// Seiten-Infos für die Bildauswahl: Textmenge, Scan, und wie viel Grafik die Seite enthält
+/// (`imageArea` = Anteil der Seite mit Bildern, `paths` = gezeichnete Linien/Flächen von Diagrammen und Schaltplänen).
 struct AIPageInfo: Sendable {
     var index: Int
     var chars: Int
     var ocr: Bool
+    var imageArea: Double = 0
+    var paths: Int = 0
+
+    /// Mindestgröße eines Bildes (Anteil der Seite), damit es als Abbildung zählt; kleiner = Logo oder Symbol.
+    static let figureMinImageArea = 0.04
+    /// Ab so vielen gezeichneten Pfaden gilt eine Seite als Diagramm, Schaltplan oder Tabelle.
+    static let figureMinPaths = 40
+
+    var hasFigure: Bool { imageArea >= Self.figureMinImageArea || paths >= Self.figureMinPaths }
+    /// Inhalt, der nicht (vollständig) im Text steht: Scan, textarm oder mit Abbildung/Diagramm.
+    var needsImage: Bool { ocr || chars < 350 || hasFigure }
+    /// Reihenfolge, wenn nicht alle Seiten als Bild mitgehen können: Scans, dann Abbildungen (größte zuerst), dann textarme Seiten.
+    var imageRank: Double {
+        let base = ocr ? 0.0 : hasFigure ? 10 : 20
+        return base - (hasFigure ? min(1, imageArea + Double(min(paths, 200)) / 400) : 0)
+    }
 }
 
 /// Prompts, Schemas und Auswertung der Antworten. Spiegel: `windows/src/core/localai/prompts.ts`.
@@ -71,32 +88,35 @@ enum LocalAIPrompts {
 
     /// Teilt Abschnitte in Aufrufe auf und wählt gescannte bzw. textarme Seiten als Bild.
     static func planBatches(_ sections: [AISection], pages: [AIPageInfo], vision: Bool, budget: AIBudget = AIBudget()) -> [AIBatch] {
+        let info = Dictionary(pages.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        func imagePages(_ s: AISection) -> [Int] {
+            guard vision, s.lastPage >= s.firstPage else { return [] }
+            return (s.firstPage...s.lastPage).filter { info[$0]?.needsImage == true }
+        }
         var batches: [AIBatch] = []
         var current: [AISection] = []
         var chars = 0
+        var images = Set<Int>()
         func flush() {
             if !current.isEmpty { batches.append(AIBatch(sections: current, imagePages: [])) }
-            current = []; chars = 0
+            current = []; chars = 0; images = []
         }
         for s in sections {
             var sec = s
             sec.text = String(clean(s.text).prefix(budget.charsPerSection))
-            if !current.isEmpty && (chars + sec.text.count > budget.charsPerCall || current.count >= budget.sectionsPerCall) { flush() }
-            current.append(sec); chars += sec.text.count
+            let own = imagePages(s)
+            // Auch nach Bildern aufteilen, damit Abbildungen nicht wegen des Bild-Limits je Aufruf verloren gehen.
+            let more = own.filter { !images.contains($0) }.count
+            if !current.isEmpty && (chars + sec.text.count > budget.charsPerCall || current.count >= budget.sectionsPerCall
+                                    || (more > 0 && images.count + more > budget.imagesPerCall)) { flush() }
+            current.append(sec); chars += sec.text.count; images.formUnion(own)
         }
         flush()
         guard vision else { return batches }
-        let info = Dictionary(pages.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         for i in batches.indices {
-            var seen = Set<Int>()
-            var candidates: [AIPageInfo] = []
-            for s in batches[i].sections where s.lastPage >= s.firstPage {
-                for p in s.firstPage...s.lastPage {
-                    if let page = info[p], page.ocr || page.chars < 350, seen.insert(p).inserted { candidates.append(page) }
-                }
-            }
+            let candidates = Set(batches[i].sections.flatMap(imagePages)).compactMap { info[$0] }
             batches[i].imagePages = candidates
-                .sorted { ($0.ocr ? 0 : 1, $0.chars) < ($1.ocr ? 0 : 1, $1.chars) }
+                .sorted { ($0.imageRank, $0.chars, $0.index) < ($1.imageRank, $1.chars, $1.index) }
                 .prefix(budget.imagesPerCall).map(\.index).sorted()
         }
         return batches
@@ -122,7 +142,7 @@ enum LocalAIPrompts {
         let secs = batch.sections.enumerated().map { i, s in
             "[\(i + 1)] \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
         }.joined(separator: "\n\n")
-        let imgs = batch.imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")) (in dieser Reihenfolge). Lies dort auch Diagramme, Tabellen, Formeln und Handschrift.\n"
+        let imgs = batch.imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")) (in dieser Reihenfolge). \(figureNote)\n"
         return """
             Unterlage: „\(documentTitle)“ (\(kindLabel(kind)))\(parts > 1 ? ", Teil \(part) von \(parts)" : "").
             \(imgs)
@@ -179,10 +199,14 @@ enum LocalAIPrompts {
 
     // MARK: Erklärung
 
-    static func explanationPrompt(topicTitle: String, keyPoints: [String], sourceText: String) -> String {
+    /// Hinweis an das Modell zu den Seitenbildern (Spiegel: `FIGURE_NOTE` in prompts.ts).
+    static let figureNote = "Sie zeigen Abbildungen, Diagramme, Schaltpläne, Tabellen, Formeln, Handschrift oder Scans, die im Text oben fehlen oder nur unvollständig stehen. Werte sie genau aus und nimm ihre Aussagen (was dargestellt ist, Werte, Achsen, Zusammenhänge, Formeln) in Zusammenfassung, Stichpunkte und Begriffe des passenden Abschnitts auf."
+    static let figureCardsNote = "Abbildungen, Diagramme, Tabellen und Formeln darauf sind Lernstoff wie der Text: mache auch dazu Karten."
+
+    static func explanationPrompt(topicTitle: String, keyPoints: [String], sourceText: String, imagePages: [Int] = []) -> String {
         """
         Erkläre das Vorlesungsthema „\(topicTitle)“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
-        Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.
+        Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.\(imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(imagePages.map { String($0 + 1) }.joined(separator: ", ")); beziehe Abbildungen, Diagramme und Formeln darauf ein.")
 
         Stichpunkte:
         \(keyPoints.isEmpty ? "- (keine)" : keyPoints.map { "- \($0)" }.joined(separator: "\n"))
@@ -202,7 +226,7 @@ enum LocalAIPrompts {
         let secs = batch.sections.map { s in
             "### \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
         }.joined(separator: "\n\n")
-        let imgs = batch.imagePages.isEmpty ? "" : "Beigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")).\n"
+        let imgs = batch.imagePages.isEmpty ? "" : "Beigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")). \(figureCardsNote)\n"
         let focusLine = focus.map { $0.isEmpty ? "" : "Schwerpunkt: \($0)\n" } ?? ""
         let avoid = existingFronts.isEmpty ? "" : "\nDiese Fragen gibt es schon (nicht wiederholen):\n\(existingFronts.prefix(40).map { "- \($0)" }.joined(separator: "\n"))\n"
         return """

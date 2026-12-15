@@ -138,7 +138,7 @@ enum LocalAIRefinement {
 
 /// Liest Seitentexte und rendert Seitenbilder für die KI (PDFKit, ImageIO). Läuft außerhalb des Main Actors.
 enum AISourceLoader {
-    /// Längste Kante der Seitenbilder (Pixel). Groß genug für Formeln, klein genug für schnelle Modelle.
+    /// Standard: längste Kante der Seitenbilder (Pixel). Groß genug für Formeln, klein genug für schnelle Modelle.
     static let maxSide: CGFloat = 1_280
 
     struct Source: Sendable {
@@ -147,16 +147,22 @@ enum AISourceLoader {
         var ocrText: String
     }
 
-    static func load(_ url: URL, type: DocumentFileType, sections: [LocalAIRefinement.SectionSpec], vision: Bool) -> Source {
+    static func load(_ url: URL, type: DocumentFileType, sections: [LocalAIRefinement.SectionSpec], vision: Bool,
+                     tuning: AITuning = .preset(.balanced)) -> Source {
+        let side = CGFloat(tuning.imageMaxSide)
         var texts: [String] = []
         var pages: [AIPageInfo] = []
         switch type {
         case .pdf:
             if let pdf = PDFDocument(url: url) {
+                // Abbildungen nur zählen, wenn sie auch als Bild mitgehen können.
+                let graphics = vision ? PDFGraphicsScanner.scan(url: url) : []
                 for i in 0..<pdf.pageCount {
                     let t = pdf.page(at: i)?.string ?? ""
                     texts.append(t)
-                    pages.append(AIPageInfo(index: i, chars: t.trimmingCharacters(in: .whitespacesAndNewlines).count, ocr: false))
+                    let g = i < graphics.count ? graphics[i] : PageGraphics(imageArea: 0, paths: 0)
+                    pages.append(AIPageInfo(index: i, chars: t.trimmingCharacters(in: .whitespacesAndNewlines).count, ocr: false,
+                                            imageArea: g.imageArea, paths: g.paths))
                 }
             }
         case .image:
@@ -180,21 +186,21 @@ enum AISourceLoader {
                 pages[p.index].chars = p.plainText.count
             }
         }
-        let batches = LocalAIPrompts.planBatches(LocalAIRefinement.fillSections(sections, pageTexts: texts), pages: pages, vision: vision)
+        let batches = LocalAIPrompts.planBatches(LocalAIRefinement.fillSections(sections, pageTexts: texts), pages: pages, vision: vision, budget: tuning.budget)
         var images: [Int: Data] = [:]
         if vision {
             let wanted = Array(Set(batches.flatMap(\.imagePages))).sorted()
             if type == .image {
-                images[0] = imageJPEG(url)
+                images[0] = imageJPEG(url, maxSide: side)
             } else if type == .pdf, let pdf = PDFDocument(url: url) {
-                for p in wanted { if let page = pdf.page(at: p), let data = pageJPEG(page) { images[p] = data } }
+                for p in wanted { if let page = pdf.page(at: p), let data = pageJPEG(page, maxSide: side) { images[p] = data } }
             }
         }
         return Source(batches: batches, images: images, ocrText: texts.joined(separator: "\n").prefix(4_000).description)
     }
 
     /// Seite als JPEG (weißer Hintergrund, längste Kante `maxSide`).
-    static func pageJPEG(_ page: PDFPage) -> Data? {
+    static func pageJPEG(_ page: PDFPage, maxSide: CGFloat = maxSide) -> Data? {
         autoreleasepool {
             let bounds = page.bounds(for: .mediaBox)
             guard bounds.width > 0, bounds.height > 0 else { return nil }
@@ -207,7 +213,7 @@ enum AISourceLoader {
     }
 
     /// Bilddatei verkleinert als JPEG (ImageIO-Vorschaubild, beachtet die EXIF-Ausrichtung).
-    static func imageJPEG(_ url: URL) -> Data? {
+    static func imageJPEG(_ url: URL, maxSide: CGFloat = maxSide) -> Data? {
         autoreleasepool {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             let opts: [CFString: Any] = [

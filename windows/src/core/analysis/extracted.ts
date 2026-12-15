@@ -1,5 +1,7 @@
 export interface TextLine { text: string; fontSize: number; isBold: boolean; isMarkedTitle?: boolean; outlineLevel?: number }
-export interface ExtractedPage { index: number; lines: TextLine[]; usedOCR: boolean; isLandscape: boolean }
+/** Grafik auf einer PDF-Seite: Anteil der Seitenfläche mit Rasterbildern und Zahl gezeichneter Pfade (Diagramme, Schaltpläne, Tabellen). */
+export interface PageGraphics { imageArea: number; paths: number }
+export interface ExtractedPage { index: number; lines: TextLine[]; usedOCR: boolean; isLandscape: boolean; graphics?: PageGraphics }
 export interface ExtractedDocument { pages: ExtractedPage[]; metadataTitle?: string | null }
 
 export const trimmed = (l: TextLine) => l.text.trim();

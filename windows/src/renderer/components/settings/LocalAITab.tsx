@@ -7,8 +7,11 @@ import { confirmDialog } from "../../ui";
 import { Icon } from "../../icons";
 import {
   DEFAULT_OLLAMA_URL, DEFAULT_OPENAI_URL, LMSTUDIO_URL, MODEL_CATALOG, MODEL_FINDER_URL, OLLAMA_DOWNLOAD_URL, VISION_MODELS_URL,
-  autoModelChoice, isLoopbackURL, sameModel, type AIProvider, type LocalAISettings,
+  CONTEXT_CHOICES, IMAGE_CHOICES, PRESETS, autoModelChoice, isLoopbackURL, presetTuning, recommendedPreset, sameModel, tuningOf,
+  type AIPreset, type AIProvider, type LocalAISettings,
 } from "../../../core/localai/settings";
+import { VERDICT_LABELS, assessModel, bestResult, verdictOf, type BenchmarkResult, type Verdict } from "../../../core/localai/benchmark";
+import type { ModelInfo } from "../../../core/localai/client";
 import type { AIStatusDTO } from "../../../shared/api";
 
 const PROVIDERS: [AIProvider, string][] = [["off", "Aus"], ["ollama", "Ollama (empfohlen)"], ["openai", "LM Studio / OpenAI-kompatibel"]];
@@ -17,7 +20,10 @@ const gb = (b?: number) => (b == null ? "" : b >= 1e9 ? `${(b / 1e9).toFixed(1).
 function Step({ n, title, done }: { n: number; title: string; done: boolean }) {
   return <div className="ai-step"><span className={`num ${done ? "done" : ""}`}>{done ? <Icon name="check" size={13} weight={2.4} /> : n}</span><b>{title}</b></div>;
 }
-function Badge({ children, tone }: { children: React.ReactNode; tone?: "ok" | "warn" | "accent" }) {
+const VERDICT_TONE: Record<Verdict, "ok" | "warn" | "bad" | undefined> = { suitable: "ok", limited: "warn", unusable: "bad", unknown: undefined };
+const sec = (ms?: number) => (ms == null ? "" : `${(ms / 1000).toFixed(1).replace(".", ",")} s`);
+const kTokens = (n: number) => `${Math.round(n / 1024)}k`;
+function Badge({ children, tone }: { children: React.ReactNode; tone?: "ok" | "warn" | "accent" | "bad" }) {
   return <span className={`ai-badge ${tone ?? ""}`}>{children}</span>;
 }
 
@@ -36,6 +42,7 @@ export function LocalAITab() {
   const [busyModel, setBusyModel] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [infos, setInfos] = useState<Record<string, ModelInfo>>({});
 
   const server = ai.provider !== "off";
   const reachable = !!status?.reachable;
@@ -61,6 +68,15 @@ export function LocalAITab() {
     void loop(false);
     return () => { alive = false; clearTimeout(t); };
   }, [ai.provider, ai.baseURL, ai.model, act.pull?.model ?? "", reachable]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Einschätzung je Modell: Fähigkeiten und ob Ollama es überhaupt lesen kann.
+  const modelKey = (status?.models ?? []).map((m) => m.name).join("|");
+  useEffect(() => {
+    if (ai.provider !== "ollama" || !reachable) { setInfos({}); return; }
+    let alive = true;
+    void api.aiModelInfos().then((r) => { if (alive) setInfos(r); });
+    return () => { alive = false; };
+  }, [ai.provider, reachable, modelKey]);
 
   // Noch kein Modell gewählt, aber eines ist schon installiert: gleich das passende nehmen.
   useEffect(() => {
@@ -101,6 +117,20 @@ export function LocalAITab() {
   const pulling = act.pull;
   const others = (status?.models ?? []).filter((m) => !MODEL_CATALOG.some((c) => sameModel(c.id, m.name)));
   const allModels = [...(status?.models ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const infoOf = (name: string) => Object.entries(infos).find(([k]) => sameModel(k, name))?.[1];
+  const notesOf = (m: { name: string }) => assessModel(m as any, infoOf(m.name), ram || 16);
+  const verdictFor = (m: { name: string }) => verdictOf(notesOf(m), ai.provider === "ollama" ? infoOf(m.name) : { readable: true, capabilities: [] });
+  const bench = act.benchmark ?? { running: false, done: 0, total: 0, results: [] as BenchmarkResult[] };
+  const benchOf = (name: string) => bench.results.find((r) => sameModel(r.model, name));
+  const best = bestResult(bench.results);
+  const candidates = (status?.models ?? []).filter((m) => verdictFor(m) !== "unusable").map((m) => m.name);
+  const tuning = tuningOf(ai);
+  const recPreset = recommendedPreset(ram || 16);
+  const choosePreset = (p: AIPreset) => {
+    if (p === "custom") { const t = tuningOf(ai); setAI({ preset: p, contextTokens: t.contextTokens, imageMaxSide: t.imageMaxSide, imagesPerCall: t.imagesPerCall, thinking: t.thinking }); }
+    else setAI({ preset: p });
+  };
+  const canThink = ai.provider !== "ollama" || !status?.capabilities.length || status.capabilities.includes("thinking");
   const loadedBytes = (name: string) => Object.entries(status?.loaded ?? {}).find(([k]) => sameModel(k, name))?.[1];
   const check = (label: string, key: keyof LocalAISettings, hint: string, disabled = false) => (
     <div className="line"><span>{label}<div className="small muted">{hint}</div></span>
@@ -203,6 +233,28 @@ export function LocalAITab() {
         </div>
 
         <div className="group glass-card">
+          <h3>Feinabstimmung</h3>
+          <div className="line"><span>Tempo und Gründlichkeit</span>
+            <span className="seg">{PRESETS.map((p) => <button key={p.id} className={ai.preset === p.id ? "on" : ""} onClick={() => choosePreset(p.id)}>{p.label}</button>)}</span></div>
+          <div className="small muted">{PRESETS.find((p) => p.id === ai.preset)?.detail}{ai.preset === recPreset ? " Passt zu deinem Rechner." : ""}</div>
+          {ai.preset === "custom" && <>
+            <div className="line"><span>Kontextlänge<div className="small muted">Wie viel Text das Modell auf einmal liest. Mehr = gründlicher, braucht mehr Arbeitsspeicher.</div></span>
+              <select value={ai.contextTokens} onChange={(e) => setAI({ contextTokens: Number(e.target.value) })}>
+                {[...new Set([...CONTEXT_CHOICES, ai.contextTokens])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{kTokens(v)} Tokens</option>)}</select></div>
+            <div className="line"><span>Auflösung der Seitenbilder<div className="small muted">Höher = kleine Schrift und Formeln besser lesbar, aber langsamer.</div></span>
+              <select value={ai.imageMaxSide} onChange={(e) => setAI({ imageMaxSide: Number(e.target.value) })}>
+                {[...new Set([...IMAGE_CHOICES, ai.imageMaxSide])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{v.toLocaleString("de-DE")} px</option>)}</select></div>
+            <div className="line"><span>Seitenbilder je Anfrage</span>
+              <input type="number" min={1} max={6} value={ai.imagesPerCall} style={{ width: 64 }} onChange={(e) => setAI({ imagesPerCall: Math.min(6, Math.max(1, Number(e.target.value) || 1)) })} /></div>
+            <div className="line"><span>Vor der Antwort nachdenken<div className="small muted">{canThink ? "Gründlicher bei Formeln und Zusammenhängen, aber deutlich langsamer." : "Das gewählte Modell kann das nicht."}</div></span>
+              <input type="checkbox" disabled={!canThink} checked={ai.thinking} onChange={(e) => setAI({ thinking: e.target.checked })} /></div>
+          </>}
+          <div className="line"><span>Wirksam</span><span className="small muted">{kTokens(tuning.contextTokens)} Kontext · Bilder {tuning.imageMaxSide.toLocaleString("de-DE")} px · bis {tuning.imagesPerCall} Bilder · {tuning.thinking && canThink ? "mit Nachdenken" : "ohne Nachdenken"}</span></div>
+          {ai.preset !== recPreset && <div className="row-l"><button className="btn small" onClick={() => setAI({ preset: recPreset })}>Empfehlung für deinen Rechner</button></div>}
+          <div className="small muted">Gilt für neue Auswertungen. Schon ausgewertete Dateien bleiben, bis du „Neu auswerten …“ wählst.</div>
+        </div>
+
+        <div className="group glass-card">
           <h3>Auswertung</h3>
           <div className="line"><span>{act.refining ? `${act.refining.done} von ${act.refining.total} Dateien im aktuellen Modul ausgewertet` : ready ? "Keine Auswertung offen" : "Startet, sobald die Schritte oben erledigt sind."}
             {act.refining?.currentFile && <div className="small muted">Gerade: {act.refining.currentFile}</div>}</span>
@@ -213,18 +265,43 @@ export function LocalAITab() {
           {act.lastError && <div className="small warn-text">⚠ {act.lastError}</div>}
         </div>
 
+        {reachable && candidates.length > 0 && <div className="group glass-card">
+          <h3>Bestes Modell finden</h3>
+          <div className="small muted">Uni-Sheets gibt jedem installierten Modell dieselbe Probe-Unterlage (Text und ein Seitenbild mit Schaltplan) und bewertet Aufbau, Inhalt, exakte Formeln, Bildverständnis und Tempo. So siehst du auf deinem Rechner, welches Modell am besten passt.</div>
+          {bench.running ? <>
+            <div className="line"><span>Teste {Math.min(bench.done + 1, bench.total)} von {bench.total}{bench.step ? `: ${bench.step}` : ""}</span><button className="btn small" onClick={() => void api.aiCancelBenchmark()}>Abbrechen</button></div>
+            <div className="ai-bar"><div style={{ width: `${Math.round((bench.done / Math.max(1, bench.total)) * 100)}%` }} /></div>
+          </> : <div className="line"><span className="small muted">{candidates.length} Modell(e) · etwa {Math.max(1, candidates.length)} Minute(n)</span>
+            <button className="btn" disabled={!!pulling} onClick={() => void api.aiBenchmark(candidates)}>{bench.results.length ? "Erneut vergleichen" : "Modelle vergleichen"}</button></div>}
+          {[...bench.results].sort((a, b) => (b.score?.total ?? -1) - (a.score?.total ?? -1)).map((r) => <div className="line ai-installed" key={r.model}>
+            <span><span className="ai-model-title">{r.model}{best && sameModel(best.model, r.model) && <Badge tone="ok">Beste Wahl</Badge>}{sameModel(r.model, ai.model) && <Badge tone="accent">In Verwendung</Badge>}</span>
+              {r.score ? <>
+                <div className="ai-bar" style={{ width: 180 }}><div style={{ width: `${r.score.total}%` }} /></div>
+                <span className="small muted">{r.score.total} Punkte · Aufbau {r.score.structure}/25 · Inhalt {r.score.facts}/25 · Formeln {r.score.accuracy}/10 · Bild {r.vision ? `${r.score.image}/20` : "–"} · Tempo {r.score.speed}/20</span>
+                <span className="small muted">Probe in {sec(r.ms)}{r.tokensPerSecond ? ` · ${Math.round(r.tokensPerSecond)} Token/s` : ""}{r.loadMs != null ? ` · Laden ${sec(r.loadMs)}` : ""}</span>
+              </> : <span className="small warn-text">⚠ {r.error ?? "Kein Ergebnis"}</span>}</span>
+            {r.score && !sameModel(r.model, ai.model) && <button className="btn small" onClick={() => choose(r.model)}>Verwenden</button>}
+          </div>)}
+          {best && !sameModel(best.model, ai.model) && !bench.running && <div className="small">Tipp: „{best.model}“ schneidet auf deinem Rechner am besten ab.</div>}
+          <div className="small muted">Punkte: Aufbau 25, Inhalt 25, Formeln exakt 10, Bildverständnis 20, Tempo 20. Die Probe läuft mit deiner Feinabstimmung; die Hintergrund-Auswertung pausiert so lange. Andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.</div>
+        </div>}
+
         {ai.provider === "ollama" && reachable && <div className="group glass-card">
           <h3>Modelle verwalten</h3>
           {allModels.length === 0 && <div className="muted small">Noch keine Modelle auf diesem Rechner.</div>}
           {allModels.map((m) => {
             const mem = loadedBytes(m.name);
+            const verdict = verdictFor(m);
+            const result = benchOf(m.name);
             return <div className="line ai-installed" key={m.name}>
               <span className="ai-model-name"><Icon name="cube" size={16} /><span>
                 <span className="ai-model-title">{m.name}{sameModel(m.name, ai.model) && <Badge tone="accent">In Verwendung</Badge>}{mem != null && <Badge tone="ok">Im Arbeitsspeicher · {gb(mem)}</Badge>}</span>
-                <span className="small muted">{[m.parameterSize && `${m.parameterSize} Parameter`, gb(m.sizeBytes)].filter(Boolean).join(" · ")}</span></span></span>
+                <span className="small muted">{[m.parameterSize && `${m.parameterSize} Parameter`, m.quantization, gb(m.sizeBytes)].filter(Boolean).join(" · ")}</span>
+                <span className="ai-model-title"><Badge tone={VERDICT_TONE[verdict]}>{VERDICT_LABELS[verdict]}</Badge>{result?.score && <Badge>Vergleich: {result.score.total} Punkte</Badge>}</span>
+                {notesOf(m).map((n, i) => <span key={i} className={`small ${n.level === "good" ? "muted" : n.level === "warn" ? "warn-text" : "bad-text"}`}>{n.level === "good" ? "✓" : n.level === "warn" ? "⚠" : "⊗"} {n.text}</span>)}</span></span>
               <span className="row-l">{busyModel === m.name ? <span className="spinner" /> : <>
                 {mem != null && <button className="btn small" title="Nimmt das Modell sofort aus dem Arbeitsspeicher." onClick={() => void unload(m.name)}>Freigeben</button>}
-                {!sameModel(m.name, ai.model) && <button className="btn small" onClick={() => choose(m.name)}>Verwenden</button>}
+                {!sameModel(m.name, ai.model) && verdict !== "unusable" && <button className="btn small" onClick={() => choose(m.name)}>Verwenden</button>}
                 <button className="btn small danger" title="Modell löschen" onClick={() => void del(m.name)}><Icon name="trash" size={14} /></button></>}</span>
             </div>;
           })}
@@ -233,6 +310,14 @@ export function LocalAITab() {
           {pulling && !sameModel(pulling.model, ai.model) && <div className="line small"><span>{pulling.model}: {pulling.status}{pulling.fraction != null ? ` · ${Math.round(pulling.fraction * 100)} %` : ""}</span><button className="btn small" onClick={() => void api.aiCancelPull()}>Abbrechen</button></div>}
           {manageError && <div className="small warn-text">⚠ {manageError}</div>}
           <div className="small muted">{allModels.length} Modell(e), zusammen {gb(allModels.reduce((a, m) => a + (m.sizeBytes ?? 0), 0)) || "0 MB"} auf der Festplatte. Ob Ollama läuft, siehst du am Lama-Symbol im Infobereich der Taskleiste; dort lässt es sich auch beenden. <a href="#" onClick={(e) => { e.preventDefault(); void api.openExternal(VISION_MODELS_URL); }}>Modelle bei Ollama ansehen ↗</a></div>
+        </div>}
+
+        {ai.provider === "ollama" && reachable && <div className="group glass-card">
+          <h3>Ollama-Einstellungen</h3>
+          <div className="small muted">✓ Kontextlänge, Speicherzeit und Nachdenken schickt Uni-Sheets bei jeder Anfrage selbst mit. Den Regler „Context length“ in Ollama musst du dafür nicht ändern; er gilt nur für andere Programme.</div>
+          <div className="small muted">🔒 „Expose Ollama to the network“ ausgeschaltet lassen: Dann erreicht nur dieser Rechner dein Modell.</div>
+          <div className="small muted">↻ Ollama aktualisiert sich selbst (Hinweis am Lama-Symbol). Neue Versionen machen Modelle oft schneller.</div>
+          {status?.version && <div className="small muted">Installierte Version: {status.version}</div>}
         </div>}
 
         <div className="group glass-card">

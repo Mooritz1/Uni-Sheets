@@ -39,9 +39,14 @@ struct LocalAISettingsTab: View {
             }
             if ai.provider != .off {
                 featuresSection
+                if ai.provider.usesServer { tuningSection }
                 runSection
             }
-            if ai.provider == .ollama, setup.reachable { manageSection }
+            if ai.provider.usesServer, setup.reachable { compareSection }
+            if ai.provider == .ollama, setup.reachable {
+                manageSection
+                ollamaSection
+            }
             if ai.provider.usesServer { advancedSection }
             privacySection
         }
@@ -480,8 +485,12 @@ struct LocalAISettingsTab: View {
                 Text("Noch keine Modelle auf diesem Mac.").font(.callout).foregroundStyle(.secondary)
             }
             ForEach(models) { m in
+                let a = setup.assessment(m)
                 InstalledModelRow(
                     model: m,
+                    verdict: a.verdict,
+                    notes: a.notes,
+                    score: setup.benchmarkResult(m.name)?.score?.total,
                     active: LocalAISetup.sameModel(m.name, ai.model),
                     loadedBytes: setup.isLoaded(m.name),
                     deleting: setup.deleting == m.name,
@@ -540,6 +549,140 @@ struct LocalAISettingsTab: View {
         let gb = Double(b) / 1_000_000_000
         if gb >= 1 { return gb.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "de_DE"))) + " GB" }
         return "\(b / 1_000_000) MB"
+    }
+
+    // MARK: Feinabstimmung
+
+    private var tuningSection: some View {
+        let t = ai.tuning
+        let rec = AIPreset.recommended(forRAMGB: ram)
+        let canThink = setup.capabilities.isEmpty || setup.capabilities.contains("thinking")
+        return Section {
+            Picker("Tempo und Gründlichkeit", selection: presetBinding) {
+                ForEach(AIPreset.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Text(ai.preset.detail + (ai.preset == rec ? " Passt zu deinem Mac." : ""))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if ai.preset == .custom {
+                Picker("Kontextlänge", selection: binding(\.contextTokens)) {
+                    ForEach(AITuning.contextChoices, id: \.self) { Text("\($0 / 1_024)k Token").tag($0) }
+                    if !AITuning.contextChoices.contains(ai.contextTokens) { Text("\(ai.contextTokens) Token").tag(ai.contextTokens) }
+                }
+                .help("Wie viel Text das Modell auf einmal sieht. Mehr = größere Abschnitte, aber mehr Arbeitsspeicher und langsamer.")
+                Picker("Auflösung der Seitenbilder", selection: binding(\.imageMaxSide)) {
+                    ForEach(AITuning.imageChoices, id: \.self) { Text("\($0) px").tag($0) }
+                    if !AITuning.imageChoices.contains(ai.imageMaxSide) { Text("\(ai.imageMaxSide) px").tag(ai.imageMaxSide) }
+                }
+                .help("Höher liest kleine Schrift und Formeln besser, braucht aber länger.")
+                Stepper("Seitenbilder je Anfrage: \(ai.imagesPerCall)", value: binding(\.imagesPerCall), in: 1...6)
+                Toggle(isOn: binding(\.thinking)) {
+                    RowLabel("Vor der Antwort nachdenken", canThink
+                             ? "Gründlicher bei schwierigen Themen, aber zwei- bis dreimal langsamer."
+                             : "Das gewählte Modell hat keinen Denkmodus.")
+                }
+                .disabled(!canThink)
+            }
+            LabeledContent("Wirksam") {
+                Text("\(t.contextTokens / 1_024)k Kontext · Bilder \(t.imageMaxSide) px · bis \(t.imagesPerCall) Bilder · \(t.thinking && canThink ? "mit" : "ohne") Nachdenken")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if ai.preset != rec {
+                Button("Empfehlung für deinen Mac: \(rec.label)") { model.settings.localAI.preset = rec }
+                    .controlSize(.small)
+            }
+        } header: {
+            Text("Feinabstimmung")
+        } footer: {
+            Text("Gilt für neue Auswertungen. Schon ausgewertete Dateien bleiben, bis du „Neu auswerten …“ wählst.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Beim Wechsel auf „Eigene“ die bisherigen Werte als Ausgangspunkt übernehmen.
+    private var presetBinding: Binding<AIPreset> {
+        Binding(get: { ai.preset }, set: { p in
+            var next = ai
+            if p == .custom, ai.preset != .custom {
+                let t = ai.tuning
+                next.contextTokens = t.contextTokens
+                next.imageMaxSide = t.imageMaxSide
+                next.imagesPerCall = t.imagesPerCall
+                next.thinking = t.thinking
+            }
+            next.preset = p
+            model.settings.localAI = next
+        })
+    }
+
+    // MARK: Bestes Modell finden
+
+    private var compareSection: some View {
+        let candidates = (setup.status?.models ?? []).filter { setup.assessment($0).verdict != .unusable }.map(\.name).sorted()
+        let results = setup.benchmarkResults.sorted { ($0.score?.total ?? -1) > ($1.score?.total ?? -1) }
+        let best = LocalAIBenchmark.best(setup.benchmarkResults)
+        return Section {
+            Text("Uni-Sheets gibt jedem installierten Modell dieselbe Probe-Unterlage (Text und ein Seitenbild mit Schaltplan) und bewertet Aufbau, Inhalt, Bildverständnis und Tempo. So siehst du auf deinem Rechner, welches Modell am besten passt.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if let running = setup.benchmarking {
+                    ProgressView().controlSize(.small)
+                    Text("Teste \(setup.benchmarkStep.done + 1) von \(setup.benchmarkStep.total): \(running)")
+                        .font(.caption).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Abbrechen") { setup.cancelBenchmark() }.controlSize(.small)
+                } else {
+                    Text(candidates.isEmpty ? "Kein nutzbares Modell installiert." : "\(candidates.count) Modell(e) · etwa \(candidates.count) Minute(n)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(results.isEmpty ? "Modelle vergleichen" : "Erneut vergleichen") {
+                        setup.runBenchmark(candidates, settings: ai,
+                                           pause: { model.analysis.stopRefinement() },
+                                           resume: { model.analysis.scheduleAllRefinements() })
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(candidates.isEmpty)
+                }
+            }
+            ForEach(results) { r in
+                BenchmarkRow(result: r, best: best?.model == r.model, active: LocalAISetup.sameModel(r.model, ai.model), use: { choose(r.model) })
+            }
+            if let best, !LocalAISetup.sameModel(best.model, ai.model), setup.benchmarking == nil {
+                Label("Beste Wahl auf deinem Rechner: \(best.model). Mit „Verwenden“ übernehmen, danach am besten „Neu auswerten …“.", systemImage: "lightbulb")
+                    .font(.caption)
+            }
+        } header: {
+            Text("Bestes Modell finden")
+        } footer: {
+            Text("Punkte: Aufbau 25, Inhalt 25, Formeln exakt 10, Bildverständnis 20, Tempo 20. Die Probe läuft mit deiner Feinabstimmung; die Hintergrund-Auswertung pausiert so lange. Andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Ollama selbst
+
+    private var ollamaSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Kontextlänge, Speicherdauer und Nachdenken schickt Uni-Sheets bei jeder Anfrage selbst mit. Den Kontext-Regler in den Ollama-Einstellungen musst du dafür nicht ändern.", systemImage: "checkmark.circle")
+                Label("In Ollama › Settings „Expose Ollama to the network“ ausgeschaltet lassen: dann ist die KI nur auf diesem Mac erreichbar.", systemImage: "lock")
+                Label("Updates installiert die Ollama-App selbst. Neue Versionen machen Modelle oft schneller.", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Ollama \(setup.status?.version ?? "–")").font(.caption)
+                Spacer()
+                Button("Ollama öffnen", action: openOllama)
+                    .controlSize(.small)
+                    .disabled(ollamaAppURL == nil)
+            }
+        } header: {
+            Text("Ollama-Einstellungen")
+        }
     }
 
     // MARK: Erweitert, Datenschutz
@@ -690,6 +833,9 @@ private struct CopyableCommand: View {
 
 private struct InstalledModelRow: View {
     var model: InstalledModel
+    var verdict: ModelAssessment.Verdict
+    var notes: [ModelAssessment.Note]
+    var score: Int?
     var active: Bool
     var loadedBytes: Int64?
     var deleting: Bool
@@ -707,9 +853,19 @@ private struct InstalledModelRow: View {
                     if active { Badge(text: "In Verwendung", tint: .accentColor) }
                     if let loadedBytes { Badge(text: "Im Arbeitsspeicher · \(LocalAISettingsTab.bytes(loadedBytes))", tint: .green) }
                 }
-                Text([model.parameterSize.map { "\($0) Parameter" }, model.sizeBytes.map { LocalAISettingsTab.bytes($0) }]
+                Text([model.parameterSize.map { "\($0) Parameter" }, model.quantization, model.sizeBytes.map { LocalAISettingsTab.bytes($0) }]
                         .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Badge(text: verdict.label, tint: verdictColor)
+                    if let score { Badge(text: "Vergleich: \(score) Punkte", tint: .secondary) }
+                }
+                ForEach(notes, id: \.text) { n in
+                    Label(n.text, systemImage: n.level == .good ? "checkmark" : n.level == .warn ? "exclamationmark.triangle" : "xmark.octagon")
+                        .font(.caption)
+                        .foregroundStyle(n.level == .good ? Color.secondary : n.level == .warn ? Color.orange : Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             if deleting {
@@ -720,7 +876,7 @@ private struct InstalledModelRow: View {
                         .controlSize(.small)
                         .help("Nimmt das Modell sofort aus dem Arbeitsspeicher.")
                 }
-                if !active {
+                if !active, verdict != .unusable {
                     Button("Verwenden", action: use).controlSize(.small)
                 }
                 Button(role: .destructive, action: delete) {
@@ -728,6 +884,55 @@ private struct InstalledModelRow: View {
                 }
                 .controlSize(.small)
                 .help("Modell löschen")
+            }
+        }
+    }
+}
+
+private extension InstalledModelRow {
+    var verdictColor: Color {
+        switch verdict {
+        case .suitable: .green
+        case .limited: .orange
+        case .unusable: .red
+        case .unknown: .secondary
+        }
+    }
+}
+
+private struct BenchmarkRow: View {
+    var result: LocalAIBenchmark.Result
+    var best: Bool
+    var active: Bool
+    var use: () -> Void
+
+    private static func num(_ d: Double, _ digits: Int = 0) -> String {
+        d.formatted(.number.precision(.fractionLength(digits)).locale(Locale(identifier: "de_DE")))
+    }
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(result.model).fontWeight(.medium)
+                    if best { Badge(text: "Beste Wahl", tint: .green) }
+                    if active { Badge(text: "In Verwendung", tint: .accentColor) }
+                }
+                if let s = result.score {
+                    ProgressView(value: Double(s.total), total: 100).frame(maxWidth: 220)
+                    Text("\(s.total) Punkte · Aufbau \(s.structure)/25 · Inhalt \(s.facts)/25 · Formeln \(s.accuracy)/10 · Bild \(result.vision ? "\(s.image)/20" : "–") · Tempo \(s.speed)/20")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text([result.seconds.map { "Probe in \(Self.num($0, 1)) s" },
+                          result.tokensPerSecond.map { "\(Self.num($0)) Token/s" },
+                          result.loadSeconds.map { "Laden \(Self.num($0, 1)) s" }].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label(result.error ?? "Kein Ergebnis", systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            if result.score != nil, !active {
+                Button("Verwenden", action: use).controlSize(.small)
             }
         }
     }

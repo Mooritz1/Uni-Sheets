@@ -12,7 +12,30 @@ struct InstalledModel: Hashable, Sendable, Identifiable {
     var name: String
     var sizeBytes: Int64?
     var parameterSize: String?
+    var quantization: String?
+    var family: String?
     var id: String { name }
+}
+
+/// Angaben aus `/api/show` (Ollama). `readable == false`: Ollama kann das Modell nicht lesen (defekt oder zu neu).
+struct ModelInfo: Sendable, Equatable {
+    var readable: Bool
+    var capabilities: [String] = []
+    var contextLength: Int?
+    var error: String?
+    var vision: Bool { capabilities.contains("vision") }
+    var thinking: Bool { capabilities.contains("thinking") }
+}
+
+/// Antwort samt Messwerten (für Vergleich und Probelauf).
+struct AIChatResult: Sendable {
+    var text: String
+    /// Ausgegebene Token (falls der Server sie meldet).
+    var outputTokens: Int?
+    /// Token je Sekunde beim Schreiben der Antwort (ohne Laden und Einlesen).
+    var tokensPerSecond: Double?
+    /// Gesamtdauer inklusive Laden des Modells.
+    var seconds: Double
 }
 
 struct AIServerStatus: Sendable, Equatable {
@@ -32,7 +55,8 @@ struct AIChatRequest: Sendable {
     var schema: String? = nil
     var maxTokens: Int? = nil
     var temperature: Double = 0.2
-    var contextTokens: Int = 16_384
+    /// nil = aus den Einstellungen (`LocalAISettings.tuning`).
+    var contextTokens: Int? = nil
 }
 
 /// HTTP-Client für Ollama (`/api/…`) und OpenAI-kompatible Server (`/v1/chat/completions`).
@@ -109,7 +133,9 @@ struct LocalAIClient: Sendable {
             let models = (t["models"] as? [[String: Any]] ?? []).compactMap { m -> InstalledModel? in
                 guard let name = (m["name"] ?? m["model"]) as? String else { return nil }
                 let details = m["details"] as? [String: Any]
-                return InstalledModel(name: name, sizeBytes: (m["size"] as? NSNumber)?.int64Value, parameterSize: (details?["parameter_size"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                func detail(_ k: String) -> String? { (details?[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+                return InstalledModel(name: name, sizeBytes: (m["size"] as? NSNumber)?.int64Value, parameterSize: detail("parameter_size"),
+                                      quantization: detail("quantization_level"), family: detail("family"))
             }
             return AIServerStatus(reachable: true, version: v["version"] as? String, models: models)
         } catch {
@@ -127,6 +153,22 @@ struct LocalAIClient: Sendable {
         let caps = (json(data)["capabilities"] as? [String]) ?? []
         await CapabilityCache.shared.set(key, caps)
         return caps
+    }
+
+    /// Fähigkeiten und Lesbarkeit eines installierten Modells (nur Ollama; sonst nil).
+    func modelInfo(_ name: String) async -> ModelInfo? {
+        guard settings.provider == .ollama, !name.isEmpty else { return nil }
+        do {
+            let j = json(try await request("\(Self.ollamaBase(settings.baseURL))/api/show", body: ["model": name], timeout: 15))
+            let caps = (j["capabilities"] as? [String]) ?? []
+            let info = j["model_info"] as? [String: Any] ?? [:]
+            let ctx = info.first { $0.key.hasSuffix(".context_length") }.flatMap { ($0.value as? NSNumber)?.intValue }
+            return ModelInfo(readable: !caps.isEmpty, capabilities: caps, contextLength: ctx, error: caps.isEmpty ? "Ollama meldet keine Fähigkeiten" : nil)
+        } catch let e as LocalAIError where e.kind == .unreachable || e.kind == .timeout {
+            return nil
+        } catch {
+            return ModelInfo(readable: false, error: (error as? LocalAIError)?.message ?? error.localizedDescription)
+        }
     }
 
     /// Kann das gewählte Modell Bilder lesen? OpenAI-kompatibel: unbekannt → ja versuchen.
@@ -176,14 +218,26 @@ struct LocalAIClient: Sendable {
     // MARK: Anfragen
 
     func chat(_ r: AIChatRequest) async throws -> String {
+        try await chatDetailed(r).text
+    }
+
+    /// Wie `chat`, mit Dauer und Tempo.
+    func chatDetailed(_ r: AIChatRequest) async throws -> AIChatResult {
         guard !settings.model.isEmpty else { throw LocalAIError(message: "Kein Modell gewählt", kind: .model) }
+        let start = Date()
         let schema = r.schema.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
-        if settings.provider == .openAI { return try await chatOpenAI(r, schema: schema) }
+        let tuning = settings.tuning
+        if settings.provider == .openAI {
+            let (text, tokens) = try await chatOpenAI(r, schema: schema)
+            let secs = Date().timeIntervalSince(start)
+            return AIChatResult(text: text, outputTokens: tokens, tokensPerSecond: tokens.map { Double($0) / max(secs, 0.001) }, seconds: secs)
+        }
         let caps = await capabilities()
+        let think = tuning.thinking && caps.contains("thinking")
         var user: [String: Any] = ["role": "user", "content": r.prompt]
         if !r.images.isEmpty { user["images"] = r.images.map { $0.base64EncodedString() } }
-        var options: [String: Any] = ["temperature": r.temperature, "num_ctx": r.contextTokens]
-        if let max = r.maxTokens { options["num_predict"] = max }
+        var options: [String: Any] = ["temperature": r.temperature, "num_ctx": r.contextTokens ?? tuning.contextTokens]
+        if let max = r.maxTokens { options["num_predict"] = think ? max * 3 : max }
         var body: [String: Any] = [
             "model": settings.model, "stream": false,
             "keep_alive": "\(max(0, settings.keepAliveMinutes))m",
@@ -191,16 +245,19 @@ struct LocalAIClient: Sendable {
             "options": options,
         ]
         if let schema { body["format"] = schema }
-        // Denkende Modelle ohne „Nachdenken“: viel schneller, für Lernnotizen ausreichend.
-        if caps.contains("thinking") { body["think"] = false }
+        // Denkende Modelle: standardmäßig ohne „Nachdenken“ (viel schneller), bei „Gründlich“ mit.
+        if caps.contains("thinking") { body["think"] = think }
         let j = json(try await request("\(Self.ollamaBase(settings.baseURL))/api/chat", body: body))
         guard let content = (j["message"] as? [String: Any])?["content"] as? String else {
             throw LocalAIError(message: "Leere Antwort des Modells", kind: .server)
         }
-        return content
+        let count = (j["eval_count"] as? NSNumber)?.intValue
+        let nanos = (j["eval_duration"] as? NSNumber)?.doubleValue
+        let tps = count.flatMap { c in nanos.flatMap { $0 > 0 ? Double(c) / ($0 / 1e9) : nil } }
+        return AIChatResult(text: content, outputTokens: count, tokensPerSecond: tps, seconds: Date().timeIntervalSince(start))
     }
 
-    private func chatOpenAI(_ r: AIChatRequest, schema: Any?) async throws -> String {
+    private func chatOpenAI(_ r: AIChatRequest, schema: Any?) async throws -> (String, Int?) {
         let user: Any
         if r.images.isEmpty {
             user = r.prompt
@@ -228,7 +285,7 @@ struct LocalAIClient: Sendable {
         guard let content = ((j["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String else {
             throw LocalAIError(message: "Leere Antwort des Modells", kind: .server)
         }
-        return content
+        return (content, ((j["usage"] as? [String: Any])?["completion_tokens"] as? NSNumber)?.intValue)
     }
 
     /// Gibt den Arbeitsspeicher sofort frei (Ollama: Modell entladen).

@@ -353,6 +353,9 @@ input, textarea { caret-color: var(--fg); }
 .ai-badge { font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 999px; background: var(--line); color: var(--fg2); }
 .ai-badge.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
 .ai-badge.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+.ai-badge.bad { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+.bad-text { color: var(--danger); }
+.ai-installed .ai-model-name > span { display: flex; flex-direction: column; gap: 2px; }
 .ai-badge.accent { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--fg); }
 .ai-bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; } .ai-bar > div { height: 100%; background: var(--accent); transition: width .3s; }
 .ai-cmd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .ai-cmd code { padding: 2px 6px; border-radius: 6px; background: var(--line); font-family: Consolas, monospace; user-select: text; }

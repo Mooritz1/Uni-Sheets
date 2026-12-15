@@ -7,15 +7,19 @@ import { randomUUID } from "node:crypto";
 import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
   applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
-  parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs,
-  type AICard, type AIStatus, type LocalAISettings, type NotesResult,
+  parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf,
+  BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark,
+  type AICard, type AIStatus, type BenchmarkResult, type LocalAISettings, type ModelInfo, type NotesResult,
 } from "../core/localai";
+import { benchmarkSlideJPEG } from "./benchmark-slide";
 import type { IndexedDocument, ModuleIndex, Topic } from "../core/types";
 import { aiSource } from "./extraction-client";
 
 export interface AIActivity {
   /** Gerade laufende Auswertung (Hintergrund) bzw. null. */
   refining: { moduleID: string; done: number; total: number; currentFile?: string } | null;
+  /** Modell-Vergleich: Fortschritt und Ergebnisse (bleiben bis zum nächsten Vergleich stehen). */
+  benchmark: { running: boolean; step?: string; done: number; total: number; results: BenchmarkResult[] };
   /** Modell-Download. */
   pull: { model: string; status: string; fraction?: number } | null;
   /** Letzter Fehler (z. B. Server nicht erreichbar) – wird in den Einstellungen angezeigt. */
@@ -41,7 +45,8 @@ const docTitle = (d: IndexedDocument) => d.displayTitle || d.title || path.basen
 const flat = (ts: Topic[]): Topic[] => ts.flatMap((t) => [t, ...flat(t.subtopics)]);
 
 export class AIService {
-  activity: AIActivity = { refining: null, pull: null, lastError: null };
+  activity: AIActivity = { refining: null, pull: null, lastError: null, benchmark: { running: false, done: 0, total: 0, results: [] } };
+  private benchAbort: AbortController | null = null;
   private queue: string[] = [];
   private running = false;
   private stopped = false;
@@ -68,6 +73,70 @@ export class AIService {
     const loaded = st.reachable ? await c.loaded() : {};
     const ram = Math.round(os.totalmem() / 1024 ** 3);
     return { ...st, capabilities: caps, totalRAMGB: ram, recommended: recommendModel(ram).id, loaded };
+  }
+
+  /** Fähigkeiten und Lesbarkeit aller installierten Ollama-Modelle (für die Einschätzung in der Liste). */
+  async modelInfos(): Promise<Record<string, ModelInfo>> {
+    const s = this.host.settings();
+    if (s.provider !== "ollama") return {};
+    const c = this.client(s);
+    const st = await c.status();
+    const out: Record<string, ModelInfo> = {};
+    for (const m of st.models) { const i = await c.modelInfo(m.name); if (i) out[m.name] = i; }
+    return out;
+  }
+
+  // ----- Modell-Vergleich -----
+
+  private benchRunning = false;
+
+  /**
+   * Gibt jedem Modell dieselbe Probe-Unterlage (Text + Seitenbild) und bewertet die Antwort.
+   * Die Hintergrund-Auswertung pausiert so lange; das gerade verwendete Modell kommt zuletzt und bleibt geladen.
+   */
+  async benchmark(models: string[]): Promise<BenchmarkResult[]> {
+    if (this.benchRunning || !models.length) return this.activity.benchmark.results;
+    const base = this.host.settings();
+    const order = [...models.filter((m) => !sameModel(m, base.model)), ...models.filter((m) => sameModel(m, base.model))];
+    const ctrl = new AbortController(); this.benchAbort = ctrl;
+    this.benchRunning = true;
+    this.refineAbort?.abort();
+    const results: BenchmarkResult[] = [];
+    const update = (step?: string) => this.emit({ benchmark: { running: this.benchRunning, step, done: results.length, total: order.length, results: [...results] } });
+    try {
+      for (const model of order) {
+        if (ctrl.signal.aborted) break;
+        update(model);
+        results.push(await this.benchmarkOne(model, base, sameModel(model, base.model), ctrl.signal));
+      }
+    } finally {
+      this.benchRunning = false; this.benchAbort = null;
+      update(undefined);
+      if (this.queue.length) void this.drain();
+    }
+    return results;
+  }
+  cancelBenchmark() { this.benchAbort?.abort(); }
+
+  private async benchmarkOne(model: string, base: LocalAISettings, keepLoaded: boolean, signal: AbortSignal): Promise<BenchmarkResult> {
+    const c = this.client({ ...base, model });
+    const info = await c.modelInfo(model);
+    if (info && !info.readable) return { model, vision: false, error: `Lässt sich nicht laden${info.error ? `: ${info.error}` : ""}` };
+    const vision = base.provider === "ollama" ? !!info?.capabilities.includes("vision") : true;
+    let result: BenchmarkResult;
+    try {
+      const warm = await c.chatDetailed({ system: "Antworte knapp auf Deutsch.", prompt: "Antworte nur mit dem Wort: Bereit", maxTokens: 16 }, signal);
+      const images = vision ? [await benchmarkSlideJPEG()] : undefined;
+      const r = await c.chatDetailed({
+        system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: BENCHMARK_TITLE, kind: "lecture", batch: benchmarkBatch(vision), part: 1, parts: 1, withOverview: true }),
+        images, schema: NOTES_OVERVIEW_SCHEMA, maxTokens: 3000,
+      }, signal);
+      result = { model, score: scoreBenchmark(r.text, r.ms / 1000, vision), ms: r.ms, loadMs: warm.ms, tokensPerSecond: r.tokensPerSecond, vision };
+    } catch (e: any) {
+      result = { model, vision, error: e?.message ?? String(e) };
+    }
+    if (!keepLoaded) await c.unload(model);
+    return result;
   }
 
   /** Modell löschen (gibt Speicherplatz frei). */
@@ -158,7 +227,7 @@ export class AIService {
     const doc = idx.documents.find((d) => needsAIRefinement(d) && !this.failed.has(d.id));
     const prog = refinementProgress(idx.documents);
     if (!doc) return true;
-    while ((this.host.analysisBusy() || this.cardsRunning) && !this.stopped) await new Promise((r) => setTimeout(r, 1500));
+    while ((this.host.analysisBusy() || this.cardsRunning || this.benchRunning) && !this.stopped) await new Promise((r) => setTimeout(r, 1500));
     this.emit({ refining: { moduleID, done: prog.done, total: prog.total, currentFile: docTitle(doc) } });
     try {
       const updated = await this.refineDocument(doc, mod.dir);
@@ -176,6 +245,8 @@ export class AIService {
         this.queue = [];
         return true;
       }
+      // Vom Modell-Vergleich unterbrochen: dieselbe Datei danach erneut.
+      if (e instanceof LocalAIError && e.kind === "cancelled" && this.benchRunning) return false;
       if (e instanceof LocalAIError && e.kind === "cancelled") { this.queue = []; return true; }
       this.failed.add(doc.id);
       this.host.log("warn", `KI-Auswertung übersprungen: ${e?.message ?? e}`);
@@ -191,7 +262,7 @@ export class AIService {
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
     const ctrl = new AbortController(); this.refineAbort = ctrl;
     const file = path.join(moduleDir, ...doc.relativePath.split("/"));
-    const src = await aiSource({ filePath: file, type: doc.fileType, sections: sectionSpecs(doc), vision });
+    const src = await aiSource({ filePath: file, type: doc.fileType, sections: sectionSpecs(doc), vision, tuning: tuningOf(s) });
     const title = docTitle(doc), kind = doc.kind ?? "other";
     if (doc.fileType === "image") {
       const img = src.images[0];
@@ -232,8 +303,18 @@ export class AIService {
       if (!t) continue;
       if (t.aiExplanation) return t.aiExplanation;
       const end = Math.max(t.pageIndex, t.endPageIndex ?? t.pageIndex);
-      const src = await aiSource({ filePath: path.join(mod.dir, ...d.relativePath.split("/")), type: d.fileType, sections: [{ title: t.title, firstPage: t.pageIndex, lastPage: end }], vision: false });
-      const text = (await this.client(s).chat({ system: SYSTEM_PROMPT.replace("- Antworte ausschließlich mit JSON im verlangten Format.", ""), prompt: explanationPrompt({ topicTitle: t.title, keyPoints: t.keyPoints.map((k) => k.text), sourceText: src.batches[0]?.sections[0]?.text ?? "" }), maxTokens: 600 })).trim();
+      const c = this.client(s);
+      const caps = await c.capabilities();
+      // Mit Bildverständnis gehen Seiten des Themas mit Abbildungen, Diagrammen oder Scans als Bild mit.
+      const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
+      const tuning = tuningOf(s);
+      const src = await aiSource({ filePath: path.join(mod.dir, ...d.relativePath.split("/")), type: d.fileType, sections: [{ title: t.title, firstPage: t.pageIndex, lastPage: end }], vision, tuning });
+      const imagePages = src.batches.flatMap((b) => b.imagePages).filter((p) => src.images[p]).slice(0, tuning.imagesPerCall);
+      const text = (await c.chat({
+        system: SYSTEM_PROMPT.replace("- Antworte ausschließlich mit JSON im verlangten Format.", ""),
+        prompt: explanationPrompt({ topicTitle: t.title, keyPoints: t.keyPoints.map((k) => k.text), sourceText: src.batches.map((b) => b.sections.map((x) => x.text).join("\n")).join("\n"), imagePages }),
+        images: imagePages.length ? imagePages.map((p) => src.images[p]) : undefined, maxTokens: 600,
+      })).trim();
       if (text.length < 20) return null;
       const update = (ts: Topic[]): Topic[] => ts.map((x) => (x.id === topicID ? { ...x, aiExplanation: text } : { ...x, subtopics: update(x.subtopics) }));
       const fresh = this.host.loadIndex(moduleID);
@@ -265,7 +346,7 @@ export class AIService {
       const d = docs[i];
       onProgress(i, docs.length, docTitle(d));
       try {
-        const src = await aiSource({ filePath: path.join(mod.dir, ...d.relativePath.split("/")), type: d.fileType, sections: sectionSpecs(d), vision });
+        const src = await aiSource({ filePath: path.join(mod.dir, ...d.relativePath.split("/")), type: d.fileType, sections: sectionSpecs(d), vision, tuning: tuningOf(this.host.settings()) });
         const wanted = o.perDocument ?? Math.min(30, Math.max(4, Math.round(d.pageCount * 0.6)));
         for (const b of src.batches) {
           const share = Math.max(2, Math.round(wanted * (b.sections.length / Math.max(1, src.batches.reduce((n, x) => n + x.sections.length, 0)))));

@@ -50,6 +50,8 @@ jobs:
   macos-app:
     name: macOS-App (Build, Tests)
     runs-on: macos-latest
+    # Hängt ein Test (z. B. Vision/PDFKit auf dem virtuellen Mac), bricht der Job nach 40 Minuten ab statt nach 6 Stunden.
+    timeout-minutes: 40
     steps:
       - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
         shell: bash
@@ -71,6 +73,7 @@ jobs:
         run: |
           xcodebuild test -project UniSheets.xcodeproj -scheme UniSheets \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO
 
   pflege:

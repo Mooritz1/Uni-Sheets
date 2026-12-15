@@ -18,13 +18,30 @@ enum TestDocuments {
     }
 
     /// Schreibt ein PDF mit echter Textebene (Helvetica), eine Zeile pro Eintrag.
-    static func writePDF(to url: URL, pages: [[Line]], landscape: Bool = false) throws {
+    /// Grafik auf einer Testseite: Rasterbild (Anteile der Seite) und/oder gezeichnete Linien (Diagramm).
+    struct Figure {
+        var image: CGRect? = nil
+        var paths = 0
+    }
+
+    static func writePDF(to url: URL, pages: [[Line]], landscape: Bool = false, figures: [Int: Figure] = [:]) throws {
         var box = CGRect(x: 0, y: 0, width: landscape ? 842 : 595, height: landscape ? 595 : 842)
         guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        for page in pages {
+        for (index, page) in pages.enumerated() {
             context.beginPDFPage(nil)
+            if let figure = figures[index] {
+                if let r = figure.image, let image = testImage() {
+                    context.draw(image, in: CGRect(x: r.minX * box.width, y: r.minY * box.height, width: r.width * box.width, height: r.height * box.height))
+                }
+                context.setStrokeColor(CGColor(gray: 0, alpha: 1))
+                for i in 0..<figure.paths {
+                    context.move(to: CGPoint(x: 50 + CGFloat(i % 20) * 10, y: 100))
+                    context.addLine(to: CGPoint(x: 60 + CGFloat(i % 20) * 10, y: 150 + CGFloat(i)))
+                    context.strokePath()
+                }
+            }
             var y = box.height - 70
             for line in page {
                 let font = NSFont(name: line.bold ? "Helvetica-Bold" : "Helvetica", size: line.size)
@@ -38,6 +55,15 @@ enum TestDocuments {
             context.endPDFPage()
         }
         context.closePDF()
+    }
+
+    /// Kleines Farbbild (8 × 8) für Seiten mit Abbildung.
+    private static func testImage() -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(red: 0.9, green: 0.2, blue: 0.1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 4))
+        ctx.setFillColor(CGColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)); ctx.fill(CGRect(x: 0, y: 4, width: 8, height: 4))
+        return ctx.makeImage()
     }
 
     /// Rendert Textzeilen in ein PNG (für OCR-Tests).

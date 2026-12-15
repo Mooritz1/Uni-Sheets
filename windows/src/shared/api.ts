@@ -2,7 +2,7 @@ import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, M
 import type { FlashStore } from "../core/cards";
 import type { Handnote, ModuleAnnotations } from "../core/annotations";
 import type { StudyGuide } from "../core/studyguide";
-import type { AIStatus, LocalAISettings } from "../core/localai";
+import type { AIStatus, BenchmarkResult, LocalAISettings, ModelInfo } from "../core/localai";
 import type { AIActivity, AICardResult } from "../main/ai-service";
 
 export type { AIActivity, AICardResult };
@@ -118,6 +118,11 @@ export interface Api {
   aiCancelPull(): Promise<void>;
   aiDeleteModel(model: string): Promise<{ ok: boolean; error?: string }>;
   aiUnloadModel(model: string): Promise<void>;
+  /** Fähigkeiten und Lesbarkeit aller installierten Ollama-Modelle. */
+  aiModelInfos(): Promise<Record<string, ModelInfo>>;
+  /** Modell-Vergleich mit der Probe-Unterlage; Fortschritt kommt über `ai.benchmark` im App-Zustand. */
+  aiBenchmark(models: string[]): Promise<BenchmarkResult[]>;
+  aiCancelBenchmark(): Promise<void>;
   /** Alle Module (bzw. eines) jetzt mit der KI auswerten; neu = vorhandene KI-Ergebnisse verwerfen. */
   aiRefine(moduleID: string | null, redo: boolean): Promise<void>;
   aiStop(): Promise<void>;
@@ -138,5 +143,5 @@ export type AppEvent =
   | { type: "ai"; activity: AIActivity }
   | { type: "aiCards"; done: number; total: number; file?: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiModelInfos", "aiBenchmark", "aiCancelBenchmark", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards"];
 export type _Unused = ModuleEvent;

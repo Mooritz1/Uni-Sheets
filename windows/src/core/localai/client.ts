@@ -1,10 +1,14 @@
 // HTTP-Client für lokale Sprachmodelle (Spiegel: UniSheets/LocalAI/LocalAIClient.swift).
 // Ollama (nativ: /api/…) und OpenAI-kompatible Server (/v1/chat/completions). `fetch` ist injizierbar (Tests).
-import type { LocalAISettings } from "./settings";
+import { tuningOf, type LocalAISettings } from "./settings";
 
 export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text(): Promise<string>; body?: any }>;
 
-export interface InstalledModel { name: string; sizeBytes?: number; parameterSize?: string; family?: string }
+export interface InstalledModel { name: string; sizeBytes?: number; parameterSize?: string; quantization?: string; family?: string }
+/** Angaben aus `/api/show`. `readable: false` = Ollama kann das Modell nicht lesen (defekt oder zu neu). */
+export interface ModelInfo { readable: boolean; capabilities: string[]; contextLength?: number; error?: string }
+/** Antwort samt Messwerten (Vergleich, Probelauf). */
+export interface ChatResult { text: string; outputTokens?: number; tokensPerSecond?: number; ms: number }
 export interface AIStatus { reachable: boolean; version?: string; models: InstalledModel[]; error?: string }
 
 export interface ChatRequest {
@@ -84,7 +88,7 @@ export class LocalAIClient {
       const base = ollamaBase(this.settings.baseURL);
       const v = JSON.parse(await this.request(`${base}/api/version`, { timeoutMs: 5000 }));
       const t = JSON.parse(await this.request(`${base}/api/tags`, { timeoutMs: 5000 }));
-      const models: InstalledModel[] = (t?.models ?? []).map((m: any) => ({ name: String(m.name ?? m.model), sizeBytes: m.size, parameterSize: m.details?.parameter_size || undefined, family: m.details?.family }));
+      const models: InstalledModel[] = (t?.models ?? []).map((m: any) => ({ name: String(m.name ?? m.model), sizeBytes: m.size, parameterSize: m.details?.parameter_size || undefined, quantization: m.details?.quantization_level || undefined, family: m.details?.family || undefined }));
       return { reachable: true, version: v?.version, models };
     } catch (e: any) {
       return { reachable: false, models: [], error: e?.message ?? String(e) };
@@ -102,6 +106,20 @@ export class LocalAIClient {
       this.capabilityCache.set(model, caps);
       return caps;
     } catch { return []; }
+  }
+
+  /** Fähigkeiten und Lesbarkeit eines installierten Modells (nur Ollama; sonst null). */
+  async modelInfo(model: string): Promise<ModelInfo | null> {
+    if (this.settings.provider !== "ollama" || !model) return null;
+    try {
+      const j = JSON.parse(await this.request(`${ollamaBase(this.settings.baseURL)}/api/show`, { body: { model }, timeoutMs: 15_000 }));
+      const caps: string[] = Array.isArray(j?.capabilities) ? j.capabilities.map(String) : [];
+      const ctxKey = Object.keys(j?.model_info ?? {}).find((k) => k.endsWith(".context_length"));
+      return { readable: caps.length > 0, capabilities: caps, contextLength: ctxKey ? Number(j.model_info[ctxKey]) : undefined, error: caps.length ? undefined : "Ollama meldet keine Fähigkeiten" };
+    } catch (e: any) {
+      if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "timeout")) return null;
+      return { readable: false, capabilities: [], error: e?.message ?? String(e) };
+    }
   }
 
   /** Lädt ein Modell herunter (nur Ollama) und meldet den Fortschritt (0…1). */
@@ -145,10 +163,22 @@ export class LocalAIClient {
 
   /** Eine Anfrage, Antwort als Text (bei Schema: JSON-Text). */
   async chat(req: ChatRequest, signal?: AbortSignal): Promise<string> {
+    return (await this.chatDetailed(req, signal)).text;
+  }
+
+  /** Wie `chat`, mit Dauer und Tempo. */
+  async chatDetailed(req: ChatRequest, signal?: AbortSignal): Promise<ChatResult> {
     const model = this.settings.model;
     if (!model) throw new LocalAIError("Kein Modell gewählt", "model");
-    if (this.settings.provider === "openai") return this.chatOpenAI(model, req, signal);
+    const t0 = Date.now();
+    const tuning = tuningOf(this.settings);
+    if (this.settings.provider === "openai") {
+      const { text, tokens } = await this.chatOpenAI(model, req, signal);
+      const ms = Date.now() - t0;
+      return { text, outputTokens: tokens, tokensPerSecond: tokens != null ? tokens / Math.max(ms / 1000, 0.001) : undefined, ms };
+    }
     const caps = await this.capabilities(model);
+    const think = tuning.thinking && caps.includes("thinking");
     const body: Record<string, unknown> = {
       model, stream: false,
       keep_alive: `${Math.max(0, this.settings.keepAliveMinutes)}m`,
@@ -156,18 +186,20 @@ export class LocalAIClient {
         { role: "system", content: req.system },
         { role: "user", content: req.prompt, ...(req.images?.length ? { images: req.images } : {}) },
       ],
-      options: { temperature: req.temperature ?? 0.2, num_ctx: req.contextTokens ?? 16384, ...(req.maxTokens ? { num_predict: req.maxTokens } : {}) },
+      options: { temperature: req.temperature ?? 0.2, num_ctx: req.contextTokens ?? tuning.contextTokens, ...(req.maxTokens ? { num_predict: think ? req.maxTokens * 3 : req.maxTokens } : {}) },
       ...(req.schema ? { format: req.schema } : {}),
-      // Denkende Modelle (Qwen 3.5, Gemma 4): ohne „Nachdenken“ antworten – viel schneller, für Lernnotizen ausreichend.
-      ...(caps.includes("thinking") ? { think: false } : {}),
+      // Denkende Modelle (Qwen 3.5, Gemma 4): standardmäßig ohne „Nachdenken“ (viel schneller), bei „Gründlich“ mit.
+      ...(caps.includes("thinking") ? { think } : {}),
     };
     const j = JSON.parse(await this.request(`${ollamaBase(this.settings.baseURL)}/api/chat`, { body, signal }));
     const content = j?.message?.content;
     if (typeof content !== "string") throw new LocalAIError("Leere Antwort des Modells", "server");
-    return content;
+    const count = typeof j.eval_count === "number" ? j.eval_count : undefined;
+    const tps = count != null && j.eval_duration > 0 ? count / (j.eval_duration / 1e9) : undefined;
+    return { text: content, outputTokens: count, tokensPerSecond: tps, ms: Date.now() - t0 };
   }
 
-  private async chatOpenAI(model: string, req: ChatRequest, signal?: AbortSignal): Promise<string> {
+  private async chatOpenAI(model: string, req: ChatRequest, signal?: AbortSignal): Promise<{ text: string; tokens?: number }> {
     const user = req.images?.length
       ? [{ type: "text", text: req.prompt }, ...req.images.map((b64) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } }))]
       : req.prompt;
@@ -189,7 +221,7 @@ export class LocalAIClient {
     }
     const content = j?.choices?.[0]?.message?.content;
     if (typeof content !== "string") throw new LocalAIError("Leere Antwort des Modells", "server");
-    return content;
+    return { text: content, tokens: typeof j?.usage?.completion_tokens === "number" ? j.usage.completion_tokens : undefined };
   }
 
   /** Gibt den Arbeitsspeicher sofort frei (Ollama: Modell entladen). */

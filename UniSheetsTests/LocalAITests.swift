@@ -262,4 +262,131 @@ struct LocalAITests {
         #expect(cards.count >= 2)
         await LocalAIClient(settings: settings).unload()
     }
+
+    // MARK: Feinabstimmung, Einschätzung, Vergleich
+
+    @Test func tuningPresetsAndCustomValues() throws {
+        var s = LocalAISettings()
+        #expect(s.tuning == .preset(.balanced))
+        s.preset = .custom
+        s.contextTokens = 32_768
+        s.imageMaxSide = 1_600
+        s.imagesPerCall = 5
+        s.thinking = true
+        #expect(s.tuning.contextTokens == 32_768 && s.tuning.thinking)
+        #expect(s.tuning.budget.charsPerCall > AITuning.preset(.balanced).budget.charsPerCall)
+        #expect(AITuning.preset(.fast).budget.charsPerCall < AITuning.preset(.balanced).budget.charsPerCall)
+        let json = #"{"provider":"ollama","model":"qwen3.5:4b","preset":"custom","contextTokens":999999,"imagesPerCall":0}"#
+        let d = try JSONDecoder().decode(LocalAISettings.self, from: Data(json.utf8))
+        #expect(d.preset == .custom && d.contextTokens == 131_072 && d.imagesPerCall == 1)
+        #expect(AIPreset.recommended(forRAMGB: 24) == .balanced)
+        #expect(AIPreset.recommended(forRAMGB: 8) == .fast)
+    }
+
+    @Test func modelAssessment() {
+        #expect(ModelAssessment.billions("1.73B") == 1.73)
+        #expect(ModelAssessment.billions("800M") == 0.8)
+        let qwen = InstalledModel(name: "qwen3.5:4b", sizeBytes: 3_800_000_000, quantization: "nvfp4")
+        let good = ModelAssessment.notes(qwen, info: ModelInfo(readable: true, capabilities: ["completion", "vision", "thinking"]), ramGB: 24)
+        #expect(ModelAssessment.verdict(good, info: ModelInfo(readable: true, capabilities: ["completion"])) == .suitable)
+        let tiny = InstalledModel(name: "hf.co/x/lfm3-2b-vl-abliter8-gguf:BF16", sizeBytes: 3_600_000_000, parameterSize: "1.73B", quantization: "BF16")
+        let notes = ModelAssessment.notes(tiny, info: ModelInfo(readable: true, capabilities: ["completion", "vision"]), ramGB: 24)
+        #expect(notes.filter { $0.level == .warn }.count == 3)
+        #expect(ModelAssessment.verdict(notes, info: ModelInfo(readable: true)) == .limited)
+        let broken = ModelAssessment.notes(InstalledModel(name: "bonsai:latest"), info: ModelInfo(readable: false), ramGB: 24)
+        #expect(ModelAssessment.verdict(broken, info: ModelInfo(readable: false)) == .unusable)
+        let big = ModelAssessment.notes(InstalledModel(name: "x:70b", sizeBytes: 40_000_000_000), info: ModelInfo(readable: true, capabilities: ["completion"]), ramGB: 24)
+        #expect(big.contains { $0.text.hasPrefix("Groß") })
+        #expect(big.contains { $0.text.hasPrefix("Kein Bildverständnis") })
+    }
+
+    @Test func benchmarkScoring() throws {
+        #expect(LocalAIBenchmark.slideJPEG().map { $0.count > 10_000 } == true)
+        let good = #"""
+        {"sections":[{"n":1,"summary":"Das Ohmsche Gesetz verknüpft Spannung, Strom und Widerstand linear miteinander.","keyPoints":["U = R · I","Leistung P = U · I"]},
+        {"n":2,"summary":"Die Kirchhoffschen Regeln beschreiben Knoten und Maschen in jedem Netzwerk.","keyPoints":["Knotenregel","Maschenregel","Reihenschaltung addiert Widerstände"]},
+        {"n":3,"summary":"Die Wheatstone-Brücke misst unbekannte Widerstände über den Abgleich der Brücke.","keyPoints":["R1/R2 = R3/R4"]}],
+        "terms":[{"term":"Masche","explanation":"geschlossener Umlauf","page":2}],
+        "overview":"Die Probe behandelt Gleichstromnetze: zuerst das Ohmsche Gesetz, dann die Kirchhoffschen Regeln und schließlich die Wheatstone-Brücke zur genauen Widerstandsmessung im Labor.",
+        "examFocus":["Ohmsches Gesetz anwenden","Abgleichbedingung"]}
+        """#
+        let s = LocalAIBenchmark.score(good, seconds: 20, vision: true)
+        #expect(s == LocalAIBenchmark.Score(structure: 25, facts: 25, accuracy: 10, image: 20, speed: 20))
+        let blind = LocalAIBenchmark.score(good, seconds: 120, vision: false)
+        #expect(blind.image == 0 && blind.speed == 0)
+        #expect(LocalAIBenchmark.score("kein json", seconds: 5, vision: true).total == 20)
+        let a = LocalAIBenchmark.Result(model: "a", score: s, seconds: 30, vision: true)
+        let b = LocalAIBenchmark.Result(model: "b", score: s, seconds: 20, vision: true)
+        let c = LocalAIBenchmark.Result(model: "c", vision: false, error: "x")
+        #expect(LocalAIBenchmark.best([a, b, c])?.model == "b")
+    }
+
+    /// Vergleich aller installierten Modelle (nur mit `TEST_RUNNER_UNISHEETS_AI_BENCH=1`).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["UNISHEETS_AI_BENCH"] == "1"))
+    func benchmarkInstalledModels() async throws {
+        var settings = LocalAISettings()
+        settings.provider = .ollama
+        settings.model = ProcessInfo.processInfo.environment["UNISHEETS_AI_MODEL"] ?? "qwen3.5:4b"
+        let client = LocalAIClient(settings: settings)
+        let status = await client.status()
+        try #require(status.reachable, "Ollama läuft nicht")
+        if let jpeg = LocalAIBenchmark.slideJPEG() {
+            let url = FileManager.default.temporaryDirectory.appending(path: "unisheets-probe.jpg")
+            try jpeg.write(to: url)
+            print("Probe-Folie: \(url.path)")
+        }
+        for m in status.models {
+            let info = await client.modelInfo(m.name)
+            let notes = ModelAssessment.notes(m, info: info, ramGB: CatalogModel.installedRAMGB)
+            print("Einschätzung \(m.name): \(ModelAssessment.verdict(notes, info: info).label) – \(notes.map(\.text))")
+            let r = await LocalAIBenchmark.run(model: m.name, settings: settings, keepLoaded: false)
+            print("Vergleich \(m.name): \(r.score.map { "\($0.total) (Aufbau \($0.structure), Inhalt \($0.facts), Bild \($0.image), Tempo \($0.speed))" } ?? "–") · \(r.seconds.map { String(format: "%.1f s", $0) } ?? "–") · \(r.tokensPerSecond.map { String(format: "%.0f tok/s", $0) } ?? "–") · Laden \(r.loadSeconds.map { String(format: "%.1f s", $0) } ?? "–") · \(r.error ?? "ok")")
+        }
+    }
+
+    /// Seiten mit Abbildungen, Diagrammen oder Scans gehen als Bild an das Modell, Logos und Hintergründe nicht.
+    @Test func figuresInPDFsAreDetected() throws {
+        let dir = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "VL.pdf")
+        func long(_ t: String) -> [TestDocuments.Line] {
+            (1...12).map { TestDocuments.Line(text: "\(t) Zeile \($0): Dieser Text ist lang genug, damit die Seite als Textseite gilt.", size: 12) }
+        }
+        try TestDocuments.writePDF(to: url, pages: [long("Nur Text"), long("Mit Foto"), long("Mit Diagramm"), long("Mit Logo"), long("Mit Hintergrund")],
+                                   figures: [1: .init(image: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.4)),
+                                             2: .init(paths: 60),
+                                             3: .init(image: CGRect(x: 0.9, y: 0.9, width: 0.05, height: 0.05)),
+                                             4: .init(image: CGRect(x: 0, y: 0, width: 1, height: 1))])
+        let g = PDFGraphicsScanner.scan(url: url)
+        #expect(g.count == 5)
+        #expect(g[0] == PageGraphics(imageArea: 0, paths: 0))
+        #expect(abs(g[1].imageArea - 0.2) < 0.01)
+        #expect(g[2].paths >= 60)
+        #expect(g[3].imageArea == 0 && g[4].imageArea == 0)
+
+        let specs = (0..<5).map { LocalAIRefinement.SectionSpec(title: "T\($0)", firstPage: $0, lastPage: $0, topicID: nil) }
+        var tuning = AITuning.preset(.balanced)
+        tuning.imagesPerCall = 1
+        let src = AISourceLoader.load(url, type: .pdf, sections: specs, vision: true, tuning: tuning)
+        // Je Aufruf nur ein Bild erlaubt: die Abbildungen landen in getrennten Aufrufen statt verloren zu gehen.
+        #expect(src.batches.flatMap(\.imagePages) == [1, 2])
+        #expect(src.batches.allSatisfy { $0.imagePages.count <= 1 })
+        #expect(src.images.keys.sorted() == [1, 2])
+        #expect(AISourceLoader.load(url, type: .pdf, sections: specs, vision: false, tuning: tuning).batches.flatMap(\.imagePages).isEmpty)
+        let batch = try #require(src.batches.first { !$0.imagePages.isEmpty })
+        #expect(LocalAIPrompts.notesPrompt(documentTitle: "VL", kind: .lecture, batch: batch, part: 1, parts: 1).contains(LocalAIPrompts.figureNote))
+    }
+
+    @Test func figurePagesRankAfterScans() {
+        let pages = [AIPageInfo(index: 0, chars: 100, ocr: false),
+                     AIPageInfo(index: 1, chars: 900, ocr: false, imageArea: 0.1),
+                     AIPageInfo(index: 2, chars: 900, ocr: false, imageArea: 0.6),
+                     AIPageInfo(index: 3, chars: 0, ocr: true)]
+        let sections = [AISection(title: "A", firstPage: 0, lastPage: 3, text: "x")]
+        var budget = AIBudget(); budget.imagesPerCall = 2
+        #expect(LocalAIPrompts.planBatches(sections, pages: pages, vision: true, budget: budget)[0].imagePages == [2, 3])
+        budget.imagesPerCall = 3
+        #expect(LocalAIPrompts.planBatches(sections, pages: pages, vision: true, budget: budget)[0].imagePages == [1, 2, 3])
+    }
+
 }

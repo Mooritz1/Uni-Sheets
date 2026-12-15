@@ -24,6 +24,59 @@ enum AIProvider: String, Codable, Sendable, CaseIterable, Identifiable {
     var usesServer: Bool { self == .ollama || self == .openAI }
 }
 
+/// Voreinstellungen für Tempo und Gründlichkeit. Spiegel: `AIPreset` in `settings.ts`.
+enum AIPreset: String, Codable, Sendable, CaseIterable, Identifiable {
+    case fast, balanced, thorough, custom
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .fast: "Schnell"
+        case .balanced: "Ausgewogen"
+        case .thorough: "Gründlich"
+        case .custom: "Eigene"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .fast: "Kleinere Abschnitte, Seitenbilder in geringerer Auflösung. Für Rechner mit wenig Arbeitsspeicher oder sehr viele Dateien."
+        case .balanced: "Empfohlen: gute Ergebnisse bei angenehmem Tempo."
+        case .thorough: "Mehr Text und Seitenbilder je Anfrage, höhere Auflösung, das Modell denkt vor der Antwort nach. Deutlich langsamer, braucht mehr Arbeitsspeicher."
+        case .custom: "Alle Werte selbst wählen."
+        }
+    }
+    /// Empfehlung nach Arbeitsspeicher (GB).
+    static func recommended(forRAMGB ram: Int) -> AIPreset { ram >= 32 ? .thorough : ram >= 12 ? .balanced : .fast }
+}
+
+/// Wirksame Werte für Anfragen und Seitenbilder.
+struct AITuning: Sendable, Equatable {
+    /// Kontextlänge je Anfrage (Ollama `num_ctx`).
+    var contextTokens: Int
+    /// Längste Kante der Seitenbilder in Pixeln.
+    var imageMaxSide: Int
+    /// Höchstens so viele Seitenbilder je Anfrage.
+    var imagesPerCall: Int
+    /// Modelle mit Denkmodus vor der Antwort nachdenken lassen (langsamer, oft gründlicher).
+    var thinking: Bool
+
+    static func preset(_ p: AIPreset) -> AITuning {
+        switch p {
+        case .fast: AITuning(contextTokens: 8_192, imageMaxSide: 1_024, imagesPerCall: 2, thinking: false)
+        case .balanced, .custom: AITuning(contextTokens: 16_384, imageMaxSide: 1_280, imagesPerCall: 3, thinking: false)
+        case .thorough: AITuning(contextTokens: 32_768, imageMaxSide: 1_600, imagesPerCall: 5, thinking: true)
+        }
+    }
+
+    static let contextChoices = [8_192, 16_384, 32_768]
+    static let imageChoices = [1_024, 1_280, 1_600]
+
+    /// Textmenge je Anfrage passend zur Kontextlänge (≈ 3,5 Zeichen je Token, Platz für Bilder und Antwort).
+    var budget: AIBudget {
+        let chars = min(24_000, Int(Double(contextTokens) * 0.55))
+        return AIBudget(charsPerCall: chars, charsPerSection: max(1_600, chars * 36 / 100), sectionsPerCall: contextTokens >= 32_768 ? 8 : 6, imagesPerCall: imagesPerCall)
+    }
+}
+
 /// Einstellungen der optionalen lokalen KI. Gespeichert in `settings.json` (Schlüssel `localAI`).
 struct LocalAISettings: Codable, Sendable, Equatable {
     static let defaultOllamaURL = "http://127.0.0.1:11434"
@@ -43,6 +96,19 @@ struct LocalAISettings: Codable, Sendable, Equatable {
     var explanations: Bool = true
     /// So lange bleibt das Modell nach der letzten Anfrage im Arbeitsspeicher (Minuten, 0 = sofort freigeben).
     var keepAliveMinutes: Int = 2
+    /// Tempo/Gründlichkeit. Bei `.custom` gelten die Einzelwerte darunter.
+    var preset: AIPreset = .balanced
+    var contextTokens: Int = 16_384
+    var imageMaxSide: Int = 1_280
+    var imagesPerCall: Int = 3
+    var thinking: Bool = false
+
+    /// Werte, die tatsächlich verwendet werden.
+    var tuning: AITuning {
+        preset == .custom
+            ? AITuning(contextTokens: contextTokens, imageMaxSide: imageMaxSide, imagesPerCall: imagesPerCall, thinking: thinking)
+            : .preset(preset)
+    }
 
     init() {}
 
@@ -60,6 +126,11 @@ struct LocalAISettings: Codable, Sendable, Equatable {
         explanations = (try? c.decodeIfPresent(Bool.self, forKey: .explanations)) ?? d.explanations
         let keep = (try? c.decodeIfPresent(Int.self, forKey: .keepAliveMinutes)) ?? d.keepAliveMinutes
         keepAliveMinutes = min(60, max(0, keep))
+        preset = (try? c.decodeIfPresent(AIPreset.self, forKey: .preset)) ?? d.preset
+        contextTokens = min(131_072, max(2_048, (try? c.decodeIfPresent(Int.self, forKey: .contextTokens)) ?? d.contextTokens))
+        imageMaxSide = min(2_048, max(512, (try? c.decodeIfPresent(Int.self, forKey: .imageMaxSide)) ?? d.imageMaxSide))
+        imagesPerCall = min(8, max(1, (try? c.decodeIfPresent(Int.self, forKey: .imagesPerCall)) ?? d.imagesPerCall))
+        thinking = (try? c.decodeIfPresent(Bool.self, forKey: .thinking)) ?? d.thinking
     }
 
     /// Server-KI eingeschaltet und vollständig eingerichtet (Server + Modell)?

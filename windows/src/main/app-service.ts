@@ -423,6 +423,9 @@ export class AppService implements Omit<Api, never> {
   async aiCancelPull() { this.ai.cancelPull(); }
   async aiDeleteModel(model: string) { return this.ai.deleteModel(model); }
   async aiUnloadModel(model: string) { return this.ai.unloadModel(model); }
+  async aiModelInfos() { return this.ai.modelInfos(); }
+  async aiBenchmark(models: string[]) { return this.ai.benchmark(models); }
+  async aiCancelBenchmark() { this.ai.cancelBenchmark(); }
   async aiRefine(moduleID: string | null, redo: boolean) {
     this.ai.resume();
     const ids = moduleID ? [moduleID] : this.linkedModuleIDs();

@@ -31,6 +31,13 @@ final class LocalAISetup {
     /// Modell, das gerade gelöscht wird.
     private(set) var deleting: String?
     private(set) var manageError: String?
+    /// `/api/show` je installiertem Modell (Name → Angaben).
+    private(set) var infos: [String: ModelInfo] = [:]
+    /// Modell-Vergleich: Ergebnisse, laufendes Modell, Fortschritt.
+    private(set) var benchmarkResults: [LocalAIBenchmark.Result] = []
+    private(set) var benchmarking: String?
+    private(set) var benchmarkStep = (done: 0, total: 0)
+    @ObservationIgnored private var benchmarkTask: Task<Void, Never>?
 
     @ObservationIgnored private var pullTask: Task<Void, Never>?
     @ObservationIgnored private var statusKey = ""
@@ -70,7 +77,55 @@ final class LocalAISetup {
         capabilities = s.reachable && settings.provider == .ollama && !settings.model.isEmpty && isInstalled(settings.model)
             ? await client.capabilities()
             : []
+        if s.reachable, settings.provider == .ollama {
+            let names = Set(s.models.map(\.name))
+            infos = infos.filter { names.contains($0.key) }
+            for name in names where infos[name] == nil {
+                if let info = await client.modelInfo(name) { infos[name] = info }
+            }
+        }
         checking = false
+    }
+
+    func info(_ name: String) -> ModelInfo? { infos.first { Self.sameModel($0.key, name) }?.value }
+
+    /// Einschätzung eines installierten Modells (ohne Probelauf).
+    func assessment(_ m: InstalledModel) -> (verdict: ModelAssessment.Verdict, notes: [ModelAssessment.Note]) {
+        let i = info(m.name)
+        let notes = ModelAssessment.notes(m, info: i, ramGB: CatalogModel.installedRAMGB)
+        return (ModelAssessment.verdict(notes, info: i), notes)
+    }
+
+    func benchmarkResult(_ name: String) -> LocalAIBenchmark.Result? { benchmarkResults.first { Self.sameModel($0.model, name) } }
+
+    /// Vergleicht die Modelle nacheinander mit derselben Probe. Die Hintergrund-Auswertung pausiert so lange.
+    func runBenchmark(_ models: [String], settings: LocalAISettings, pause: @escaping @MainActor () -> Void, resume: @escaping @MainActor () -> Void) {
+        guard benchmarking == nil, !models.isEmpty else { return }
+        pause()
+        benchmarkResults = []
+        benchmarkStep = (0, models.count)
+        // Das aktive Modell zuletzt, damit es danach geladen bleibt.
+        let ordered = models.filter { !Self.sameModel($0, settings.model) } + models.filter { Self.sameModel($0, settings.model) }
+        benchmarkTask = Task { [weak self] in
+            for name in ordered {
+                guard let self, !Task.isCancelled else { break }
+                self.benchmarking = name
+                let r = await LocalAIBenchmark.run(model: name, settings: settings, keepLoaded: Self.sameModel(name, settings.model))
+                guard !Task.isCancelled else { break }
+                self.benchmarkResults.append(r)
+                self.benchmarkStep.done += 1
+            }
+            self?.benchmarking = nil
+            self?.benchmarkTask = nil
+            resume()
+            await self?.refresh(settings, quiet: true)
+        }
+    }
+
+    func cancelBenchmark() {
+        benchmarkTask?.cancel()
+        benchmarkTask = nil
+        benchmarking = nil
     }
 
     func pull(_ model: String, settings: LocalAISettings) {

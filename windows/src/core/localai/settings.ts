@@ -21,7 +21,38 @@ export interface LocalAISettings {
   explanations: boolean;
   /** So lange bleibt das Modell nach der letzten Anfrage im Arbeitsspeicher (Minuten, 0 = sofort freigeben). */
   keepAliveMinutes: number;
+  /** Tempo/Gründlichkeit. Bei „custom“ gelten die Einzelwerte darunter. */
+  preset: AIPreset;
+  contextTokens: number;
+  imageMaxSide: number;
+  imagesPerCall: number;
+  thinking: boolean;
 }
+
+/** Voreinstellungen für Tempo und Gründlichkeit (Spiegel: `AIPreset` in LocalAISettings.swift). */
+export type AIPreset = "fast" | "balanced" | "thorough" | "custom";
+export const PRESETS: { id: AIPreset; label: string; detail: string }[] = [
+  { id: "fast", label: "Schnell", detail: "Kleinere Abschnitte, Seitenbilder in geringerer Auflösung. Für Rechner mit wenig Arbeitsspeicher oder sehr viele Dateien." },
+  { id: "balanced", label: "Ausgewogen", detail: "Empfohlen: gute Ergebnisse bei angenehmem Tempo." },
+  { id: "thorough", label: "Gründlich", detail: "Mehr Text und Seitenbilder je Anfrage, höhere Auflösung, das Modell denkt vor der Antwort nach. Deutlich langsamer, braucht mehr Arbeitsspeicher." },
+  { id: "custom", label: "Eigene", detail: "Alle Werte selbst wählen." },
+];
+
+/** Wirksame Werte für Anfragen und Seitenbilder. */
+export interface AITuning { contextTokens: number; imageMaxSide: number; imagesPerCall: number; thinking: boolean }
+export const CONTEXT_CHOICES = [8192, 16384, 32768];
+export const IMAGE_CHOICES = [1024, 1280, 1600];
+
+export function presetTuning(p: AIPreset): AITuning {
+  if (p === "fast") return { contextTokens: 8192, imageMaxSide: 1024, imagesPerCall: 2, thinking: false };
+  if (p === "thorough") return { contextTokens: 32768, imageMaxSide: 1600, imagesPerCall: 5, thinking: true };
+  return { contextTokens: 16384, imageMaxSide: 1280, imagesPerCall: 3, thinking: false };
+}
+export const tuningOf = (s: LocalAISettings): AITuning => s.preset === "custom"
+  ? { contextTokens: s.contextTokens, imageMaxSide: s.imageMaxSide, imagesPerCall: s.imagesPerCall, thinking: s.thinking }
+  : presetTuning(s.preset);
+/** Empfehlung nach Arbeitsspeicher (GB). */
+export const recommendedPreset = (ramGB: number): AIPreset => (ramGB >= 32 ? "thorough" : ramGB >= 12 ? "balanced" : "fast");
 
 export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
 export const DEFAULT_OPENAI_URL = "http://127.0.0.1:1234/v1";
@@ -35,6 +66,7 @@ export const LMSTUDIO_URL = "https://lmstudio.ai";
 
 export const defaultLocalAI = (): LocalAISettings => ({
   provider: "off", baseURL: DEFAULT_OLLAMA_URL, model: "", notes: true, vision: true, cards: true, explanations: true, keepAliveMinutes: 2,
+  preset: "balanced", contextTokens: 16384, imageMaxSide: 1280, imagesPerCall: 3, thinking: false,
 });
 
 /** Gespeicherte Werte tolerant übernehmen (fehlende/kaputte Felder → Standard). */
@@ -44,12 +76,17 @@ export function normalizeLocalAI(raw: unknown): LocalAISettings {
   const r = raw as Record<string, unknown>;
   const bool = (k: keyof LocalAISettings) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
   const provider: AIProvider = r.provider === "ollama" || r.provider === "openai" ? r.provider : "off";
+  const num = (k: "contextTokens" | "imageMaxSide" | "imagesPerCall", min: number, max: number) =>
+    typeof r[k] === "number" && isFinite(r[k] as number) ? Math.min(max, Math.max(min, Math.round(r[k] as number))) : d[k];
   const keep = typeof r.keepAliveMinutes === "number" && isFinite(r.keepAliveMinutes) ? Math.min(60, Math.max(0, Math.round(r.keepAliveMinutes))) : d.keepAliveMinutes;
   return {
     provider,
     baseURL: typeof r.baseURL === "string" && r.baseURL.trim() ? r.baseURL.trim() : provider === "openai" ? DEFAULT_OPENAI_URL : DEFAULT_OLLAMA_URL,
     model: typeof r.model === "string" ? r.model.trim() : "",
     notes: bool("notes"), vision: bool("vision"), cards: bool("cards"), explanations: bool("explanations"), keepAliveMinutes: keep,
+    preset: r.preset === "fast" || r.preset === "thorough" || r.preset === "custom" ? r.preset : "balanced",
+    contextTokens: num("contextTokens", 2048, 131072), imageMaxSide: num("imageMaxSide", 512, 2048), imagesPerCall: num("imagesPerCall", 1, 8),
+    thinking: bool("thinking"),
   };
 }
 

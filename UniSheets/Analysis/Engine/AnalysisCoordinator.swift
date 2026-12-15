@@ -514,9 +514,9 @@ final class AnalysisCoordinator {
         let pages = topic.pageIndex...max(topic.pageIndex, topic.endPageIndex ?? topic.pageIndex)
         let type = document.fileType
         let source = await Task.detached(priority: .userInitiated) { SourceText.load(fileURL, type: type, pages: pages) }.value
-        withExtendedLifetime(access) {}
+        defer { withExtendedLifetime(access) {} }
         do {
-            let text = try await LocalAIEngine(settings: settings).explain(topic: topic, sourceText: source)
+            let text = try await LocalAIEngine(settings: settings).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type)
             guard text.count >= 20 else { return nil }
             _ = try await mutateIndex(moduleID) { $0.updateTopic(topicID) { $0.aiExplanation = text } }
             return text
