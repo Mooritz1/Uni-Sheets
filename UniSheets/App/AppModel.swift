@@ -101,7 +101,6 @@ final class AppModel {
 
     /// Dateiendungen in Bubble-Titeln ein-/ausblenden (Einstellung und Start).
     private func applyExtensionSetting() {
-        GraphSynchronizer.hideExtensions = settings.hideFileExtensions
         if !GraphSynchronizer.applyExtensionVisibility(&graph, hide: settings.hideFileExtensions).isEmpty { scheduleSave(.graph) }
     }
 
@@ -531,7 +530,8 @@ final class AppModel {
             let rootPath = bookmarks.displayPath(for: link.bookmarkID)
             let reuse = rootPath.map { detached.ids(for: $0) } ?? [:]
             let report = GraphSynchronizer.merge(scan: scan, into: nodeID, bookmarkID: link.bookmarkID,
-                                                 basePath: link.relativePath, graph: &graph, reuse: reuse)
+                                                 basePath: link.relativePath, graph: &graph, reuse: reuse,
+                                                 hideExtensions: settings.hideFileExtensions)
             if let rootPath, !reuse.isEmpty,
                detached.dropReused(rootPath: rootPath, isInGraph: { graph[$0] != nil }) {
                 scheduleSave(.detached)
