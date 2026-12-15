@@ -188,13 +188,15 @@ export function chatSystemPrompt(moduleTitle: string): string {
 Antworte auf Deutsch, verständlich und lernfreundlich: kurze Absätze, Aufzählungen wo sinnvoll, Formeln exakt wie in den Unterlagen.
 Stütze dich auf die nummerierten Auszüge. Belege jede inhaltliche Aussage mit der Nummer des Auszugs in eckigen Klammern, z. B. [2].
 Steht die Antwort nicht in den Auszügen, sag das ehrlich in einem Satz. Allgemeines Wissen darfst du dann nur kurz ergänzen und musst es als „Allgemein:“ kennzeichnen.
-Erfinde keine Seitenzahlen, Quellen oder Formeln.`;
+Erfinde keine Seitenzahlen, Quellen oder Formeln.
+Das Modul-Wissen (falls mitgeschickt) gibt dir den Überblick über das Modul; Einzelheiten belegst du mit den Auszügen.`;
 }
 
 export interface ChatTurn { fromUser: boolean; text: string }
 
-export function chatUserPrompt(o: { question: string; sources: { n: number; label: string; text: string }[]; history: ChatTurn[]; moduleOutline: string }): string {
+export function chatUserPrompt(o: { question: string; sources: { n: number; label: string; text: string }[]; history: ChatTurn[]; moduleOutline: string; knowledge?: string }): string {
   const parts: string[] = [];
+  if (o.knowledge) parts.push(`Modul-Wissen (Zusammenfassung der Unterlagen):\n${o.knowledge}`);
   if (o.moduleOutline) parts.push(`Inhalt des Moduls (Dateien):\n${o.moduleOutline}`);
   parts.push(o.sources.length
     ? "Auszüge aus den Unterlagen:\n" + o.sources.map((s) => `[${s.n}] ${s.label}\n${s.text}`).join("\n\n")
@@ -203,6 +205,16 @@ export function chatUserPrompt(o: { question: string; sources: { n: number; labe
   if (recent.length) parts.push("Bisheriges Gespräch:\n" + recent.map((t) => `${t.fromUser ? "Student" : "Assistent"}: ${t.text.slice(0, 700)}`).join("\n"));
   parts.push(`Frage: ${o.question}`);
   return parts.join("\n\n");
+}
+
+/** Text einer Antwort als einzeilige Notiz: ohne Markdown und Quellennummern, an einer Satzgrenze gekürzt. Spiegel: `ChatPrompt.noteText`. */
+export function chatNoteText(answer: string, limit = 500): string {
+  const t = answer.replace(/^\s*([-*•]|\d+[.)]|#{1,4})\s+/gm, "").replace(/\*\*/g, "").replace(/`/g, "")
+    .replace(/\s*\[\d+(?:[,;] ?\d+)*\]/g, "").replace(/\s+/g, " ").trim();
+  if (t.length <= limit) return t;
+  const cut = t.slice(0, limit);
+  const end = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf("?"));
+  return end + 1 > limit / 2 ? cut.slice(0, end + 1) : `${cut.trim()} …`;
 }
 
 /** Kurze Übersicht der Dateien (für Fragen nach dem Aufbau des Moduls). */
@@ -243,6 +255,8 @@ export interface ChatMessage {
   model?: string;
   /** Antwort abgebrochen oder fehlgeschlagen. */
   error?: string;
+  /** Mit „Merken“ als Notiz ins Modul-Wissen übernommen. */
+  remembered?: boolean;
 }
 export interface ModuleChat { id: string; title: string; createdAt: number; updatedAt: number; messages: ChatMessage[] }
 /** Datei `Chats/<modul-id>.json`. */

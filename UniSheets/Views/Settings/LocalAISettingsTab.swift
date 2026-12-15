@@ -325,6 +325,26 @@ struct LocalAISettingsTab: View {
 
     // MARK: Modelle je Aufgabe
 
+    /// Vorschlag eines größeren Nachtmodells (nur wenn es noch nicht installiert ist). Laden erst auf Klick.
+    @ViewBuilder
+    private func nightSuggestion(installed: [String]) -> some View {
+        let ram = CatalogModel.installedRAMGB
+        let candidates = CatalogModel.nightCatalog.filter { entry in !installed.contains { LocalAISetup.sameModel($0, entry.id) } }
+        if let pick = candidates.last(where: { $0.minRAMGB <= ram }) ?? candidates.first(where: { $0.minRAMGB <= ram + 8 }) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Größeres Modell für die Nacht: \(pick.label) (\(pick.sizeLabel))").font(.callout)
+                    Text(pick.blurb + " Danach unter „Bestes Modell finden“ vergleichen.").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Herunterladen") { setup.pull(pick.id, settings: ai) }
+                    .controlSize(.small)
+                    .disabled(setup.pulling != nil)
+            }
+        }
+    }
+
     /// Tagsüber, nachts und im Chat darf je ein anderes Modell arbeiten.
     private var rolesSection: some View {
         let installed = (setup.status?.models ?? []).filter { setup.assessment($0).verdict != .unusable }.map(\.name).sorted()
@@ -353,6 +373,7 @@ struct LocalAISettingsTab: View {
                        selection: ai.nightModel, sameAsLabel: "Wie tagsüber", models: installed, recommended: rec.night) {
                 model.settings.localAI.nightModel = $0
             }
+            nightSuggestion(installed: installed)
             if !ai.nightModel.isEmpty, !LocalAISetup.sameModel(ai.nightModel, ai.model) {
                 Toggle("Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern", isOn: Binding(
                     get: { ai.schedule.upgradeToNightModel }, set: { model.settings.localAI.schedule.upgradeToNightModel = $0 }))
@@ -577,6 +598,27 @@ struct LocalAISettingsTab: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                Toggle(isOn: binding(\.schedule.deepAnalysis)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tiefenanalyse mit dem Nachtmodell")
+                        Text("Wertet jede Datei einmal ausführlich aus, auch tagsüber schon ausgewertete: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: binding(\.schedule.prepareCards)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ausführliche Lernkarten vorbereiten")
+                        Text("Je Datei Karten mit erklärenden Antworten. „Karten erzeugen › Lokale KI“ übernimmt sie dann ohne Wartezeit; in deine Stapel kommen sie erst dort.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: binding(\.schedule.improveKnowledge)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Modul-Wissen verbessern")
+                        Text("Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(isOn: binding(\.schedule.keepAwake)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Mac währenddessen wach halten")
@@ -763,9 +805,9 @@ struct LocalAISettingsTab: View {
             ($0.score.map { LocalAIBenchmark.quality($0, nil) } ?? -1, $0.model) > ($1.score.map { LocalAIBenchmark.quality($0, nil) } ?? -1, $1.model)
         }.sorted { LocalAIBenchmark.dayScore($0) > LocalAIBenchmark.dayScore($1) }
         let rec = setup.recommendation
-        let untested = candidates.filter { name in setup.benchmarkResult(name)?.tasks == nil }
+        let untested = candidates.filter { name in setup.benchmarkResult(name)?.tasks?.isCurrent != true }
         return Section {
-            Text("Uni-Sheets gibt jedem Modell dieselben Aufgaben: eine Probe-Unterlage mit Seitenbild auswerten, Fragen wie im Modul-Chat mit Quellen beantworten, bei fehlendem Stoff ehrlich bleiben und Lernkarten schreiben. Daraus ergibt sich, welches Modell tagsüber, nachts und im Chat am besten passt.")
+            Text("Uni-Sheets gibt jedem Modell dieselben Aufgaben: eine Probe-Unterlage mit Seitenbild und einer organisatorischen Ablenkung auswerten, Fragen wie im Modul-Chat mit Quellen beantworten, bei fehlendem Stoff ehrlich bleiben und ausführliche Lernkarten wie im Nachtlauf schreiben. Daraus ergibt sich, welches Modell tagsüber, nachts und im Chat am besten passt.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -814,7 +856,7 @@ struct LocalAISettingsTab: View {
         } header: {
             Text("Bestes Modell finden")
         } footer: {
-            Text("Qualität (0–100) aus Aufbau, Inhalt, exakten Formeln, Bildverständnis, Antworten mit Quellen, Ehrlichkeit und Lernkarten. Tempo zählt nur für die Empfehlung „tagsüber“ und „Chat“. Die Ergebnisse bleiben gespeichert. Die Hintergrund-Auswertung pausiert während des Vergleichs, andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.")
+            Text("Qualität (0–100) aus Aufbau, Inhalt, exakten Formeln, Bildverständnis, Antworten mit Quellen, Ehrlichkeit, Lernkarten, ausführlichen Erklärungen und ob Organisatorisches weggelassen wird. Tempo zählt nur für die Empfehlung „tagsüber“ und „Chat“. Die Ergebnisse bleiben gespeichert. Die Hintergrund-Auswertung pausiert während des Vergleichs, andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -1200,7 +1242,8 @@ private struct BenchmarkRow: View {
                     Text([result.seconds.map { "Auswertung \(Self.num($0, 1)) s" },
                           result.answerSeconds.map { "Chat-Antwort \(Self.num($0, 1)) s" },
                           result.tokensPerSecond.map { "\(Self.num($0)) Token/s" },
-                          result.loadSeconds.map { "Laden \(Self.num($0, 1)) s" }].compactMap { $0 }.joined(separator: " · "))
+                          result.loadSeconds.map { "Laden \(Self.num($0, 1)) s" },
+                          LocalAIBenchmark.filesPerHour(result).map { "nachts etwa \($0) kurze Dateien je Stunde" }].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Label(result.error ?? "Kein Ergebnis", systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
@@ -1224,6 +1267,9 @@ private struct BenchmarkRow: View {
                      "Bild \(result.vision ? "\(s.image)/20" : "–")"]
         if let t = result.tasks {
             parts += ["Antworten \(t.answer + t.citation)/15", "Ehrlichkeit \(t.honesty)/10", "Karten \(t.cards)/10"]
+            if let r = t.relevance { parts.append("Nichts Überflüssiges \(r)/10") }
+            if let d = t.depth { parts.append("Ausführlich \(d)/10") }
+            if !t.isCurrent { parts.append("älterer Test") }
         } else {
             parts.append("Fragen und Karten nicht getestet")
         }

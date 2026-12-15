@@ -125,6 +125,11 @@ struct DocumentNotes: Codable, Sendable, Hashable {
     var aiExamFocus: [String]? = nil
     /// Modell, das die KI-Notizen erzeugt hat („qwen3.5:4b“, „Apple Intelligence“).
     var aiModel: String? = nil
+    /// „deep“, wenn der Nachtlauf die Datei als Tiefenanalyse ausgewertet hat.
+    var aiDepth: String? = nil
+    /// Im Nachtlauf vorbereitete, ausführliche Lernkarten (noch nicht in einem Stapel).
+    var aiCards: [LocalAIPrompts.AICard]? = nil
+    var aiCardsModel: String? = nil
 
     static let empty = DocumentNotes(overview: "", digests: [], importantPoints: [], definitions: [], formulas: [],
                                      tasks: [], examHints: [])

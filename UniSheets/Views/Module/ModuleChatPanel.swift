@@ -178,6 +178,15 @@ struct ModuleChatPanel: View {
                             NSPasteboard.general.setString(message.text, forType: .string)
                         } label: { Image(systemName: "doc.on.doc") }
                             .buttonStyle(.borderless).help("Antwort kopieren")
+                        if message.role == .assistant {
+                            if message.remembered == true {
+                                Label("Gemerkt", systemImage: "bookmark.fill").labelStyle(.titleAndIcon)
+                            } else {
+                                Button { chat.remember(message.id) } label: { Label("Merken", systemImage: "bookmark") }
+                                    .buttonStyle(.borderless)
+                                    .help("Als belegte Notiz ins Modul-Wissen übernehmen (Kontext-Ordner im Datenordner von Uni-Sheets)")
+                            }
+                        }
                         if let m = message.model { Text(m).font(.caption2).foregroundStyle(.tertiary) }
                     }
                     .font(.caption)

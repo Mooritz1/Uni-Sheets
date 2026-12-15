@@ -99,6 +99,7 @@ enum LocalAIRefinement {
         var d = doc
         notes.aiOverview = nil; notes.aiKeyPoints = nil; notes.aiTerms = nil; notes.aiExamFocus = nil
         notes.aiModel = nil; notes.aiRefinedAt = nil
+        notes.aiDepth = nil; notes.aiCards = nil; notes.aiCardsModel = nil
         for i in notes.digests.indices { notes.digests[i].aiSummary = nil }
         d.notes = notes
         return d

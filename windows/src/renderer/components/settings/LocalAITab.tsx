@@ -7,10 +7,10 @@ import { confirmDialog } from "../../ui";
 import { Icon } from "../../icons";
 import {
   DEFAULT_OLLAMA_URL, DEFAULT_OPENAI_URL, LMSTUDIO_URL, MODEL_CATALOG, MODEL_FINDER_URL, OLLAMA_DOWNLOAD_URL, VISION_MODELS_URL,
-  CONTEXT_CHOICES, IMAGE_CHOICES, PRESETS, autoModelChoice, isLoopbackURL, presetTuning, recommendedPreset, sameModel, tuningOf,
+  CONTEXT_CHOICES, IMAGE_CHOICES, PRESETS, autoModelChoice, isLoopbackURL, nightSuggestion, presetTuning, recommendedPreset, sameModel, tuningOf,
   type AIPreset, type AIProvider, type LocalAISettings,
 } from "../../../core/localai/settings";
-import { VERDICT_LABELS, assessModel, benchmarkQuality, dayScore, recommendModels, verdictOf, type BenchmarkRecommendation, type BenchmarkResult, type Verdict } from "../../../core/localai/benchmark";
+import { VERDICT_LABELS, assessModel, benchmarkQuality, dayScore, filesPerHour, recommendModels, tasksCurrent, verdictOf, type BenchmarkRecommendation, type BenchmarkResult, type Verdict } from "../../../core/localai/benchmark";
 import { modelFor, type AIRole } from "../../../core/localai/settings";
 import type { ModelInfo } from "../../../core/localai/client";
 import { allowsRefinement, clock, parseClock, scheduleStatus, type AISchedule } from "../../../core/localai/schedule";
@@ -146,7 +146,7 @@ export function LocalAITab() {
   const benchOf = (name: string) => bench.results.find((r) => sameModel(r.model, name));
   const candidates = (status?.models ?? []).filter((m) => verdictFor(m) !== "unusable").map((m) => m.name);
   const recs: BenchmarkRecommendation = recommendModels(bench.results.filter((r) => !status || installed(r.model)));
-  const untested = candidates.filter((n) => !benchOf(n)?.tasks);
+  const untested = candidates.filter((n) => !tasksCurrent(benchOf(n)?.tasks));
   const qualityOf = (r?: BenchmarkResult) => (r?.score ? benchmarkQuality(r.score, r.tasks) : null);
   const ROLE_LABEL: Record<AIRole, string> = { background: "Tagsüber", night: "Nachts", chat: "Chat" };
   const rolesFor = (name: string, which: "rec" | "use") => (["background", "night", "chat"] as AIRole[]).filter((role) => {
@@ -273,6 +273,12 @@ export function LocalAITab() {
               <button className="btn small" onClick={() => setNewModels([])} aria-label="Hinweis ausblenden">✕</button></span></div>}
           <RolePicker label="Tagsüber" hint="Auswertung neuer Dateien im Hintergrund. Ein schnelles Modell hält den Rechner ruhig." value={ai.model} sameAs={null} models={candidates} recommended={recs.day} onChange={(v) => choose(v)} />
           <RolePicker label="Nachtlauf" hint="Geplanter Durchlauf. Zeit spielt keine Rolle, hier darf das gründlichste Modell arbeiten." value={ai.nightModel} sameAs="Wie tagsüber" models={candidates} recommended={recs.night} onChange={(v) => setAI({ nightModel: v })} />
+          {ai.provider === "ollama" && (() => {
+            const pick = nightSuggestion(status?.models.map((m) => m.name) ?? [], ram);
+            return pick && <div className="line"><span>Größeres Modell für die Nacht: {pick.label} ({String(pick.sizeGB).replace(".", ",")} GB)
+              <div className="small muted">{pick.blurb} Danach unter „Bestes Modell finden“ vergleichen.</div></span>
+              <button className="btn small" disabled={!!pulling} onClick={() => pull(pick.id)}>Herunterladen</button></div>;
+          })()}
           {!!ai.nightModel && !sameModel(ai.nightModel, ai.model) && <>
             <div className="line"><span>Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern</span>
               <input type="checkbox" checked={ai.schedule.upgradeToNightModel} onChange={(e) => setSchedule({ upgradeToNightModel: e.target.checked })} /></div>
@@ -346,6 +352,12 @@ export function LocalAITab() {
               <input type="checkbox" checked={ai.schedule.thorough} onChange={(e) => setSchedule({ thorough: e.target.checked })} /></div>
             <div className="line"><span>Rechner währenddessen wach halten<div className="small muted">Nur solange noch Dateien offen sind; der Bildschirm darf ausgehen.</div></span>
               <input type="checkbox" checked={ai.schedule.keepAwake} onChange={(e) => setSchedule({ keepAwake: e.target.checked })} /></div>
+            <div className="line"><span>Tiefenanalyse mit dem Nachtmodell<div className="small muted">Wertet jede Datei einmal ausführlich aus, auch tagsüber schon ausgewertete: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.</div></span>
+              <input type="checkbox" checked={ai.schedule.deepAnalysis} onChange={(e) => setSchedule({ deepAnalysis: e.target.checked })} /></div>
+            <div className="line"><span>Ausführliche Lernkarten vorbereiten<div className="small muted">Je Datei Karten mit erklärenden Antworten. „Karten erzeugen › Lokale KI“ übernimmt sie dann ohne Wartezeit; in deine Stapel kommen sie erst dort.</div></span>
+              <input type="checkbox" checked={ai.schedule.prepareCards} onChange={(e) => setSchedule({ prepareCards: e.target.checked })} /></div>
+            <div className="line"><span>Modul-Wissen verbessern<div className="small muted">Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.</div></span>
+              <input type="checkbox" checked={ai.schedule.improveKnowledge} onChange={(e) => setSchedule({ improveKnowledge: e.target.checked })} /></div>
             <div className="line"><span>Beim nächsten Durchlauf alles neu auswerten<div className="small muted">Einmalig: verwirft alle KI-Ergebnisse und wertet vollständig neu aus, z. B. nach einem Modellwechsel. Danach wieder nur Offenes.</div></span>
               <input type="checkbox" checked={ai.schedule.redoAllNext} onChange={(e) => setSchedule({ redoAllNext: e.target.checked })} /></div>
             <div className="line"><span>Nächster Durchlauf</span><span className="muted">{scheduleStatus(ai.schedule, now)}</span></div>
@@ -355,7 +367,7 @@ export function LocalAITab() {
 
         {reachable && candidates.length > 0 && <div className="group glass-card">
           <h3>Bestes Modell finden</h3>
-          <div className="small muted">Uni-Sheets gibt jedem Modell dieselben Aufgaben: eine Probe-Unterlage mit Seitenbild auswerten, Fragen wie im Modul-Chat mit Quellen beantworten, bei fehlendem Stoff ehrlich bleiben und Lernkarten schreiben. Daraus ergibt sich, welches Modell tagsüber, nachts und im Chat am besten passt.</div>
+          <div className="small muted">Uni-Sheets gibt jedem Modell dieselben Aufgaben: eine Probe-Unterlage mit Seitenbild und einer organisatorischen Ablenkung auswerten, Fragen wie im Modul-Chat mit Quellen beantworten, bei fehlendem Stoff ehrlich bleiben und ausführliche Lernkarten wie im Nachtlauf schreiben. Daraus ergibt sich, welches Modell tagsüber, nachts und im Chat am besten passt.</div>
           {bench.running ? <>
             <div className="line"><span>Teste {Math.min(bench.done + 1, bench.total)} von {bench.total}{bench.step ? `: ${bench.step}` : ""}</span><button className="btn small" onClick={() => void api.aiCancelBenchmark()}>Abbrechen</button></div>
             <div className="ai-bar"><div style={{ width: `${Math.round((bench.done / Math.max(1, bench.total)) * 100)}%` }} /></div>
@@ -369,8 +381,11 @@ export function LocalAITab() {
                 {r.score && q != null ? <>
                   <span className="row-l"><span className="ai-bar" style={{ width: 180, display: "inline-block" }}><div style={{ width: `${q}%` }} /></span><b className="small">Qualität {q}</b><span className="small muted">Tempo {r.score.speed}/20</span></span>
                   <span className="small muted">{[`Aufbau ${r.score.structure}/25`, `Inhalt ${r.score.facts}/25`, `Formeln ${r.score.accuracy}/10`, `Bild ${r.vision ? `${r.score.image}/20` : "–"}`,
-                    ...(r.tasks ? [`Antworten ${r.tasks.answer + r.tasks.citation}/15`, `Ehrlichkeit ${r.tasks.honesty}/10`, `Karten ${r.tasks.cards}/10`] : ["Fragen und Karten nicht getestet"])].join(" · ")}</span>
-                  <span className="small muted">{[`Auswertung ${sec(r.ms)}`, r.answerMs != null ? `Chat-Antwort ${sec(r.answerMs)}` : "", r.tokensPerSecond ? `${Math.round(r.tokensPerSecond)} Token/s` : "", r.loadMs != null ? `Laden ${sec(r.loadMs)}` : ""].filter(Boolean).join(" · ")}</span>
+                    ...(r.tasks ? [`Antworten ${r.tasks.answer + r.tasks.citation}/15`, `Ehrlichkeit ${r.tasks.honesty}/10`, `Karten ${r.tasks.cards}/10`,
+                      ...(r.tasks.relevance !== undefined ? [`Nichts Überflüssiges ${r.tasks.relevance}/10`] : []), ...(r.tasks.depth !== undefined ? [`Ausführlich ${r.tasks.depth}/10`] : []),
+                      ...(tasksCurrent(r.tasks) ? [] : ["älterer Test"])] : ["Fragen und Karten nicht getestet"])].join(" · ")}</span>
+                  <span className="small muted">{[`Auswertung ${sec(r.ms)}`, r.answerMs != null ? `Chat-Antwort ${sec(r.answerMs)}` : "", r.tokensPerSecond ? `${Math.round(r.tokensPerSecond)} Token/s` : "", r.loadMs != null ? `Laden ${sec(r.loadMs)}` : "",
+                    filesPerHour(r) ? `nachts etwa ${filesPerHour(r)} kurze Dateien je Stunde` : ""].filter(Boolean).join(" · ")}</span>
                 </> : <span className="small warn-text">⚠ {r.error ?? "Kein Ergebnis"}</span>}</span>
               {r.score && <select className="small" value="" aria-label={`${r.model} verwenden für`} onChange={(e) => { if (e.target.value) useFor(e.target.value as AIRole, r.model); }}>
                 <option value="">Verwenden …</option><option value="background">Tagsüber (Hintergrund)</option><option value="night">Für den Nachtlauf</option><option value="chat">Für Chat und Erklärungen</option></select>}
@@ -378,7 +393,7 @@ export function LocalAITab() {
           })}
           {!bench.running && bench.results.length > 0 && !matchesRecs && <div className="line"><span className="small">💡 Empfehlung für deinen Rechner: tagsüber {recs.day ?? "–"}, nachts {recs.night ?? "–"}, Chat {recs.chat ?? "–"}.</span>
             <button className="btn small" onClick={applyRecs}>Alle übernehmen</button></div>}
-          <div className="small muted">Qualität (0–100) aus Aufbau, Inhalt, exakten Formeln, Bildverständnis, Antworten mit Quellen, Ehrlichkeit und Lernkarten. Tempo zählt nur für die Empfehlung „tagsüber“ und „Chat“. Die Ergebnisse bleiben gespeichert. Die Hintergrund-Auswertung pausiert während des Vergleichs, andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.</div>
+          <div className="small muted">Qualität (0–100) aus Aufbau, Inhalt, exakten Formeln, Bildverständnis, Antworten mit Quellen, Ehrlichkeit, Lernkarten, ausführlichen Erklärungen und ob Organisatorisches weggelassen wird. Tempo zählt nur für die Empfehlung „tagsüber“ und „Chat“. Die Ergebnisse bleiben gespeichert. Die Hintergrund-Auswertung pausiert während des Vergleichs, andere Modelle werden danach sofort aus dem Arbeitsspeicher genommen.</div>
         </div>}
 
         {ai.provider === "ollama" && reachable && <div className="group glass-card">

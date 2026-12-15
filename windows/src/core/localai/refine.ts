@@ -85,7 +85,7 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
 /** KI-Ergebnisse einer Datei verwerfen (z. B. „Mit neuem Modell neu auswerten“). */
 export function clearRefinement(doc: IndexedDocument): IndexedDocument {
   if (!doc.notes) return doc;
-  const { aiOverview: _o, aiKeyPoints: _k, aiTerms: _t, aiExamFocus: _e, aiModel: _m, aiRefinedAt: _r, ...rest } = doc.notes;
+  const { aiOverview: _o, aiKeyPoints: _k, aiTerms: _t, aiExamFocus: _e, aiModel: _m, aiRefinedAt: _r, aiDepth: _d, aiCards: _c, aiCardsModel: _cm, ...rest } = doc.notes;
   return { ...doc, notes: { ...rest, digests: rest.digests.map(({ aiSummary: _s, ...d }) => d) } };
 }
 

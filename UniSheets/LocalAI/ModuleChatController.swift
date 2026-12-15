@@ -39,6 +39,42 @@ final class ModuleChatController {
     /// Chat-Fähigkeit: lokaler KI-Server mit Modell eingerichtet.
     static func isAvailable(_ ai: LocalAISettings) -> Bool { ai.isServerConfigured }
 
+    // MARK: Modul-Wissen
+
+    private var knowledgeURL: URL? {
+        guard let model else { return nil }
+        return ModuleKnowledge.locate(base: model.paths.base, moduleID: moduleID, graph: model.graph)
+    }
+
+    /// Modul-Wissen (`Kontext/…/Modul.md`) für den Prompt, leer wenn es keins gibt.
+    func knowledgeDigest(limit: Int) -> String {
+        guard let url = knowledgeURL, let text = ModuleKnowledge.read(url) else { return "" }
+        return ModuleKnowledge.digest(text, limit: limit)
+    }
+
+    /// „Merken“: Antwort als belegte Notiz ins Modul-Wissen übernehmen (legt die Datei an, wenn es noch keine gibt).
+    @discardableResult
+    func remember(_ messageID: String) -> Bool {
+        guard let chatID = currentChatID, let ci = file.chats.firstIndex(where: { $0.id == chatID }),
+              let mi = file.chats[ci].messages.firstIndex(where: { $0.id == messageID }), let url = knowledgeURL else { return false }
+        let message = file.chats[ci].messages[mi]
+        let date = ModuleKnowledge.today()
+        let title = model?.graph[moduleID]?.title ?? "Modul"
+        let text = ModuleKnowledge.read(url) ?? ModuleKnowledge.skeleton(title: title, moduleID: moduleID, date: date)
+        let sources = (message.sources ?? []).prefix(3).map { "\(($0.documentPath as NSString).lastPathComponent), S. \($0.page + 1)" }
+        let line = ModuleKnowledge.noteLine(ChatPrompt.noteText(message.text), sources: Array(sources), model: message.model ?? "KI", date: date)
+        let result = ModuleKnowledge.appendingNotes([line], to: text)
+        do {
+            if result.added > 0 { try ModuleKnowledge.write(result.text, to: url) }
+            file.chats[ci].messages[mi].remembered = true
+            persist()
+            return true
+        } catch {
+            lastError = "Notiz nicht gespeichert: \(error.localizedDescription)"
+            return false
+        }
+    }
+
     func newChat() {
         stop()
         currentChatID = nil
@@ -105,8 +141,10 @@ final class ModuleChatController {
             let sources = chosen.enumerated().map { i, s in
                 ChatSource(n: i + 1, documentPath: s.documentPath, page: s.page, label: ChatRetriever.label(title: s.documentTitle, page: s.page))
             }
+            let knowledge = self.knowledgeDigest(limit: onlyFocus ? 2_500 : 6_000)
             let prompt = ChatPrompt.user(question: q, sources: zip(sources, chosen).map { ($0.n, $0.label, $1.text) },
-                                         history: history, moduleOutline: onlyFocus ? "" : ChatPrompt.outline(index))
+                                         history: history, moduleOutline: onlyFocus || !knowledge.isEmpty ? "" : ChatPrompt.outline(index),
+                                         knowledge: knowledge)
             self.status = "Denkt nach …"
             let request = AIChatRequest(system: ChatPrompt.system(moduleTitle: moduleTitle), prompt: prompt, maxTokens: 1_200,
                                         temperature: 0.3, contextTokens: max(ai.tuning.contextTokens, 8_192))

@@ -4,14 +4,20 @@ import Foundation
 /// Spiegel: `refineDocument`, `explain`, `generateCards` in `windows/src/main/ai-service.ts`.
 struct LocalAIEngine: Sendable {
     var settings: LocalAISettings
-    var client: LocalAIClient { LocalAIClient(settings: settings) }
+    /// Zeitlimit je Anfrage; der Nachtlauf erlaubt großen Modellen deutlich mehr.
+    var timeout: TimeInterval = 300
+    var client: LocalAIClient {
+        var c = LocalAIClient(settings: settings)
+        c.timeout = timeout
+        return c
+    }
 
     static func title(of doc: IndexedDocument) -> String {
         doc.displayTitle ?? (doc.title.isEmpty ? (doc.relativePath as NSString).lastPathComponent : doc.title)
     }
 
     /// Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick.
-    func refine(_ doc: IndexedDocument, fileURL: URL) async throws -> IndexedDocument {
+    func refine(_ doc: IndexedDocument, fileURL: URL, depth: LocalAIPrompts.Depth = .standard) async throws -> IndexedDocument {
         let client = self.client
         let tuning = settings.tuning
         let vision = await client.supportsVision()
@@ -43,8 +49,10 @@ struct LocalAIEngine: Sendable {
             let images = batch.imagePages.compactMap { src.images[$0] }
             let text = try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system,
-                prompt: LocalAIPrompts.notesPrompt(documentTitle: title, kind: kind, batch: batch, part: i + 1, parts: src.batches.count, withOverview: single),
-                images: images, schema: single ? LocalAIPrompts.notesOverviewSchema : LocalAIPrompts.notesSchema, maxTokens: single ? 3_000 : 2_400))
+                prompt: LocalAIPrompts.notesPrompt(documentTitle: title, kind: kind, batch: batch, part: i + 1, parts: src.batches.count,
+                                                   withOverview: single, depth: depth),
+                images: images, schema: single ? LocalAIPrompts.notesOverviewSchema : LocalAIPrompts.notesSchema,
+                maxTokens: (single ? 3_000 : 2_400) * (depth == .deep ? 2 : 1)))
             results.append(LocalAIPrompts.parseNotes(text, batch: batch))
             if single {
                 let o = LocalAIPrompts.parseOverview(text)
@@ -57,12 +65,23 @@ struct LocalAIEngine: Sendable {
         if !single, !summaries.isEmpty {
             try Task.checkCancellation()
             let o = LocalAIPrompts.parseOverview(try await client.chat(AIChatRequest(
-                system: LocalAIPrompts.system, prompt: LocalAIPrompts.overviewPrompt(documentTitle: title, kind: kind, summaries: summaries),
-                schema: LocalAIPrompts.overviewSchema, maxTokens: 900)))
+                system: LocalAIPrompts.system, prompt: LocalAIPrompts.overviewPrompt(documentTitle: title, kind: kind, summaries: summaries, depth: depth),
+                schema: LocalAIPrompts.overviewSchema, maxTokens: depth == .deep ? 1_600 : 900)))
             overview = o.overview
             focus = o.examFocus
         }
-        return LocalAIRefinement.apply(.init(sections: sections, results: results, overview: overview, examFocus: focus, model: settings.model), to: doc)
+        var refined = LocalAIRefinement.apply(.init(sections: sections, results: results, overview: overview, examFocus: focus, model: settings.model), to: doc)
+        refined.notes?.aiDepth = depth == .deep ? "deep" : nil
+        return refined
+    }
+
+    /// Kartenzahl, die der Nachtlauf je Datei vorbereitet (nach Umfang).
+    static func preparedCardCount(_ doc: IndexedDocument) -> Int { min(40, max(6, Int((Double(doc.pageCount) * 0.9).rounded()))) }
+
+    /// Nachtlauf: ausführliche Lernkarten einer Datei vorbereiten (landen in `notes.aiCards`, nicht im Stapel).
+    func prepareCards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String) async throws -> [LocalAIPrompts.AICard] {
+        try await cards(for: doc, fileURL: fileURL, moduleTitle: moduleTitle, wanted: Self.preparedCardCount(doc), focus: nil,
+                        existingFronts: [], depth: .deep, usePrepared: false).map(\.card)
     }
 
     /// Erklärung zu einem Thema (Fließtext).
@@ -96,7 +115,13 @@ struct LocalAIEngine: Sendable {
     }
 
     /// Lernkarten aus einer Datei. `wanted` = ungefähre Anzahl (sonst nach Seitenzahl).
-    func cards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String, wanted: Int?, focus: String?, existingFronts: [String]) async throws -> [GeneratedCard] {
+    /// Liegen vorbereitete Karten aus dem Nachtlauf vor (und kein Schwerpunkt), kommen sie ohne Wartezeit zurück.
+    func cards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String, wanted: Int?, focus: String?, existingFronts: [String],
+               depth: LocalAIPrompts.Depth = .standard, usePrepared: Bool = true) async throws -> [GeneratedCard] {
+        if usePrepared, (focus ?? "").trimmingCharacters(in: .whitespaces).isEmpty,
+           let fresh = Self.unusedPrepared(doc, existingFronts: existingFronts), !fresh.isEmpty {
+            return fresh.prefix(wanted ?? fresh.count).map { GeneratedCard(card: $0, documentPath: doc.relativePath, documentTitle: Self.title(of: doc)) }
+        }
         let client = self.client
         let tuning = settings.tuning
         let vision = await client.supportsVision()
@@ -116,13 +141,21 @@ struct LocalAIEngine: Sendable {
             let images = batch.imagePages.compactMap { src.images[$0] }
             let text = try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system,
-                prompt: LocalAIPrompts.cardsPrompt(moduleTitle: moduleTitle, documentTitle: title, batch: batch, count: share, focus: focus, existingFronts: fronts),
-                images: images, schema: LocalAIPrompts.cardsSchema, maxTokens: 3_000, temperature: 0.3))
+                prompt: LocalAIPrompts.cardsPrompt(moduleTitle: moduleTitle, documentTitle: title, batch: batch, count: share, focus: focus,
+                                                   existingFronts: fronts, depth: depth),
+                images: images, schema: LocalAIPrompts.cardsSchema, maxTokens: depth == .deep ? 6_000 : 3_000, temperature: 0.3))
             for c in LocalAIPrompts.parseCards(text, batch: batch) {
                 out.append(GeneratedCard(card: c, documentPath: doc.relativePath, documentTitle: title))
                 fronts.append(c.front)
             }
         }
         return out
+    }
+
+    /// Vorbereitete Karten, deren Frage es noch nicht gibt (nil = keine vorbereitet).
+    static func unusedPrepared(_ doc: IndexedDocument, existingFronts: [String]) -> [LocalAIPrompts.AICard]? {
+        guard let prepared = doc.notes?.aiCards, !prepared.isEmpty else { return nil }
+        let known = Set(existingFronts.map { CardQuality.genKey("ai", $0) })
+        return prepared.filter { !known.contains(CardQuality.genKey("ai", $0.front)) }
     }
 }

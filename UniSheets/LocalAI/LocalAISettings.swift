@@ -200,6 +200,17 @@ struct CatalogModel: Identifiable, Hashable, Sendable {
         CatalogModel(id: "gemma4:e4b", label: "Gemma 4 · E4B", sizeGB: 6.6, minRAMGB: 16, blurb: "Alternative von Google, sehr gutes Deutsch, versteht auch Handschrift."),
     ]
 
+    /// Größere Modelle für den Nachtlauf (Zeit egal, Qualität zählt). Ob sie auf dem Rechner taugen, zeigt der Modellvergleich.
+    static let nightCatalog: [CatalogModel] = [
+        CatalogModel(id: "qwen3.5:9b", label: "Qwen 3.5 · 9B", sizeGB: 6.6, minRAMGB: 16, blurb: "Deutlich gründlicher als 4B und passt gut in 16 bis 24 GB."),
+        CatalogModel(id: "qwen3.5:27b", label: "Qwen 3.5 · 27B", sizeGB: 17, minRAMGB: 32, blurb: "Noch einmal gründlicher, aber langsam. Ab 32 GB; mit 24 GB knapp, nur nachts und mit wenig anderen Programmen."),
+    ]
+
+    /// Nachtmodell-Vorschlag nach Arbeitsspeicher: das größte, das sicher passt.
+    static func recommendedNight(forRAMGB ram: Int) -> CatalogModel {
+        nightCatalog.last { $0.minRAMGB <= ram } ?? nightCatalog[0]
+    }
+
     /// Empfehlung nach Arbeitsspeicher (GB). Sparsam: im Zweifel das kleinere Modell.
     static func recommended(forRAMGB ram: Int) -> CatalogModel {
         if ram >= 32 { return catalog[2] }

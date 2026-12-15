@@ -20,6 +20,7 @@ import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { AIService } from "./ai-service";
+import { KnowledgeStore } from "./knowledge-store";
 import { ChatService, type ChatFocus } from "./chat-service";
 import { allowsRefinement, scheduleTransition, windowEnd } from "../core/localai";
 import { JSONStore } from "./store";
@@ -88,7 +89,9 @@ export class AppService implements Omit<Api, never> {
       onModuleDone: (id) => { this.ai.schedule(id); this.chat.scheduleContexts([id]); },
       saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
     });
+    const knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
     this.chat = new ChatService(store, {
+      knowledge,
       settings: () => this.settings.localAI,
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
       loadIndex: (id) => this.analysis.loadIndex(id),
@@ -107,6 +110,7 @@ export class AppService implements Omit<Api, never> {
       analysisBusy: () => this.analysis.isBusy(),
       currentModule: () => this.currentModuleID,
       log: (l, m) => this.logs.add(l, m),
+      knowledge,
       saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });
@@ -497,6 +501,7 @@ export class AppService implements Omit<Api, never> {
   async chatRetry(moduleID: string, chatID: string, focus: ChatFocus) { return this.chat.retry(moduleID, chatID, focus ?? {}); }
   async chatStop() { this.chat.stop(); }
   async chatDelete(moduleID: string, chatID: string | null) { this.chat.delete(moduleID, chatID); }
+  async chatRemember(moduleID: string, chatID: string, messageID: string) { return this.chat.remember(moduleID, chatID, messageID); }
   async analyze(moduleID: string, full: boolean) { if (this.moduleNode(moduleID)) this.analysis.enqueue(moduleID, { full }); }
   async analyzeEverything() {
     const mods = Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link);

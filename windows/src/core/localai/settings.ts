@@ -147,6 +147,18 @@ export const MODEL_CATALOG: CatalogModel[] = [
   { id: "gemma4:e4b", label: "Gemma 4 · E4B", sizeGB: 6.6, minRAMGB: 16, blurb: "Alternative von Google, sehr gutes Deutsch, versteht auch Handschrift." },
 ];
 
+/** Größere Modelle für den Nachtlauf (Zeit egal, Qualität zählt). Ob sie auf dem Rechner taugen, zeigt der Modellvergleich. */
+export const NIGHT_CATALOG: CatalogModel[] = [
+  { id: "qwen3.5:9b", label: "Qwen 3.5 · 9B", sizeGB: 6.6, minRAMGB: 16, blurb: "Deutlich gründlicher als 4B und passt gut in 16 bis 24 GB." },
+  { id: "qwen3.5:27b", label: "Qwen 3.5 · 27B", sizeGB: 17, minRAMGB: 32, blurb: "Noch einmal gründlicher, aber langsam. Ab 32 GB; mit 24 GB knapp, nur nachts und mit wenig anderen Programmen." },
+];
+
+/** Vorschlag für ein größeres Nachtmodell, das noch nicht installiert ist: das größte, das sicher passt, sonst ein knappes. Spiegel: `nightSuggestion` (Swift). */
+export function nightSuggestion(installed: string[], totalRAMGB: number): CatalogModel | null {
+  const open = NIGHT_CATALOG.filter((m) => !installed.some((n) => sameModel(n, m.id)));
+  return [...open].reverse().find((m) => m.minRAMGB <= totalRAMGB) ?? open.find((m) => m.minRAMGB <= totalRAMGB + 8) ?? null;
+}
+
 /** Empfehlung nach Arbeitsspeicher (GB). Sparsam: im Zweifel das kleinere Modell. */
 export function recommendModel(totalRAMGB: number): CatalogModel {
   if (totalRAMGB >= 32) return MODEL_CATALOG[2];

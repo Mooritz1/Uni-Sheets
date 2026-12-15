@@ -240,13 +240,16 @@ enum ChatPrompt {
         Stütze dich auf die nummerierten Auszüge. Belege jede inhaltliche Aussage mit der Nummer des Auszugs in eckigen Klammern, z. B. [2].
         Steht die Antwort nicht in den Auszügen, sag das ehrlich in einem Satz. Allgemeines Wissen darfst du dann nur kurz ergänzen und musst es als „Allgemein:“ kennzeichnen.
         Erfinde keine Seitenzahlen, Quellen oder Formeln.
+        Das Modul-Wissen (falls mitgeschickt) gibt dir den Überblick über das Modul; Einzelheiten belegst du mit den Auszügen.
         """
     }
 
     struct Turn: Sendable { var fromUser: Bool; var text: String }
 
-    static func user(question: String, sources: [(n: Int, label: String, text: String)], history: [Turn], moduleOutline: String) -> String {
+    static func user(question: String, sources: [(n: Int, label: String, text: String)], history: [Turn], moduleOutline: String,
+                     knowledge: String = "") -> String {
         var parts: [String] = []
+        if !knowledge.isEmpty { parts.append("Modul-Wissen (Zusammenfassung der Unterlagen):\n\(knowledge)") }
         if !moduleOutline.isEmpty { parts.append("Inhalt des Moduls (Dateien):\n\(moduleOutline)") }
         if sources.isEmpty {
             parts.append("Auszüge: keine passenden Stellen gefunden.")
@@ -259,6 +262,20 @@ enum ChatPrompt {
         }
         parts.append("Frage: \(question)")
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Text einer Antwort als einzeilige Notiz: ohne Markdown und Quellennummern, an einer Satzgrenze gekürzt.
+    static func noteText(_ answer: String, limit: Int = 500) -> String {
+        var t = answer.replacingOccurrences(of: #"(?m)^\s*([-*•]|\d+[.)]|#{1,4})\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: #"\s*\[\d+(?:[,;] ?\d+)*\]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        guard t.count > limit else { return t }
+        let cut = String(t.prefix(limit))
+        if let end = cut.range(of: #"[.!?](?=[^.!?]*$)"#, options: .regularExpression), cut.distance(from: cut.startIndex, to: end.upperBound) > limit / 2 {
+            t = String(cut[..<end.upperBound])
+        } else { t = cut.trimmingCharacters(in: .whitespaces) + " …" }
+        return t
     }
 
     /// Kurze Übersicht der Dateien (für Fragen nach dem Aufbau des Moduls).
@@ -305,6 +322,8 @@ struct ChatMessage: Codable, Sendable, Hashable, Identifiable {
     var model: String? = nil
     /// Antwort abgebrochen oder fehlgeschlagen.
     var error: String? = nil
+    /// Mit „Merken“ als Notiz ins Modul-Wissen übernommen.
+    var remembered: Bool? = nil
 }
 
 struct ModuleChat: Codable, Sendable, Hashable, Identifiable {

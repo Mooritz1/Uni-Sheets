@@ -18,9 +18,15 @@ export interface AISchedule {
   redoAllNext: boolean;
   /** Mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachts damit nachbessern. */
   upgradeToNightModel: boolean;
+  /** Tiefenanalyse: jede Datei einmal ausführlich mit dem Nachtmodell auswerten (ohne Organisatorisches und Wiederholungen). */
+  deepAnalysis: boolean;
+  /** Ausführliche Lernkarten je Datei vorbereiten (in `notes.aiCards`, nicht in den Stapeln). */
+  prepareCards: boolean;
+  /** Modul-Wissen (`Kontext/…/Modul.md`) verbessern: Kurzbeschreibung und belegte Notizen. */
+  improveKnowledge: boolean;
 }
 
-export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, upgradeToNightModel: true });
+export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, upgradeToNightModel: true, deepAnalysis: true, prepareCards: true, improveKnowledge: true });
 
 export function normalizeSchedule(raw: unknown): AISchedule {
   const d = defaultSchedule();
@@ -28,7 +34,8 @@ export function normalizeSchedule(raw: unknown): AISchedule {
   const r = raw as Record<string, unknown>;
   const bool = (k: keyof AISchedule) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
   const min = (k: "startMinutes" | "endMinutes") => (typeof r[k] === "number" && isFinite(r[k] as number) ? Math.min(1439, Math.max(0, Math.round(r[k] as number))) : d[k]);
-  return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext"), upgradeToNightModel: bool("upgradeToNightModel") };
+  return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext"), upgradeToNightModel: bool("upgradeToNightModel"),
+    deepAnalysis: bool("deepAnalysis"), prepareCards: bool("prepareCards"), improveKnowledge: bool("improveKnowledge") };
 }
 
 /** Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden). */

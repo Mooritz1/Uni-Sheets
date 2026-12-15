@@ -6,11 +6,12 @@ import { randomUUID } from "node:crypto";
 import {
   LocalAIClient, LocalAIError, chatOutline, chatSnippets, chatSourceLabel, chatSystemPrompt, chatTitleFrom, chatUserPrompt, citedNumbers,
   emptyChatContext, forRole, isConfigured, mergeChatContext, missingChatContext, normalizeChatContext, normalizeChatFile, selectChatSnippets, tuningOf,
-  budgetFor, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
+  budgetFor, appendingNotes, chatNoteText, knowledgeDigest, knowledgeSkeleton, noteLine, today, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
 } from "../core/localai";
 import type { ModuleIndex } from "../core/types";
 import type { JSONStore } from "./store";
 import { chatPages } from "./extraction-client";
+import type { KnowledgeStore } from "./knowledge-store";
 
 export interface ChatHost {
   settings(): LocalAISettings;
@@ -21,6 +22,8 @@ export interface ChatHost {
   /** Läuft gerade die eingebaute Analyse? Dann wartet das Nachholen der Kontexte. */
   analysisBusy?(): boolean;
   currentModule?(): string | null;
+  /** Modul-Wissen (`Kontext/…/Modul.md`). */
+  knowledge?: KnowledgeStore;
 }
 
 export interface ChatFocus { path?: string | null; page?: number | null; onlyFocus?: boolean }
@@ -143,6 +146,35 @@ export class ChatService {
 
   stop() { this.abort?.abort(); }
 
+  // ----- Modul-Wissen -----
+
+  /** Modul-Wissen für den Prompt, leer wenn es keins gibt. */
+  knowledgeDigest(moduleID: string, limit: number): string {
+    const text = this.host.knowledge?.read(moduleID);
+    return text ? knowledgeDigest(text, limit) : "";
+  }
+
+  /** „Merken“: Antwort als belegte Notiz ins Modul-Wissen übernehmen (legt die Datei an, wenn es noch keine gibt). */
+  remember(moduleID: string, chatID: string, messageID: string): { ok: boolean; error?: string } {
+    const store = this.host.knowledge;
+    const chat = this.list(moduleID).chats.find((c) => c.id === chatID);
+    const message = chat?.messages.find((m) => m.id === messageID);
+    if (!store || !chat || !message || message.role !== "assistant" || !message.text) return { ok: false, error: "Antwort nicht gefunden" };
+    try {
+      const date = today();
+      const text = store.read(moduleID) ?? knowledgeSkeleton(this.host.resolveModule(moduleID)?.name || "Modul", moduleID, date);
+      const sources = (message.sources ?? []).slice(0, 3).map((x) => `${x.documentPath.split("/").pop()}, S. ${x.page + 1}`);
+      const r = appendingNotes([noteLine(chatNoteText(message.text), sources, message.model ?? "KI", date)], text);
+      if (r.added) store.write(moduleID, r.text);
+      message.remembered = true;
+      this.persist(moduleID);
+      this.emitFile(moduleID);
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: `Notiz nicht gespeichert: ${e?.message ?? e}` };
+    }
+  }
+
   /** Letzte Frage eines Chats erneut stellen (nach Fehler oder Abbruch). */
   async retry(moduleID: string, chatID: string, focus: ChatFocus): Promise<{ chatID: string } | { error: string }> {
     const chat = this.list(moduleID).chats.find((c) => c.id === chatID);
@@ -190,7 +222,11 @@ export class ChatService {
       const budget = Math.min(14_000, Math.max(5_000, Math.round(budgetFor(tuningOf(s)).charsPerCall * 0.8)));
       const chosen = selectChatSnippets(`${q} ${previous}`, chatSnippets(idx, ctx), { budget, focusPath: focus.path, onlyFocus, focusPage: focus.page });
       const sources: ChatSource[] = chosen.map((c, i) => ({ n: i + 1, documentPath: c.documentPath, page: c.page, label: chatSourceLabel(c.documentTitle, c.page) }));
-      const prompt = chatUserPrompt({ question: q, sources: sources.map((x, i) => ({ n: x.n, label: x.label, text: chosen[i].text })), history, moduleOutline: onlyFocus ? "" : chatOutline(idx) });
+      const knowledge = this.knowledgeDigest(moduleID, onlyFocus ? 2500 : 6000);
+      const prompt = chatUserPrompt({
+        question: q, sources: sources.map((x, i) => ({ n: x.n, label: x.label, text: chosen[i].text })), history,
+        moduleOutline: onlyFocus || knowledge ? "" : chatOutline(idx), knowledge,
+      });
       this.emitFile(moduleID, "Denkt nach …");
       const title = this.host.resolveModule(moduleID)?.name || "Modul";
       const r = await new LocalAIClient(s).chatStream({

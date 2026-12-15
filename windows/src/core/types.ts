@@ -1,3 +1,4 @@
+import type { AICard } from "./localai/prompts";
 import { defaultLocalAI, normalizeLocalAI, type LocalAISettings } from "./localai/settings";
 // Datenmodelle – spiegeln die macOS-App (Models/*.swift). Datumswerte als ISO-8601-Strings.
 
@@ -81,6 +82,11 @@ export interface DocumentNotes {
   /** Modell, das die KI-Notizen erzeugt hat, und Zeitpunkt (ISO). Ohne `aiRefinedAt` gilt die Datei als noch nicht verfeinert. */
   aiModel?: string;
   aiRefinedAt?: string;
+  /** Nachtlauf: „deep“ nach der Tiefenanalyse. */
+  aiDepth?: string;
+  /** Nachtlauf: vorbereitete ausführliche Lernkarten (noch in keinem Stapel) und das Modell dazu. */
+  aiCards?: AICard[];
+  aiCardsModel?: string;
 }
 
 export interface IndexedDocument {

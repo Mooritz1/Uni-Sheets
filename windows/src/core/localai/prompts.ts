@@ -11,7 +11,7 @@ Regeln:
 - Nutze ausschließlich die gelieferten Unterlagen (Text und Seitenbilder). Erfinde keine Fakten, Zahlen oder Formeln.
 - Formeln in Klartext, z. B. U = R · I oder F = m · a.
 - Keine Verweise wie „siehe Abbildung“, „Folie 12“ oder „im Skript“. Kein Markdown.
-- Ignoriere Organisatorisches (Termine, Literaturlisten, Impressum, Folientitel ohne Inhalt).
+- Lass Überflüssiges weg: Organisatorisches (Termine, Räume, Sprechstunden, Anmeldung, Literaturlisten, Kontakt, Impressum), Agenda- und Gliederungsfolien, Lernziel-Listen ohne Inhalt, Folientitel ohne Inhalt und bloße Wiederholungen. Hat ein Abschnitt keinen Lernstoff, lass "summary" und "keyPoints" leer.
 - Antworte ausschließlich mit JSON im verlangten Format.`;
 
 export const KIND_LABELS: Record<DocumentKind, string> = {
@@ -112,19 +112,32 @@ export const NOTES_OVERVIEW_SCHEMA = {
   required: ["sections", "terms", "overview", "examFocus"],
 };
 
-const OVERVIEW_TASK = `Außerdem "overview": 4 bis 6 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
+/** Auswertungstiefe: `deep` im Nachtlauf (ausführlicher, weiterhin nur Lernstoff). Spiegel: `LocalAIPrompts.Depth`. */
+export type Depth = "standard" | "deep";
+
+const overviewTask = (depth: Depth = "standard") => depth === "deep"
+  ? `Außerdem "overview": 5 bis 8 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen, welche Methoden und Formeln zentral sind und was man für die Klausur sicher können muss.
+Und "examFocus": 4 bis 8 konkrete Punkte (je höchstens 160 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird (Rechnung, Herleitung, Definition, Vergleich).`
+  : `Außerdem "overview": 4 bis 6 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
 Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.`;
 
-export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean }): string {
+const SECTION_TASK = `- "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
+- "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
+Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.`;
+
+/** Nachtlauf: gründlicher und ausführlicher, aber weiterhin nur Lernstoff. */
+const DEEP_SECTION_TASK = `- "summary": 3 bis 6 Sätze. Kernaussage, Begründung oder Herleitung, Zusammenhang mit den anderen Abschnitten und – falls vorhanden – die wichtigsten Formeln mit Bedeutung und Einheit jeder Größe.
+- "keyPoints": 4 bis 8 prüfungsrelevante Stichpunkte, je höchstens 220 Zeichen, ohne Aufzählungszeichen: Definitionen, Bedingungen, Vorgehen, typische Fehler, Grenzfälle.
+Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, keine Allgemeinwörter.`;
+
+export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean; depth?: Depth }): string {
   const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). ${FIGURE_NOTE}\n` : "";
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"})${o.parts > 1 ? `, Teil ${o.part} von ${o.parts}` : ""}.
 ${imgs}
 Aufgabe für jeden Abschnitt [n]:
-- "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
-- "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
-Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
-${o.withOverview ? OVERVIEW_TASK + "\n" : ""}
+${o.depth === "deep" ? DEEP_SECTION_TASK : SECTION_TASK}
+${o.withOverview ? overviewTask(o.depth) + "\n" : ""}
 Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]${o.withOverview ? `,"overview":"…","examFocus":["…"]` : ""}}
 
 Abschnitte:
@@ -137,11 +150,10 @@ export const OVERVIEW_SCHEMA = {
   required: ["overview", "examFocus"],
 };
 
-export function overviewPrompt(o: { documentTitle: string; kind: DocumentKind; summaries: { title: string; summary: string }[] }): string {
-  const list = o.summaries.map((s) => `- ${s.title}: ${s.summary}`).join("\n").slice(0, 9000);
+export function overviewPrompt(o: { documentTitle: string; kind: DocumentKind; summaries: { title: string; summary: string }[]; depth?: Depth }): string {
+  const list = o.summaries.map((s) => `- ${s.title}: ${s.summary}`).join("\n").slice(0, o.depth === "deep" ? 16000 : 9000);
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"}).
-Schreibe "overview": 4 bis 6 Sätze, worum es geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
-Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
+${overviewTask(o.depth).replace('Außerdem "overview"', 'Schreibe "overview"')}
 
 Format: {"overview":"…","examFocus":["…"]}
 
@@ -200,7 +212,12 @@ export const CARDS_SCHEMA = {
   required: ["cards"],
 };
 
-export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[] }): string {
+/** Nachtlauf: ausführliche Antworten, die erklären statt nur zu nennen. */
+export const DEEP_CARD_RULES = `- Fragen müssen ohne die Folie verständlich sein und genau eine Sache abfragen.
+- Antworten ausführlich (2 bis 5 Sätze): die Aussage, warum sie gilt oder wie man vorgeht, und – wo passend – ein kurzes Beispiel oder typischer Fehler. Formeln in Klartext mit Bedeutung und Einheit jeder Größe.
+- Mische Verständnis-, Rechen- und Vergleichsfragen; Lückentext nur für zentrale Begriffe.`;
+
+export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[]; depth?: Depth }): string {
   const secs = o.batch.sections.map((s) => `### ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `Beigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")}. ${FIGURE_CARDS_NOTE}\n` : "";
   const avoid = o.existingFronts?.length ? `\nDiese Fragen gibt es schon (nicht wiederholen):\n${o.existingFronts.slice(0, 40).map((f) => `- ${f}`).join("\n")}\n` : "";
@@ -208,7 +225,8 @@ export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; bat
 ${imgs}${o.focus ? `Schwerpunkt: ${o.focus}\n` : ""}
 Erstelle etwa ${o.count} hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
 - Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
-- Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.
+${o.depth === "deep" ? DEEP_CARD_RULES : "- Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext."}
+- Keine Karten zu Organisatorischem, Gliederung, Lernzielen ohne Inhalt oder Folientiteln.
 - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
 - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
 ${avoid}
@@ -327,7 +345,7 @@ export function parseCards(text: string, batch: AIBatch): AICard[] {
       out.push({ type: "cloze", front: clozeText.replace(/\s+/g, " "), back: "", extra, tags, pageIndex });
       continue;
     }
-    const front = tidy(str(c?.front) || str(c?.question) || str(c?.frage), 300), back = tidy(str(c?.back) || str(c?.answer) || str(c?.antwort), 600);
+    const front = tidy(str(c?.front) || str(c?.question) || str(c?.frage), 300), back = tidy(str(c?.back) || str(c?.answer) || str(c?.antwort), 1000);
     if (front.length >= 6 && back.length >= 2 && front.toLowerCase() !== back.toLowerCase()) out.push({ type: type === "reversed" ? "reversed" : "basic", front, back, extra, tags, pageIndex });
   }
   return out;

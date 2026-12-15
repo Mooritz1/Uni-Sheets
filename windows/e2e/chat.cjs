@@ -91,6 +91,15 @@ const server = http.createServer((req, res) => {
   await win.waitForSelector(".chat-source", { timeout: 15000 });
   await win.screenshot({ path: path.join(shots, "chat-3-answer.png") });
   if (!chatBody?.messages?.[1]?.content.includes("Ohmsches Gesetz")) throw new Error("Auszüge fehlen im Prompt");
+  // „Merken“: Antwort als belegte Notiz ins Modul-Wissen (Kontext-Ordner im Datenordner).
+  await win.locator(".chat-meta button", { hasText: "Merken" }).click();
+  await win.waitForSelector(".chat-meta >> text=Gemerkt", { timeout: 5000 });
+  const kontext = path.join(data, "Kontext");
+  const files = fs.existsSync(kontext) ? fs.readdirSync(kontext, { recursive: true }).filter((f) => String(f).endsWith("Modul.md")) : [];
+  if (files.length !== 1) throw new Error(`Modul.md fehlt (${files.length})`);
+  const md = fs.readFileSync(path.join(kontext, String(files[0])), "utf8");
+  if (!/<!-- keep:notizen -->[\s\S]*\n- .+\(.+; .+, \d{4}-\d{2}-\d{2}\)\n<!-- \/keep:notizen -->/.test(md)) throw new Error("Notiz nicht im keep-Block");
+  console.log("Modul-Wissen:", String(files[0]));
   // Fenster verschieben
   const head = await win.locator(".chat-head").boundingBox();
   await win.mouse.move(head.x + 200, head.y + 15); await win.mouse.down(); await win.mouse.move(head.x - 300, head.y + 120, { steps: 8 }); await win.mouse.up();

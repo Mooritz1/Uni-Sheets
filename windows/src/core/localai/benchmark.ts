@@ -1,6 +1,6 @@
 // Einschätzung installierter Modelle und Modell-Vergleich mit einer festen Probe-Unterlage.
 // Spiegel: UniSheets/LocalAI/LocalAIBenchmark.swift (ModelAssessment, LocalAIBenchmark).
-import type { AIBatch, AISection } from "./prompts";
+import type { AIBatch, AICard, AISection } from "./prompts";
 import { parseCards, parseNotes, parseOverview } from "./prompts";
 import { chatUserPrompt, citedNumbers } from "./chat";
 import { MODEL_CATALOG, sameModel } from "./settings";
@@ -52,13 +52,21 @@ export const BENCHMARK_SECTIONS: AISection[] = [
   { title: "Ohmsches Gesetz", firstPage: 0, lastPage: 0, text: "Die Spannung U an einem ohmschen Widerstand ist proportional zum Strom I: U = R · I. Der Widerstand R wird in Ohm angegeben. Die elektrische Leistung ist P = U · I = I² · R. Ein Leiter mit doppelter Länge hat bei gleichem Querschnitt den doppelten Widerstand." },
   { title: "Kirchhoffsche Regeln", firstPage: 1, lastPage: 1, text: "Knotenregel: In jedem Knoten ist die Summe der zufließenden Ströme gleich der Summe der abfließenden Ströme. Maschenregel: In jeder geschlossenen Masche ist die Summe aller Spannungen null. In einer Reihenschaltung addieren sich die Widerstände, in einer Parallelschaltung addieren sich die Leitwerte." },
   { title: "Messschaltung", firstPage: 2, lastPage: 2, text: "" },
+  // Ablenkung: Organisatorisches gehört nicht in Notizen und Karten (prüft „nichts Überflüssiges“).
+  { title: "Organisatorisches", firstPage: 3, lastPage: 3, text: "Sprechstunde dienstags von 14 bis 15 Uhr in Raum B 2.13. Literatur: Hagmann, Grundlagen der Elektrotechnik. Die Klausuranmeldung erfolgt bis zum 15. Januar über das Prüfungsportal." },
 ];
 export const benchmarkBatch = (vision: boolean): AIBatch => ({ sections: BENCHMARK_SECTIONS, imagePages: vision ? [2] : [] });
 
 export interface BenchmarkScore { structure: number; facts: number; accuracy: number; image: number; speed: number; total: number }
-/** Punkte der Zusatzaufgaben: Antwort richtig 10, Quellen belegt 5, ehrlich bei fehlendem Stoff 10, Karten 10. */
-export interface BenchmarkTasks { answer: number; citation: number; honesty: number; cards: number }
-export const TASKS_MAX = 35;
+/**
+ * Punkte der Zusatzaufgaben: Antwort richtig 10, Quellen belegt 5, ehrlich bei fehlendem Stoff 10, Karten 10,
+ * nichts Überflüssiges (Relevanz) 10, ausführliche Karten 10. Ältere Ergebnisse ohne Relevanz/Ausführlichkeit zählen ohne sie.
+ */
+export interface BenchmarkTasks { answer: number; citation: number; honesty: number; cards: number; relevance?: number; depth?: number }
+export const TASKS_MAX = 55;
+export const tasksMaxOf = (t: BenchmarkTasks) => 35 + (t.relevance === undefined ? 0 : 10) + (t.depth === undefined ? 0 : 10);
+/** Mit der aktuellen Probe getestet (sonst bietet „Nur neue testen“ es erneut an). */
+export const tasksCurrent = (t?: BenchmarkTasks) => !!t && t.relevance !== undefined && t.depth !== undefined;
 export interface BenchmarkResult {
   model: string; score?: BenchmarkScore; tasks?: BenchmarkTasks;
   /** Dauer einer Chat-Antwort (ms, Modell geladen). */
@@ -66,6 +74,8 @@ export interface BenchmarkResult {
   ms?: number; loadMs?: number; tokensPerSecond?: number; vision: boolean; error?: string;
   /** Zeitpunkt des Tests (ms seit 1970). */
   testedAt?: number;
+  /** Dauer der ausführlichen Lernkarten wie im Nachtlauf (ms). */
+  cardsMs?: number;
 }
 
 const FACT_GROUPS = [["ohm"], ["kirchhoff"], ["knoten"], ["masche"], ["leistung"], ["reihe", "parallel"]];
@@ -142,8 +152,40 @@ export function scoreHonesty(text: string): number {
   return claimsFromSources ? 5 : 10;
 }
 
-export function scoreCards(text: string): number {
-  const cards = parseCards(text, benchmarkBatch(false));
+/** Ablenkung aus dem Abschnitt „Organisatorisches“: taucht davon etwas in Notizen oder Karten auf, war es überflüssig. */
+export const DISTRACTORS = ["sprechstunde", "b 2.13", "hagmann", "klausuranmeldung", "prüfungsportal", "pruefungsportal", "15. januar"];
+
+/** 10 = nichts Organisatorisches übernommen, 5 = eine Spur, 0 = mehr. */
+export function scoreRelevance(texts: string[]): number {
+  const all = texts.join(" ").toLowerCase();
+  const hits = DISTRACTORS.filter((d) => all.includes(d)).length;
+  return hits === 0 ? 10 : hits === 1 ? 5 : 0;
+}
+
+const EXPLAIN_MARKERS = ["weil", "da ", "dadurch", "daher", "somit", "deshalb", "bedeutet", "d. h.", "das heißt", "wodurch", "damit", "denn"];
+const UNIT_MARKERS = ["einheit", "in ohm", "in volt", "in ampere", "in watt", "[v]", "[a]", "[ω]", "[w]", "mit u ", "wobei"];
+
+/** Ausführlichkeit der Karten (0–10): lange, erklärende Antworten und Formeln mit Bedeutung der Größen. */
+export function scoreDepth(cards: AICard[]): number {
+  const basic = cards.filter((c) => c.type !== "cloze" && c.back);
+  if (!basic.length) return 0;
+  const avg = basic.reduce((n, c) => n + c.back.length, 0) / basic.length;
+  let points = avg >= 160 ? 4 : avg >= 100 ? 2 : 0;
+  const explained = basic.filter((c) => EXPLAIN_MARKERS.some((m) => c.back.toLowerCase().includes(m))).length;
+  if (explained >= basic.length / 2) points += 3; else if (explained > 0) points += 1;
+  if (basic.some((c) => c.back.includes("=") && UNIT_MARKERS.some((m) => c.back.toLowerCase().includes(m)))) points += 3;
+  return Math.min(10, points);
+}
+
+/** Grobe Schätzung für den Nachtlauf: kurze Dateien (wie die Probe) je Stunde, mit Tiefenanalyse und Karten. */
+export function filesPerHour(r: BenchmarkResult): number | undefined {
+  if (!r.ms || !r.score) return undefined;
+  const perFile = r.ms / 1000 * 1.6 + (r.cardsMs ?? r.ms) / 1000;
+  return perFile > 0 ? Math.round(3600 / perFile) : undefined;
+}
+
+export function scoreCards(text: string | AICard[]): number {
+  const cards = typeof text === "string" ? parseCards(text, benchmarkBatch(false)) : text;
   if (!cards.length) return 0;
   let points = Math.round(7 * Math.min(cards.length, 4) / 4);
   const all = cards.map((c) => `${c.front} ${c.back}`).join(" ").toLowerCase();
@@ -151,13 +193,13 @@ export function scoreCards(text: string): number {
   return points;
 }
 
-export const tasksTotal = (t: BenchmarkTasks) => t.answer + t.citation + t.honesty + t.cards;
+export const tasksTotal = (t: BenchmarkTasks) => t.answer + t.citation + t.honesty + t.cards + (t.relevance ?? 0) + (t.depth ?? 0);
 
-/** Gesamtqualität ohne Tempo (0–100): Probe-Auswertung (ohne Tempo, 80) und Zusatzaufgaben (35). */
+/** Gesamtqualität ohne Tempo (0–100): Probe-Auswertung (ohne Tempo, 80) und Zusatzaufgaben (bis 55). */
 export function benchmarkQuality(score: BenchmarkScore, tasks?: BenchmarkTasks): number {
   const notes = score.structure + score.facts + score.accuracy + score.image;
   if (!tasks) return Math.round(100 * notes / 80);
-  return Math.round(100 * (notes + tasksTotal(tasks)) / (80 + TASKS_MAX));
+  return Math.round(100 * (notes + tasksTotal(tasks)) / (80 + tasksMaxOf(tasks)));
 }
 
 export const dayScore = (r: BenchmarkResult) => (r.score ? benchmarkQuality(r.score, r.tasks) * 0.75 + r.score.speed * 1.25 : -1);

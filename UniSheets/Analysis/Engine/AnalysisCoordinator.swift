@@ -46,6 +46,10 @@ final class AnalysisCoordinator {
     @ObservationIgnored private var queue: [UUID] = []
     /// Module, deren Chat-Kontext noch geprüft bzw. nachgeholt werden soll (nach der Analyse, vor der KI-Auswertung).
     @ObservationIgnored private var chatBackfill: [UUID] = []
+    /// Nachtlauf: Module, deren Modul-Wissen (`Kontext/…/Modul.md`) verbessert werden soll, und schon erledigte in diesem Zeitraum.
+    @ObservationIgnored private var knowledgeQueue: [UUID] = []
+    @ObservationIgnored private var knowledgeDone: Set<UUID> = []
+    @ObservationIgnored private var knowledgeWindow: Date?
     @ObservationIgnored private var worker: Task<Void, Never>?
     /// Module, deren Notizen noch mit dem lokalen Sprachmodell verfeinert werden sollen.
     @ObservationIgnored private var refineModules: [UUID] = []
@@ -166,6 +170,8 @@ final class AnalysisCoordinator {
                     _ = await self.ensureChatContext(for: id)
                 } else if let job = self.nextRefinement() {
                     await self.refine(moduleID: job.moduleID, documentID: job.documentID)
+                } else if let id = self.nextKnowledgeJob() {
+                    await self.improveKnowledge(id)
                 } else {
                     break
                 }
@@ -409,6 +415,7 @@ final class AnalysisCoordinator {
     func stopRefinement() {
         manualRunOutsideWindow = false
         refineModules.removeAll()
+        knowledgeQueue.removeAll()
         refinement = [:]
         refiningFile = nil
     }
@@ -432,15 +439,16 @@ final class AnalysisCoordinator {
         while let moduleID = refineModules.first {
             let documents = indexes[moduleID]?.documents ?? []
             let server = usesServerAI
-            let upgrade = nightUpgradeModel
+            let night = nightPlan
             let candidates = documents.filter {
-                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || Self.needsUpgrade($0, to: upgrade)
+                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || Self.needsNightWork($0, night)
                         : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
             }
             if let next = candidates.first {
                 if server {
                     let p = LocalAIRefinement.progress(documents, replacingApple: true)
-                    refinement[moduleID] = (done: p.done, total: p.total)
+                    let open = night == nil ? 0 : documents.filter { !LocalAIRefinement.needsRefinement($0, replacingApple: true) && Self.needsNightWork($0, night) }.count
+                    refinement[moduleID] = (done: max(0, p.done - open), total: p.total)
                 } else {
                     let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
                     refinement[moduleID] = (done: total - candidates.count, total: total)
@@ -449,15 +457,90 @@ final class AnalysisCoordinator {
             }
             refineModules.removeFirst()
             refinement[moduleID] = nil
+            queueKnowledge(moduleID)
         }
         return nil
     }
 
-    /// Im geplanten Durchlauf mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachbessern.
-    private var nightUpgradeModel: String? {
-        guard scheduledRunUntil != nil, let ai = model?.settings.localAI, ai.schedule.upgradeToNightModel,
-              !ai.nightModel.isEmpty, !LocalAISetup.sameModel(ai.nightModel, ai.model) else { return nil }
-        return ai.nightModel
+    // MARK: Modul-Wissen im Nachtlauf
+
+    /// Modul fertig ausgewertet: im Nachtlauf einmal je Zeitraum das Modul-Wissen verbessern lassen.
+    private func queueKnowledge(_ moduleID: UUID) {
+        guard usesServerAI, nightPlan != nil, model?.settings.localAI.schedule.improveKnowledge == true else { return }
+        if knowledgeWindow != scheduledRunUntil { knowledgeWindow = scheduledRunUntil; knowledgeDone = [] }
+        guard !knowledgeDone.contains(moduleID), !knowledgeQueue.contains(moduleID) else { return }
+        knowledgeQueue.append(moduleID)
+    }
+
+    private func nextKnowledgeJob() -> UUID? {
+        guard nightPlan != nil, refinementEnabled, !knowledgeQueue.isEmpty else { knowledgeQueue = []; return nil }
+        return knowledgeQueue.removeFirst()
+    }
+
+    /// Kurzbeschreibung (nur Entwurf oder KI-Text) und belegte Notizen im keep-Bereich von `Modul.md` – nie auto-Abschnitte,
+    /// nie Verwaltungsordner. Module ohne Datei bekommen eine, wenn sie Lernstoff enthalten.
+    private func improveKnowledge(_ moduleID: UUID) async {
+        knowledgeDone.insert(moduleID)
+        guard let model, nightPlan != nil, let index = await loadIndex(for: moduleID) else { return }
+        let url = ModuleKnowledge.locate(base: model.paths.base, moduleID: moduleID, graph: model.graph)
+        let date = ModuleKnowledge.today()
+        let title = model.graph[moduleID]?.title ?? "Modul"
+        let text: String
+        if let existing = ModuleKnowledge.read(url) {
+            guard !ModuleKnowledge.isLean(existing) else { return }
+            text = existing
+        } else {
+            guard index.documents.contains(where: { [.lecture, .script, .exercise].contains($0.resolvedKind) }) else { return }
+            text = ModuleKnowledge.skeleton(title: title, moduleID: moduleID, date: date)
+        }
+        let material = ModuleKnowledge.material(index)
+        guard !material.isEmpty else { return }
+        var ai = model.settings.localAI.forRole(.night)
+        ai.preset = .thorough
+        refiningFile = "Modul-Wissen: \(title)"
+        let prompt = ModuleKnowledge.improvePrompt(moduleTitle: title, knowledge: ModuleKnowledge.digest(text, limit: 5_000), material: material,
+                                                   existingNotes: ModuleKnowledge.keep("notizen", in: text) ?? "",
+                                                   replaceSummary: ModuleKnowledge.summaryIsReplaceable(text))
+        do {
+            let reply = try await LocalAIEngine(settings: ai, timeout: 1_800).client.chat(AIChatRequest(system: LocalAIPrompts.system, prompt: prompt,
+                                                                                  schema: ModuleKnowledge.improveSchema, maxTokens: 2_400, temperature: 0.3))
+            let improvement = ModuleKnowledge.parseImprovement(reply, index: index, model: ai.model, date: date)
+            // Datei erneut lesen: Moritz oder „Merken“ könnten sie inzwischen geändert haben.
+            let latest = ModuleKnowledge.read(url) ?? text
+            let updated = ModuleKnowledge.applying(improvement, to: latest, model: ai.model, date: date)
+            if updated != latest { try ModuleKnowledge.write(updated, to: url) }
+            logger.info("Modul-Wissen verbessert: \(improvement.notes.count) Notiz(en)")
+        } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
+            if error.kind != .cancelled { aiLastError = error.message }
+            stopRefinement()
+        } catch {
+            logger.notice("Modul-Wissen nicht verbessert: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Was der Nachtlauf zusätzlich erledigt: Tiefenanalyse, Karten vorbereiten, Dateien eines anderen Modells nachbessern.
+    struct NightPlan: Sendable, Equatable {
+        var model: String
+        var deep: Bool
+        var cards: Bool
+        /// Dateien, die ein anderes Modell ausgewertet hat, mit dem Nachtmodell neu auswerten.
+        var upgrade: Bool
+    }
+
+    /// Nur während des geplanten Durchlaufs.
+    var nightPlan: NightPlan? {
+        guard scheduledRunUntil != nil, let ai = model?.settings.localAI else { return nil }
+        let night = ai.model(for: .night)
+        return NightPlan(model: night, deep: ai.schedule.deepAnalysis, cards: ai.schedule.prepareCards,
+                         upgrade: ai.schedule.upgradeToNightModel && !ai.nightModel.isEmpty && !LocalAISetup.sameModel(ai.nightModel, ai.model))
+    }
+
+    /// Hat der Nachtlauf an dieser (schon ausgewerteten) Datei noch etwas zu tun?
+    nonisolated static func needsNightWork(_ document: IndexedDocument, _ plan: NightPlan?) -> Bool {
+        guard let plan, let notes = document.notes, notes.aiRefinedAt != nil, document.kind != .organisational, document.pageCount > 0 else { return false }
+        if plan.upgrade && needsUpgrade(document, to: plan.model) { return true }
+        if plan.deep && notes.aiDepth != "deep" { return true }
+        return plan.cards && notes.aiCards == nil
     }
 
     nonisolated static func needsUpgrade(_ document: IndexedDocument, to model: String?) -> Bool {
@@ -479,16 +562,30 @@ final class AnalysisCoordinator {
             return
         }
         var ai = model.settings.localAI
+        let night = nightPlan
         // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlicher, Zeit spielt dann keine Rolle.
-        if scheduledRunUntil != nil {
+        if night != nil {
             ai = ai.forRole(.night)
-            if ai.schedule.thorough { ai.preset = .thorough }
+            if ai.schedule.thorough || ai.schedule.deepAnalysis { ai.preset = .thorough }
         }
-        let engine = LocalAIEngine(settings: ai)
+        let engine = LocalAIEngine(settings: ai, timeout: night == nil ? 300 : 1_800)
         let access = SecurityScopedAccess(moduleURL)
         refiningFile = LocalAIEngine.title(of: document)
         do {
-            let updated = try await engine.refine(document, fileURL: access.url.appending(path: document.relativePath))
+            let fileURL = access.url.appending(path: document.relativePath)
+            var updated = document
+            // Notizen neu, wenn noch keine da sind, ein anderes Modell nachgebessert wird oder die Tiefenanalyse fehlt.
+            let redoNotes = LocalAIRefinement.needsRefinement(document, replacingApple: true)
+                || (night.map { ($0.upgrade && Self.needsUpgrade(document, to: $0.model)) || ($0.deep && document.notes?.aiDepth != "deep") } ?? false)
+            if redoNotes {
+                updated = try await engine.refine(document, fileURL: fileURL, depth: night?.deep == true ? .deep : .standard)
+            }
+            if let night, night.cards, updated.notes != nil, updated.notes?.aiCards == nil || redoNotes {
+                let title = model.graph[moduleID]?.title ?? ""
+                let cards = try await engine.prepareCards(for: updated, fileURL: fileURL, moduleTitle: title)
+                updated.notes?.aiCards = cards
+                updated.notes?.aiCardsModel = ai.model
+            }
             withExtendedLifetime(access) {}
             _ = try await mutateIndex(moduleID) { index in
                 guard let d = index.documents.firstIndex(where: { $0.id == documentID }),

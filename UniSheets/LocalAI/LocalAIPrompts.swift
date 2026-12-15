@@ -55,7 +55,9 @@ enum LocalAIPrompts {
         - Nutze ausschließlich die gelieferten Unterlagen (Text und Seitenbilder). Erfinde keine Fakten, Zahlen oder Formeln.
         - Formeln in Klartext, z. B. U = R · I oder F = m · a.
         - Keine Verweise wie „siehe Abbildung“, „Folie 12“ oder „im Skript“. Kein Markdown.
-        - Ignoriere Organisatorisches (Termine, Literaturlisten, Impressum, Folientitel ohne Inhalt).
+        - Lass Überflüssiges weg: Organisatorisches (Termine, Räume, Sprechstunden, Anmeldung, Literaturlisten, Kontakt, Impressum), \
+        Agenda- und Gliederungsfolien, Lernziel-Listen ohne Inhalt, Folientitel ohne Inhalt und bloße Wiederholungen. \
+        Hat ein Abschnitt keinen Lernstoff, lass "summary" und "keyPoints" leer.
         - Antworte ausschließlich mit JSON im verlangten Format.
         """
 
@@ -133,12 +135,21 @@ enum LocalAIPrompts {
         {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}},"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["sections","terms","overview","examFocus"]}
         """
 
-    private static let overviewTask = """
-        Außerdem "overview": 4 bis 6 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
-        Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
-        """
+    /// Wie ausführlich die KI auswertet: `standard` tagsüber, `deep` im Nachtlauf (größeres Modell, Zeit egal).
+    enum Depth: Sendable, Equatable { case standard, deep }
 
-    static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int, withOverview: Bool = false) -> String {
+    private static func overviewTask(_ depth: Depth) -> String {
+        depth == .deep ? """
+            Außerdem "overview": 5 bis 8 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen, welche Methoden und Formeln zentral sind und was man für die Klausur sicher können muss.
+            Und "examFocus": 4 bis 8 konkrete Punkte (je höchstens 160 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird (Rechnung, Herleitung, Definition, Vergleich).
+            """ : """
+            Außerdem "overview": 4 bis 6 Sätze, worum es in der ganzen Unterlage geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
+            Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
+            """
+    }
+
+    static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int, withOverview: Bool = false,
+                            depth: Depth = .standard) -> String {
         let secs = batch.sections.enumerated().map { i, s in
             "[\(i + 1)] \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
         }.joined(separator: "\n\n")
@@ -146,11 +157,9 @@ enum LocalAIPrompts {
         return """
             Unterlage: „\(documentTitle)“ (\(kindLabel(kind)))\(parts > 1 ? ", Teil \(part) von \(parts)" : "").
             \(imgs)
-            Aufgabe für jeden Abschnitt [n]:
-            - "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
-            - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
-            Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
-            \(withOverview ? overviewTask + "\n" : "")
+            Aufgabe für jeden Abschnitt [n] mit Lernstoff:
+            \(depth == .deep ? deepSectionTask : sectionTask)
+            \(withOverview ? overviewTask(depth) + "\n" : "")
             Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]\(withOverview ? #","overview":"…","examFocus":["…"]"# : "")}
 
             Abschnitte:
@@ -158,16 +167,28 @@ enum LocalAIPrompts {
             """
     }
 
+    private static let sectionTask = """
+        - "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
+        - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
+        Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
+        """
+
+    /// Nachtlauf: gründlicher und ausführlicher, aber weiterhin nur Lernstoff.
+    private static let deepSectionTask = """
+        - "summary": 3 bis 6 Sätze. Kernaussage, Begründung oder Herleitung, Zusammenhang mit den anderen Abschnitten und – falls vorhanden – die wichtigsten Formeln mit Bedeutung und Einheit jeder Größe.
+        - "keyPoints": 4 bis 8 prüfungsrelevante Stichpunkte, je höchstens 220 Zeichen, ohne Aufzählungszeichen: Definitionen, Bedingungen, Vorgehen, typische Fehler, Grenzfälle.
+        Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, keine Allgemeinwörter.
+        """
+
     static let overviewSchema = """
         {"type":"object","properties":{"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["overview","examFocus"]}
         """
 
-    static func overviewPrompt(documentTitle: String, kind: DocumentKind, summaries: [(title: String, summary: String)]) -> String {
-        let list = String(summaries.map { "- \($0.title): \($0.summary)" }.joined(separator: "\n").prefix(9_000))
+    static func overviewPrompt(documentTitle: String, kind: DocumentKind, summaries: [(title: String, summary: String)], depth: Depth = .standard) -> String {
+        let list = String(summaries.map { "- \($0.title): \($0.summary)" }.joined(separator: "\n").prefix(depth == .deep ? 16_000 : 9_000))
         return """
             Unterlage: „\(documentTitle)“ (\(kindLabel(kind))).
-            Schreibe "overview": 4 bis 6 Sätze, worum es geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
-            Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
+            \(overviewTask(depth).replacingOccurrences(of: "Außerdem \"overview\"", with: "Schreibe \"overview\""))
 
             Format: {"overview":"…","examFocus":["…"]}
 
@@ -222,7 +243,8 @@ enum LocalAIPrompts {
         {"type":"object","properties":{"cards":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["basic","reversed","cloze"]},"front":{"type":"string"},"back":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"page":{"type":"integer"}},"required":["type","front","back","tags","page"]}}},"required":["cards"]}
         """
 
-    static func cardsPrompt(moduleTitle: String, documentTitle: String, batch: AIBatch, count: Int, focus: String?, existingFronts: [String]) -> String {
+    static func cardsPrompt(moduleTitle: String, documentTitle: String, batch: AIBatch, count: Int, focus: String?, existingFronts: [String],
+                            depth: Depth = .standard) -> String {
         let secs = batch.sections.map { s in
             "### \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
         }.joined(separator: "\n\n")
@@ -234,7 +256,8 @@ enum LocalAIPrompts {
             \(imgs)\(focusLine)
             Erstelle etwa \(count) hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
             - Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
-            - Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.
+            \(depth == .deep ? deepCardRules : "- Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.")
+            - Keine Karten zu Organisatorischem, Gliederung, Lernzielen ohne Inhalt oder Folientiteln.
             - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
             - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
             \(avoid)
@@ -244,6 +267,13 @@ enum LocalAIPrompts {
             \(secs)
             """
     }
+
+    /// Nachtlauf: ausführliche Antworten, die erklären statt nur zu nennen.
+    static let deepCardRules = """
+        - Fragen müssen ohne die Folie verständlich sein und genau eine Sache abfragen.
+        - Antworten ausführlich (2 bis 5 Sätze): die Aussage, warum sie gilt oder wie man vorgeht, und – wo passend – ein kurzes Beispiel oder typischer Fehler. Formeln in Klartext mit Bedeutung und Einheit jeder Größe.
+        - Mische Verständnis-, Rechen- und Vergleichsfragen; Lückentext nur für zentrale Begriffe.
+        """
 
     // MARK: Antworten auswerten
 
@@ -386,7 +416,7 @@ enum LocalAIPrompts {
     }
 
     /// Karte aus einer KI-Antwort samt Seite.
-    struct AICard: Sendable, Equatable {
+    struct AICard: Codable, Sendable, Hashable {
         var type: FlashCardType
         var front: String
         var back: String
@@ -419,7 +449,7 @@ enum LocalAIPrompts {
                 continue
             }
             let front = tidy(str(c["front"] ?? c["question"] ?? c["frage"]), max: 300)
-            let back = tidy(str(c["back"] ?? c["answer"] ?? c["antwort"]), max: 600)
+            let back = tidy(str(c["back"] ?? c["answer"] ?? c["antwort"]), max: 1_000)
             if front.count >= 6, back.count >= 2, front.lowercased() != back.lowercased() {
                 out.append(AICard(type: type == "reversed" ? .reversed : .basic, front: front, back: back, extra: extra, tags: tags, pageIndex: page))
             }

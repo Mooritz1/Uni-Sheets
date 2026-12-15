@@ -6,3 +6,4 @@ export * from "./cards";
 export * from "./benchmark";
 export * from "./schedule";
 export * from "./chat";
+export * from "./knowledge";

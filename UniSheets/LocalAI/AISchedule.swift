@@ -17,6 +17,12 @@ struct AISchedule: Codable, Equatable, Sendable {
     var redoAllNext = false
     /// Mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachts damit nachbessern.
     var upgradeToNightModel = true
+    /// Tiefenanalyse: Nachts jede Datei ausführlicher auswerten (auch tagsüber schon ausgewertete), nur Lernstoff.
+    var deepAnalysis = true
+    /// Nachts je Datei ausführliche Lernkarten vorbereiten („Karten erzeugen“ übernimmt sie ohne Wartezeit).
+    var prepareCards = true
+    /// Nachts das Modul-Wissen (`Kontext/…/Modul.md`) verbessern: Kurzbeschreibung und belegte Notizen.
+    var improveKnowledge = true
 
     init() {}
 
@@ -32,6 +38,9 @@ struct AISchedule: Codable, Equatable, Sendable {
         keepAwake = (try? c.decodeIfPresent(Bool.self, forKey: .keepAwake)) ?? d.keepAwake
         redoAllNext = (try? c.decodeIfPresent(Bool.self, forKey: .redoAllNext)) ?? d.redoAllNext
         upgradeToNightModel = (try? c.decodeIfPresent(Bool.self, forKey: .upgradeToNightModel)) ?? d.upgradeToNightModel
+        deepAnalysis = (try? c.decodeIfPresent(Bool.self, forKey: .deepAnalysis)) ?? d.deepAnalysis
+        prepareCards = (try? c.decodeIfPresent(Bool.self, forKey: .prepareCards)) ?? d.prepareCards
+        improveKnowledge = (try? c.decodeIfPresent(Bool.self, forKey: .improveKnowledge)) ?? d.improveKnowledge
     }
 
     /// Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden).

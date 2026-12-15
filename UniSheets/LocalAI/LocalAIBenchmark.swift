@@ -95,6 +95,11 @@ enum LocalAIBenchmark {
             In einer Reihenschaltung addieren sich die Widerstände, in einer Parallelschaltung addieren sich die Leitwerte.
             """),
         AISection(title: "Messschaltung", firstPage: 2, lastPage: 2, text: ""),
+        // Ablenkung: Organisatorisches gehört nicht in Notizen und Karten (prüft „nichts Überflüssiges“).
+        AISection(title: "Organisatorisches", firstPage: 3, lastPage: 3, text: """
+            Sprechstunde dienstags von 14 bis 15 Uhr in Raum B 2.13. Literatur: Hagmann, Grundlagen der Elektrotechnik. \
+            Die Klausuranmeldung erfolgt bis zum 15. Januar über das Prüfungsportal.
+            """),
     ]
 
     static func batch(vision: Bool) -> AIBatch { AIBatch(sections: sections, imagePages: vision ? [2] : []) }
@@ -192,14 +197,45 @@ enum LocalAIBenchmark {
 
     // MARK: Weitere Aufgaben: Fragen beantworten, ehrlich bleiben, Karten
 
-    /// Punkte der Zusatzaufgaben: Antwort richtig 10, Quellen belegt 5, ehrlich bei fehlendem Stoff 10, Karten 10.
+    /// Punkte der Zusatzaufgaben: Antwort richtig 10, Quellen belegt 5, ehrlich bei fehlendem Stoff 10, Karten 10,
+    /// nichts Überflüssiges (Relevanz) 10, ausführliche Karten 10. Ältere Ergebnisse ohne Relevanz/Ausführlichkeit zählen ohne sie.
     struct TaskScore: Codable, Equatable, Sendable {
         var answer: Int
         var citation: Int
         var honesty: Int
         var cards: Int
-        var total: Int { answer + citation + honesty + cards }
-        static let max = 35
+        var relevance: Int? = nil
+        var depth: Int? = nil
+        var total: Int { answer + citation + honesty + cards + (relevance ?? 0) + (depth ?? 0) }
+        var maxPoints: Int { 35 + (relevance == nil ? 0 : 10) + (depth == nil ? 0 : 10) }
+        /// Mit der aktuellen Probe getestet (sonst „Nur neue testen“ bietet es erneut an).
+        var isCurrent: Bool { relevance != nil && depth != nil }
+        static let max = 55
+    }
+
+    /// Ablenkung aus dem Abschnitt „Organisatorisches“: taucht davon etwas in Notizen oder Karten auf, war es überflüssig.
+    static let distractors = ["sprechstunde", "b 2.13", "hagmann", "klausuranmeldung", "prüfungsportal", "pruefungsportal", "15. januar"]
+
+    /// 10 = nichts Organisatorisches übernommen, 5 = eine Spur, 0 = mehr.
+    static func scoreRelevance(_ texts: [String]) -> Int {
+        let all = texts.joined(separator: " ").lowercased()
+        let hits = distractors.filter { all.contains($0) }.count
+        return hits == 0 ? 10 : hits == 1 ? 5 : 0
+    }
+
+    static let explainMarkers = ["weil", "da ", "dadurch", "daher", "somit", "deshalb", "bedeutet", "d. h.", "das heißt", "wodurch", "damit", "denn"]
+
+    /// Ausführlichkeit der Karten (0–10): lange, erklärende Antworten und Formeln mit Bedeutung der Größen.
+    static func scoreDepth(_ cards: [LocalAIPrompts.AICard]) -> Int {
+        let basic = cards.filter { $0.type != .cloze && !$0.back.isEmpty }
+        guard !basic.isEmpty else { return 0 }
+        let avg = Double(basic.reduce(0) { $0 + $1.back.count }) / Double(basic.count)
+        var points = avg >= 160 ? 4 : avg >= 100 ? 2 : 0
+        let explained = basic.filter { b in explainMarkers.contains { b.back.lowercased().contains($0) } }.count
+        if Double(explained) >= Double(basic.count) / 2 { points += 3 } else if explained > 0 { points += 1 }
+        let units = ["einheit", "in ohm", "in volt", "in ampere", "in watt", "[v]", "[a]", "[ω]", "[w]", "mit u ", "wobei"]
+        if basic.contains(where: { b in b.back.contains("=") && units.contains { b.back.lowercased().contains($0) } }) { points += 3 }
+        return min(10, points)
     }
 
     static let chatModuleTitle = "Elektrotechnik"
@@ -243,6 +279,10 @@ enum LocalAIBenchmark {
 
     static func scoreCards(_ text: String) -> Int {
         let cards = LocalAIPrompts.parseCards(text, batch: batch(vision: false))
+        return scoreCards(cards)
+    }
+
+    static func scoreCards(_ cards: [LocalAIPrompts.AICard]) -> Int {
         guard !cards.isEmpty else { return 0 }
         var points = Int((7 * Double(min(cards.count, 4)) / 4).rounded())
         let all = cards.map { "\($0.front) \($0.back)" }.joined(separator: " ").lowercased()
@@ -250,11 +290,18 @@ enum LocalAIBenchmark {
         return points
     }
 
-    /// Gesamtqualität ohne Tempo (0–100): Probe-Auswertung (ohne Tempo, 80) und Zusatzaufgaben (35).
+    /// Gesamtqualität ohne Tempo (0–100): Probe-Auswertung (ohne Tempo, 80) und Zusatzaufgaben (bis 55).
     static func quality(_ score: Score, _ tasks: TaskScore?) -> Int {
         let notes = score.structure + score.facts + score.accuracy + score.image
         guard let tasks else { return Int((100 * Double(notes) / 80).rounded()) }
-        return Int((100 * Double(notes + tasks.total) / Double(80 + TaskScore.max)).rounded())
+        return Int((100 * Double(notes + tasks.total) / Double(80 + tasks.maxPoints)).rounded())
+    }
+
+    /// Grobe Schätzung für den Nachtlauf: kurze Dateien (wie die Probe) je Stunde, mit Tiefenanalyse und Karten.
+    static func filesPerHour(_ r: Result) -> Int? {
+        guard let s = r.seconds, r.score != nil else { return nil }
+        let perFile = s * 1.6 + (r.cardsSeconds ?? s)
+        return perFile > 0 ? Int((3_600 / perFile).rounded()) : nil
     }
 
     struct Result: Identifiable, Codable, Equatable, Sendable {
@@ -267,6 +314,8 @@ enum LocalAIBenchmark {
         var seconds: Double?
         /// Ladezeit beim ersten Aufruf.
         var loadSeconds: Double?
+        /// Dauer der ausführlichen Lernkarten (wie im Nachtlauf).
+        var cardsSeconds: Double? = nil
         var tokensPerSecond: Double?
         var vision: Bool
         var error: String?
@@ -278,7 +327,9 @@ enum LocalAIBenchmark {
     static func run(model name: String, settings: LocalAISettings, keepLoaded: Bool) async -> Result {
         var s = settings
         s.model = name
-        let client = LocalAIClient(settings: s)
+        var client = LocalAIClient(settings: s)
+        // Große Modelle brauchen für die ausführlichen Aufgaben länger; nachts spielt das keine Rolle.
+        client.timeout = 1_200
         let info = await client.modelInfo(name)
         if let info, !info.readable {
             return Result(model: name, vision: false, error: info.error.map { "Lässt sich nicht laden: \($0)" } ?? "Lässt sich nicht laden")
@@ -296,15 +347,23 @@ enum LocalAIBenchmark {
             let system = ChatPrompt.system(moduleTitle: chatModuleTitle)
             let a = try await client.chatDetailed(AIChatRequest(system: system, prompt: chatPrompt(answerQuestion), maxTokens: 600, temperature: 0.3))
             let h = try await client.chatDetailed(AIChatRequest(system: system, prompt: chatPrompt(honestyQuestion), maxTokens: 500, temperature: 0.3))
+            // Ausführliche Lernkarten wie im Nachtlauf (Tiefenanalyse), mit Seitenbild.
             let c = try await client.chatDetailed(AIChatRequest(
                 system: LocalAIPrompts.system,
-                prompt: LocalAIPrompts.cardsPrompt(moduleTitle: chatModuleTitle, documentTitle: documentTitle, batch: batch(vision: false),
-                                                   count: 4, focus: nil, existingFronts: []),
-                schema: LocalAIPrompts.cardsSchema, maxTokens: 1_500))
+                prompt: LocalAIPrompts.cardsPrompt(moduleTitle: chatModuleTitle, documentTitle: documentTitle, batch: batch(vision: vision),
+                                                   count: 6, focus: nil, existingFronts: [], depth: .deep),
+                images: images, schema: LocalAIPrompts.cardsSchema, maxTokens: 4_000))
             let answer = scoreAnswer(a.text)
-            let tasks = TaskScore(answer: answer.answer, citation: answer.citation, honesty: scoreHonesty(h.text), cards: scoreCards(c.text))
+            let cards = LocalAIPrompts.parseCards(c.text, batch: batch(vision: vision))
+            let notes = LocalAIPrompts.parseNotes(r.text, batch: batch(vision: vision))
+            let ov = LocalAIPrompts.parseOverview(r.text)
+            let relevanceTexts = notes.summaries.compactMap { $0 } + notes.keyPoints.map(\.text) + notes.terms.map { "\($0.term) \($0.explanation)" }
+                + [ov.overview ?? ""] + ov.examFocus + cards.map { "\($0.front) \($0.back)" }
+            let tasks = TaskScore(answer: answer.answer, citation: answer.citation, honesty: scoreHonesty(h.text), cards: scoreCards(cards),
+                                  relevance: scoreRelevance(relevanceTexts), depth: scoreDepth(cards))
             result = Result(model: name, score: score(r.text, seconds: r.seconds, vision: vision), tasks: tasks, answerSeconds: a.seconds,
-                            seconds: r.seconds, loadSeconds: warm.seconds, tokensPerSecond: r.tokensPerSecond ?? a.tokensPerSecond, vision: vision)
+                            seconds: r.seconds, loadSeconds: warm.seconds, cardsSeconds: c.seconds,
+                            tokensPerSecond: r.tokensPerSecond ?? a.tokensPerSecond, vision: vision)
         } catch {
             result = Result(model: name, vision: vision, error: (error as? LocalAIError)?.message ?? error.localizedDescription)
         }

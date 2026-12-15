@@ -147,6 +147,10 @@ export function ModuleChat({ moduleID, index, focusPath, focusPage, onOpenSource
         {!!m.text && !m.error && !(answering && m.id === lastID) && (
           <div className="chat-meta">
             <button className="chat-link" onClick={() => void navigator.clipboard.writeText(m.text)} title="Antwort kopieren">Kopieren</button>
+            {m.role === "assistant" && current && (m.remembered
+              ? <span>Gemerkt</span>
+              : <button className="chat-link" onClick={async () => { const r = await api.chatRemember(moduleID, current.id, m.id); if (!r.ok) setError(r.error ?? "Notiz nicht gespeichert"); }}
+                  title="Als belegte Notiz ins Modul-Wissen übernehmen (Kontext-Ordner im Datenordner von Uni-Sheets)">Merken</button>)}
             {m.model && <span>{m.model}</span>}
           </div>
         )}
