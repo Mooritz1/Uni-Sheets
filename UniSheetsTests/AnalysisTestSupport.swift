@@ -17,6 +17,20 @@ enum TestDocuments {
         return url
     }
 
+    /// Modulordner für Tests der ganzen Analyse: zwei eigene Ebenen darüber („Uni/Semester/Modul“), weil die Analyse
+    /// in den beiden Ordnern über dem Modul nach Prüfungsplänen und Bildern sucht. Direkt im System-Temp-Ordner las
+    /// sie sonst fremde Dateien per OCR (auf dem GitHub-Mac hingen die Tests daran bis zum Zeitlimit).
+    /// Aufräumen mit `removeModuleDirectory(_:)`.
+    static func moduleDirectory() throws -> URL {
+        let url = try temporaryDirectory().appending(path: "Semester/Modul")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    static func removeModuleDirectory(_ module: URL) {
+        try? FileManager.default.removeItem(at: module.deletingLastPathComponent().deletingLastPathComponent())
+    }
+
     /// Schreibt ein PDF mit echter Textebene (Helvetica), eine Zeile pro Eintrag.
     /// Grafik auf einer Testseite: Rasterbild (Anteile der Seite) und/oder gezeichnete Linien (Diagramm).
     struct Figure {
