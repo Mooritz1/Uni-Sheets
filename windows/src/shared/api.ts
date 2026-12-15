@@ -10,7 +10,7 @@ export interface AppState {
   scanning: string[];
   version: string;
   platform: string;
-  overall: { running: boolean; completed: number; total: number };
+  overall: { running: boolean; completed: number; total: number; memoryMB?: number };
 }
 
 export interface ExamCandidateDTO { exam: ExamDate; confidence: number; context: string }

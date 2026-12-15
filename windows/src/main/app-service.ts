@@ -101,7 +101,7 @@ export class AppService implements Omit<Api, never> {
       const running = Object.values(this.phases);
       if (!running.length) { this.overall = { running: false, completed: this.overall.total, total: this.overall.total }; }
     }
-    this.emit({ type: "phase", moduleID: id, phase: ph, overall: this.overall });
+    this.emit({ type: "phase", moduleID: id, phase: ph, overall: { ...this.overall, memoryMB: Math.round(process.memoryUsage().rss / 1048576) } });
   }
   private restartWatchers() {
     const roots = this.settings.liveSyncEnabled ? this.graph.linkedRoots().filter((r) => this.graph.get(r.nodeID)?.autoSyncEnabled).map((r) => r.rootPath) : [];

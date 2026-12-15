@@ -24,6 +24,10 @@ struct RootView: View {
                 .padding(.leading, Theme.Spacing.l)
                 .padding(.top, Theme.Spacing.m)
             WindowSignalGlow()
+            AnalysisStatusPill()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.trailing, Theme.Spacing.l)
+                .padding(.top, Theme.Spacing.m)
         }
         .coordinateSpace(.named(Self.coordinateSpace))
         .onGeometryChange(for: CGSize.self) { $0.size } action: { rootSize = $0 }

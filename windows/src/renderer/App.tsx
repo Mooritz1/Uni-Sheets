@@ -54,7 +54,11 @@ export function App() {
       <div className="topbar">
         <Breadcrumbs />
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          {app.overall.running && <span className="pill small">Analyse läuft …</span>}
+          {app.overall.running && (() => {
+            const mb = app.overall.memoryMB;
+            const mem = mb ? (mb >= 1024 ? `${(mb / 1024).toFixed(1).replace(".", ",")} GB` : `${mb} MB`) : "";
+            return <span className="pill small" style={mb && mb >= 4096 ? { color: "#b45309" } : undefined} title="Die Analyse belegt Arbeitsspeicher, solange sie läuft. Nach dem Ende gibt ein Neustart der App den Speicher frei.">Analyse läuft · {app.overall.completed}/{app.overall.total} Module{mem ? ` · Speicher ${mem}` : ""}</span>;
+          })()}
           {(n?.kind === "module" || n?.kind === "file") && <TimerPill onOpen={() => { const t = Object.values(app.nodes).find((x) => x.kind === "timer"); if (t) app.open(t.id); }} />}
         </div>
       </div>
