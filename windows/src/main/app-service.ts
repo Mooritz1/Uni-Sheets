@@ -19,6 +19,7 @@ import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, ty
 import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
+import { AIService } from "./ai-service";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
 import { addFilesToEvent, buildICS, createEventFolder, eventToIcs, renameEventFolder, undoMoves, type MoveRecord } from "./planner";
@@ -50,6 +51,8 @@ export class AppService implements Omit<Api, never> {
   scanning = new Set<string>();
   logs = new LogBuffer();
   analysis: AnalysisService;
+  ai: AIService;
+  private currentModuleID: string | null = null;
   private watcher: FolderWatcher;
   private saveTimer: NodeJS.Timeout | null = null;
   private moves = new Map<string, MoveRecord[]>();
@@ -73,7 +76,21 @@ export class AppService implements Omit<Api, never> {
       emitIndex: (id) => this.emit({ type: "index", moduleID: id }),
       log: (l, m) => this.logs.add(l, m),
       aiNotes: this.settings.aiNotesEnabled,
+      onModuleDone: (id) => this.ai.schedule(id),
     });
+    this.ai = new AIService({
+      settings: () => this.settings.localAI,
+      resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
+      loadIndex: (id) => this.analysis.loadIndex(id),
+      saveIndex: (idx) => this.analysis.saveIndex(idx),
+      emitIndex: (id) => this.emit({ type: "index", moduleID: id }),
+      emitActivity: (activity) => this.emit({ type: "ai", activity }),
+      analysisBusy: () => this.analysis.isBusy(),
+      currentModule: () => this.currentModuleID,
+      log: (l, m) => this.logs.add(l, m),
+    });
+    // Bereits analysierte Module beim Start nachträglich auswerten (nur wenn die KI eingerichtet ist).
+    setTimeout(() => this.ai.scheduleAll(this.linkedModuleIDs()), 8000).unref?.();
     this.watcher = new FolderWatcher((root) => this.onFolderChanged(root));
     this.restartWatchers();
   }
@@ -123,7 +140,7 @@ export class AppService implements Omit<Api, never> {
 
   // ----- Api -----
   async getState(): Promise<AppState> {
-    return { graph: this.graph.toJSON(), settings: this.settings, phases: this.phases, scanning: [...this.scanning], version: this.platform.version, platform: this.platform.platform, overall: this.overall };
+    return { graph: this.graph.toJSON(), settings: this.settings, phases: this.phases, scanning: [...this.scanning], version: this.platform.version, platform: this.platform.platform, overall: this.overall, ai: this.ai.activity };
   }
 
   async addBubble(parentID: string, title: string, kind: BubbleNode["kind"] = "folder") {
@@ -278,6 +295,7 @@ export class AppService implements Omit<Api, never> {
   }
   async resetApp() {
     this.resetting = true;
+    this.ai.stop();
     this.watcher.setRoots([]);
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     for (const entry of fs.readdirSync(this.store.root)) {
@@ -387,6 +405,7 @@ export class AppService implements Omit<Api, never> {
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
+    if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); }
     if ("hideFileExtensions" in patch) {
       syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
       if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
@@ -394,7 +413,28 @@ export class AppService implements Omit<Api, never> {
     return this.settings;
   }
 
-  async getIndex(moduleID: string) { this.analysis.prioritize(moduleID); return this.analysis.loadIndex(moduleID); }
+  async getIndex(moduleID: string) { this.currentModuleID = moduleID; this.analysis.prioritize(moduleID); return this.analysis.loadIndex(moduleID); }
+  private linkedModuleIDs() { return Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link?.target === "folder").map((n) => n.id); }
+
+  // ----- Lokale KI -----
+  async aiStatus(override?: Partial<AppSettings["localAI"]>) { return this.ai.status(override); }
+  async aiTest() { return this.ai.test(); }
+  async aiPull(model: string) { return this.ai.pull(model); }
+  async aiCancelPull() { this.ai.cancelPull(); }
+  async aiRefine(moduleID: string | null, redo: boolean) {
+    this.ai.resume();
+    const ids = moduleID ? [moduleID] : this.linkedModuleIDs();
+    for (const id of ids) { if (redo) this.ai.redo(id); else this.ai.schedule(id); }
+  }
+  async aiStop() { this.ai.stop(); }
+  async aiExplain(moduleID: string, topicID: string) {
+    try { return await this.ai.explain(moduleID, topicID); }
+    catch (e: any) { this.logs.add("warn", `KI-Erklärung: ${e?.message ?? e}`); return null; }
+  }
+  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }) {
+    return this.ai.generateCards(moduleID, opts, (done, total, file) => this.emit({ type: "aiCards", done, total, file }));
+  }
+  async aiCancelCards() { this.ai.cancelCards(); }
   async analyze(moduleID: string, full: boolean) { if (this.moduleNode(moduleID)) this.analysis.enqueue(moduleID, { full }); }
   async analyzeEverything() {
     const mods = Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link);

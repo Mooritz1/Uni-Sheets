@@ -47,6 +47,8 @@ export interface AnalysisHost {
   emitIndex(moduleID: string): void;
   log(level: "info" | "warn" | "error", msg: string): void;
   aiNotes: boolean;
+  /** Modul fertig analysiert (z. B. für die KI-Auswertung im Hintergrund). */
+  onModuleDone?(moduleID: string): void;
 }
 
 export class AnalysisService {
@@ -69,6 +71,8 @@ export class AnalysisService {
     if (!this.queue.includes(moduleID)) { this.queue.push(moduleID); this.host.emitPhase(moduleID, { state: "queued" }); }
     void this.drain();
   }
+  /** Läuft gerade eine Analyse oder wartet eine? */
+  isBusy() { return this.running || this.queue.length > 0; }
   /** Geöffnetes Modul zuerst. */
   prioritize(moduleID: string) { const i = this.queue.indexOf(moduleID); if (i > 0) { this.queue.splice(i, 1); this.queue.unshift(moduleID); } }
 
@@ -81,6 +85,7 @@ export class AnalysisService {
         try { await this.analyzeModule(id); }
         catch (e: any) { this.host.log("error", `Analyse fehlgeschlagen: ${e?.message ?? e}`); this.host.emitPhase(id, { state: "failed", message: String(e?.message ?? e) }); continue; }
         this.host.emitPhase(id, null);
+        this.host.onModuleDone?.(id);
       }
     } finally { this.running = false; }
   }

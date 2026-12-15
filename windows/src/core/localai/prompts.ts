@@ -1,0 +1,322 @@
+// Prompts, JSON-Schemas und Antwort-Auswertung für die lokale KI (Spiegel: UniSheets/LocalAI/LocalAIPrompts.swift).
+// Alles rein funktional und getestet; die Aufrufe selbst macht der Main-Prozess (`main/ai-service.ts`).
+import type { DefinitionEntry, DocumentKind, KeyPoint } from "../types";
+import { AI_FORMAT, type ImportedCard } from "../cards/cardio";
+import { clozeNumbers } from "../cards/cloze";
+import { parseTags } from "../cards/store";
+
+export const SYSTEM_PROMPT = `Du bist ein sorgfältiger Tutor an einer Hochschule und erstellst Lernmaterial für Studierende zur Klausurvorbereitung.
+Regeln:
+- Schreibe auf Deutsch, sachlich, präzise und knapp. Fachbegriffe wie in den Unterlagen.
+- Nutze ausschließlich die gelieferten Unterlagen (Text und Seitenbilder). Erfinde keine Fakten, Zahlen oder Formeln.
+- Formeln in Klartext, z. B. U = R · I oder F = m · a.
+- Keine Verweise wie „siehe Abbildung“, „Folie 12“ oder „im Skript“. Kein Markdown.
+- Ignoriere Organisatorisches (Termine, Literaturlisten, Impressum, Folientitel ohne Inhalt).
+- Antworte ausschließlich mit JSON im verlangten Format.`;
+
+export const KIND_LABELS: Record<DocumentKind, string> = {
+  lecture: "Vorlesung", script: "Skript", exercise: "Übungsblatt", solution: "Lösung", exam: "Altklausur", organisational: "Organisatorisches", other: "Unterlage",
+};
+
+/** Ein Abschnitt einer Unterlage (meist ein Thema mit Seitenbereich). Seiten 0-basiert. */
+export interface AISection { title: string; firstPage: number; lastPage: number; text: string; topicID?: string }
+
+/** Ein Aufruf an das Modell: Abschnitte plus optionale Seitenbilder. */
+export interface AIBatch { sections: AISection[]; imagePages: number[] }
+
+export interface AIBudget { charsPerCall: number; charsPerSection: number; sectionsPerCall: number; imagesPerCall: number }
+export const DEFAULT_BUDGET: AIBudget = { charsPerCall: 9000, charsPerSection: 3200, sectionsPerCall: 6, imagesPerCall: 3 };
+
+/** Seiten-Infos für die Bildauswahl: Textmenge und ob die Seite per OCR gelesen wurde. */
+export interface PageInfo { index: number; chars: number; ocr?: boolean }
+
+const clean = (s: string) => s.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+
+/**
+ * Teilt Abschnitte in Aufrufe auf (Zeichen- und Abschnittsbudget) und wählt je Aufruf die Seiten,
+ * die als Bild mitgehen: gescannte bzw. textarme Seiten (Diagramme, Tafelbilder, Formeln als Grafik).
+ */
+export function planBatches(sections: AISection[], pages: PageInfo[], opts: { vision: boolean; budget?: AIBudget }): AIBatch[] {
+  const b = opts.budget ?? DEFAULT_BUDGET;
+  const batches: AIBatch[] = [];
+  let cur: AISection[] = []; let chars = 0;
+  const flush = () => { if (cur.length) batches.push({ sections: cur, imagePages: [] }); cur = []; chars = 0; };
+  for (const s of sections) {
+    const text = clean(s.text).slice(0, b.charsPerSection);
+    const sec = { ...s, text };
+    if (cur.length && (chars + text.length > b.charsPerCall || cur.length >= b.sectionsPerCall)) flush();
+    cur.push(sec); chars += text.length;
+  }
+  flush();
+  if (opts.vision) {
+    const info = new Map(pages.map((p) => [p.index, p]));
+    for (const batch of batches) {
+      const candidates: PageInfo[] = [];
+      for (const s of batch.sections) for (let p = s.firstPage; p <= s.lastPage; p++) { const i = info.get(p); if (i && (i.ocr || i.chars < 350)) candidates.push(i); }
+      // Gescannte Seiten zuerst, dann die textärmsten (meist Grafiken). Reihenfolge danach wieder nach Seite.
+      batch.imagePages = [...new Map(candidates.map((c) => [c.index, c])).values()]
+        .sort((x, y) => Number(!!y.ocr) - Number(!!x.ocr) || x.chars - y.chars)
+        .slice(0, b.imagesPerCall).map((c) => c.index).sort((x, y) => x - y);
+    }
+  }
+  return batches;
+}
+
+// MARK: Lernnotizen je Datei -----------------------------------------------------------------
+
+export const NOTES_SCHEMA = {
+  type: "object",
+  properties: {
+    sections: { type: "array", items: { type: "object", properties: {
+      n: { type: "integer" }, summary: { type: "string" }, keyPoints: { type: "array", items: { type: "string" } },
+    }, required: ["n", "summary", "keyPoints"] } },
+    terms: { type: "array", items: { type: "object", properties: {
+      term: { type: "string" }, explanation: { type: "string" }, page: { type: "integer" },
+    }, required: ["term", "explanation"] } },
+  },
+  required: ["sections", "terms"],
+};
+
+export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number }): string {
+  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
+  const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). Lies dort auch Diagramme, Tabellen, Formeln und Handschrift.\n` : "";
+  return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"})${o.parts > 1 ? `, Teil ${o.part} von ${o.parts}` : ""}.
+${imgs}
+Aufgabe für jeden Abschnitt [n]:
+- "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
+- "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
+Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
+
+Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
+
+Abschnitte:
+${secs}`;
+}
+
+export const OVERVIEW_SCHEMA = {
+  type: "object",
+  properties: { overview: { type: "string" }, examFocus: { type: "array", items: { type: "string" } } },
+  required: ["overview", "examFocus"],
+};
+
+export function overviewPrompt(o: { documentTitle: string; kind: DocumentKind; summaries: { title: string; summary: string }[] }): string {
+  const list = o.summaries.map((s) => `- ${s.title}: ${s.summary}`).join("\n").slice(0, 9000);
+  return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"}).
+Schreibe "overview": 4 bis 6 Sätze, worum es geht, wie die Themen aufeinander aufbauen und was man für die Klausur unbedingt können muss.
+Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer Klausur am wahrscheinlichsten abgefragt wird.
+
+Format: {"overview":"…","examFocus":["…"]}
+
+Themen-Kurzfassungen:
+${list}`;
+}
+
+// MARK: Bilder (Fotos, Screenshots, Scans als Bilddatei) ---------------------------------------
+
+export const IMAGE_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string" }, overview: { type: "string" },
+    keyPoints: { type: "array", items: { type: "string" } },
+    terms: { type: "array", items: { type: "object", properties: { term: { type: "string" }, explanation: { type: "string" } }, required: ["term", "explanation"] } },
+  },
+  required: ["title", "overview", "keyPoints", "terms"],
+};
+
+export function imagePrompt(o: { fileTitle: string; ocrText: string }): string {
+  return `Das Bild „${o.fileTitle}“ stammt aus Uni-Unterlagen (z. B. Foto eines Tafelbilds, Screenshot, Scan, Diagramm).
+${o.ocrText.trim() ? `Automatisch erkannter Text (kann Fehler enthalten):\n${o.ocrText.trim().slice(0, 3000)}\n` : ""}
+Erstelle:
+- "title": kurzer, aussagekräftiger Titel (höchstens 60 Zeichen).
+- "overview": 2 bis 5 Sätze, was das Bild zeigt und was man daraus lernen soll (Diagramme, Formeln, Tabellen erklären).
+- "keyPoints": 2 bis 6 prüfungsrelevante Stichpunkte (je höchstens 160 Zeichen).
+- "terms": wichtige Fachbegriffe mit Erklärung (höchstens 6, sonst leer).
+
+Format: {"title":"…","overview":"…","keyPoints":["…"],"terms":[{"term":"…","explanation":"…"}]}`;
+}
+
+// MARK: Erklärung auf Abruf ---------------------------------------------------------------------
+
+export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string }): string {
+  return `Erkläre das Vorlesungsthema „${o.topicTitle}“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
+Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.
+
+Stichpunkte:
+${o.keyPoints.map((k) => `- ${k}`).join("\n") || "- (keine)"}
+
+Quelltext (Auszug):
+${clean(o.sourceText).slice(0, 7000)}`;
+}
+
+// MARK: Lernkarten -------------------------------------------------------------------------------
+
+export const CARDS_SCHEMA = {
+  type: "object",
+  properties: {
+    format: { type: "string" },
+    cards: { type: "array", items: { type: "object", properties: {
+      type: { type: "string", enum: ["basic", "reversed", "cloze"] },
+      front: { type: "string" }, back: { type: "string" }, text: { type: "string" },
+      extra: { type: "string" }, tags: { type: "array", items: { type: "string" } }, page: { type: "integer" },
+    }, required: ["type"] } },
+  },
+  required: ["cards"],
+};
+
+export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[] }): string {
+  const secs = o.batch.sections.map((s) => `### ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
+  const imgs = o.batch.imagePages.length ? `Beigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")}.\n` : "";
+  const avoid = o.existingFronts?.length ? `\nDiese Fragen gibt es schon (nicht wiederholen):\n${o.existingFronts.slice(0, 40).map((f) => `- ${f}`).join("\n")}\n` : "";
+  return `Modul: „${o.moduleTitle}“, Unterlage: „${o.documentTitle}“.
+${imgs}${o.focus ? `Schwerpunkt: ${o.focus}\n` : ""}
+Erstelle etwa ${o.count} hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
+- Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
+- Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.
+- "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "text").
+- "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
+${avoid}
+Format: {"format":"${AI_FORMAT}","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","text":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","tags":["Thema"],"page":5}]}
+
+Inhalt:
+${secs}`;
+}
+
+// MARK: Antworten auswerten ---------------------------------------------------------------------
+
+/** Holt das erste JSON-Objekt aus einer Antwort (Markdown-Zäune, Text davor/danach, abgeschnittene Antworten). */
+export function extractJSON(text: string): any | null {
+  let body = text.trim();
+  const fence = /```(?:json)?\s*([\s\S]*?)(```|$)/i.exec(body);
+  if (fence && fence[1].includes("{")) body = fence[1].trim();
+  const start = body.search(/[[{]/);
+  if (start < 0) return null;
+  const end = Math.max(body.lastIndexOf("}"), body.lastIndexOf("]"));
+  if (end > start) { try { return JSON.parse(body.slice(start, end + 1)); } catch { /* weiter unten reparieren */ } }
+  return repairTruncated(body.slice(start));
+}
+
+/** Versucht, eine abgeschnittene JSON-Antwort zu retten: offene Zeichenkette und Klammern schließen. */
+function repairTruncated(s: string): any | null {
+  for (let cut = s.length; cut > Math.max(0, s.length - 4000); cut = s.lastIndexOf(",", cut - 1)) {
+    if (cut <= 0) break;
+    const part = s.slice(0, cut);
+    const stack: string[] = []; let inStr = false; let esc = false;
+    for (const ch of part) {
+      if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true; else if (ch === "{" || ch === "[") stack.push(ch); else if (ch === "}" || ch === "]") stack.pop();
+    }
+    const closed = part + (inStr ? '"' : "") + stack.reverse().map((c) => (c === "{" ? "}" : "]")).join("");
+    try { return JSON.parse(closed); } catch { /* weiter kürzen */ }
+  }
+  return null;
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+/** Entfernt Markdown, Aufzählungszeichen und doppelte Leerzeichen. */
+export function tidy(s: string, max = 1200): string {
+  let t = s.replace(/\*\*|__|`/g, "").replace(/^\s*(#+|[-*•–]|\d+[.)])\s+/gm, "").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, " ").trim();
+  if (t.length > max) { const cut = t.lastIndexOf(" ", max); t = `${t.slice(0, cut > max * 0.6 ? cut : max).trim()} …`; }
+  return t;
+}
+
+export interface NotesResult { summaries: (string | null)[]; keyPoints: { text: string; pageIndex: number }[]; terms: { term: string; explanation: string; pageIndex: number }[] }
+
+/** Wertet eine Notizen-Antwort für einen Aufruf aus. Seiten der Stichpunkte = erste Seite des Abschnitts. */
+export function parseNotes(text: string, batch: AIBatch): NotesResult {
+  const j = extractJSON(text);
+  const out: NotesResult = { summaries: batch.sections.map(() => null), keyPoints: [], terms: [] };
+  if (!j || typeof j !== "object") return out;
+  const list: any[] = Array.isArray(j.sections) ? j.sections : [];
+  list.forEach((s, i) => {
+    const n = Number.isInteger(s?.n) && s.n >= 1 && s.n <= batch.sections.length ? s.n - 1 : i;
+    const sec = batch.sections[n];
+    if (!sec) return;
+    const summary = tidy(str(s?.summary), 900);
+    if (summary.length >= 20 && !out.summaries[n]) out.summaries[n] = summary;
+    const kps: unknown[] = Array.isArray(s?.keyPoints) ? s.keyPoints : [];
+    for (const k of kps.slice(0, 8)) { const t = tidy(str(k), 220); if (t.length >= 8) out.keyPoints.push({ text: t, pageIndex: sec.firstPage }); }
+  });
+  const first = batch.sections[0]?.firstPage ?? 0, last = batch.sections[batch.sections.length - 1]?.lastPage ?? first;
+  for (const t of (Array.isArray(j.terms) ? j.terms : []).slice(0, 12)) {
+    const term = tidy(str(t?.term), 80).replace(/[:：]$/, ""), explanation = tidy(str(t?.explanation), 400);
+    if (term.length < 2 || explanation.length < 12 || explanation.toLowerCase() === term.toLowerCase()) continue;
+    const p = Number(t?.page);
+    out.terms.push({ term, explanation, pageIndex: Number.isFinite(p) && p - 1 >= first && p - 1 <= last ? p - 1 : first });
+  }
+  return out;
+}
+
+export function parseOverview(text: string): { overview: string | null; examFocus: string[] } {
+  const j = extractJSON(text);
+  if (!j || typeof j !== "object") {
+    // Ohne JSON: ganzer Text als Überblick, sofern sinnvoll.
+    const t = tidy(text, 1400);
+    return { overview: t.length >= 40 && !t.includes("{") ? t : null, examFocus: [] };
+  }
+  const overview = tidy(str(j.overview), 1400);
+  const focus = (Array.isArray(j.examFocus) ? j.examFocus : []).map((x: unknown) => tidy(str(x), 200)).filter((x: string) => x.length >= 8).slice(0, 8);
+  return { overview: overview.length >= 40 ? overview : null, examFocus: focus };
+}
+
+export function parseImage(text: string): { title: string | null; overview: string | null; keyPoints: string[]; terms: { term: string; explanation: string }[] } {
+  const j = extractJSON(text) ?? {};
+  const title = tidy(str(j.title), 80);
+  const overview = tidy(str(j.overview), 1200);
+  return {
+    title: title.length >= 3 ? title : null,
+    overview: overview.length >= 20 ? overview : null,
+    keyPoints: (Array.isArray(j.keyPoints) ? j.keyPoints : []).map((x: unknown) => tidy(str(x), 220)).filter((x: string) => x.length >= 8).slice(0, 8),
+    terms: (Array.isArray(j.terms) ? j.terms : []).map((t: any) => ({ term: tidy(str(t?.term), 80), explanation: tidy(str(t?.explanation), 400) }))
+      .filter((t: { term: string; explanation: string }) => t.term.length >= 2 && t.explanation.length >= 12).slice(0, 8),
+  };
+}
+
+export interface AICard extends ImportedCard { pageIndex?: number }
+
+/** Karten aus einer Antwort. Seite wird auf den Bereich des Aufrufs begrenzt. */
+export function parseCards(text: string, batch: AIBatch): AICard[] {
+  const j = extractJSON(text);
+  const list: any[] = Array.isArray(j) ? j : Array.isArray(j?.cards) ? j.cards : [];
+  const first = batch.sections[0]?.firstPage ?? 0, last = batch.sections[batch.sections.length - 1]?.lastPage ?? first;
+  const out: AICard[] = [];
+  for (const c of list) {
+    const type = str(c?.type).toLowerCase();
+    const p = Number(c?.page);
+    const pageIndex = Number.isFinite(p) && p - 1 >= first && p - 1 <= last ? p - 1 : first;
+    const tags = (Array.isArray(c?.tags) ? c.tags.map(String) : typeof c?.tags === "string" ? [c.tags] : []).flatMap(parseTags).slice(0, 3);
+    const extra = tidy(str(c?.extra), 300) || undefined;
+    const clozeText = str(c?.text).trim() || (type === "cloze" ? str(c?.front).trim() : "");
+    if ((type === "cloze" || /\{\{c\d+::/.test(clozeText)) && clozeNumbers(clozeText).length) {
+      out.push({ type: "cloze", front: clozeText.replace(/\s+/g, " "), back: "", extra, tags, pageIndex });
+      continue;
+    }
+    const front = tidy(str(c?.front) || str(c?.question) || str(c?.frage), 300), back = tidy(str(c?.back) || str(c?.answer) || str(c?.antwort), 600);
+    if (front.length >= 6 && back.length >= 2 && front.toLowerCase() !== back.toLowerCase()) out.push({ type: type === "reversed" ? "reversed" : "basic", front, back, extra, tags, pageIndex });
+  }
+  return out;
+}
+
+// MARK: Ergebnisse in die Notizen übernehmen ----------------------------------------------------
+
+/** Stichpunkte deduplizieren (gleicher Text, Groß/Klein egal) und als KeyPoints mit stabiler Reihenfolge liefern. */
+export function toKeyPoints(items: { text: string; pageIndex: number }[], newID: () => string, max = 60): KeyPoint[] {
+  const seen = new Set<string>(); const out: KeyPoint[] = [];
+  for (const it of items) {
+    const k = it.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!k || seen.has(k)) continue; seen.add(k);
+    out.push({ id: newID(), text: it.text, kind: "keyPoint", pageIndex: it.pageIndex, score: 1 - out.length / (max * 2) });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+export function toDefinitions(items: { term: string; explanation: string; pageIndex: number }[], newID: () => string, max = 40): DefinitionEntry[] {
+  const seen = new Set<string>(); const out: DefinitionEntry[] = [];
+  for (const it of items) {
+    const k = it.term.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!k || seen.has(k)) continue; seen.add(k);
+    out.push({ id: newID(), term: it.term, explanation: it.explanation, pageIndex: it.pageIndex });
+    if (out.length >= max) break;
+  }
+  return out;
+}

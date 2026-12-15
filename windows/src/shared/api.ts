@@ -2,6 +2,11 @@ import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, M
 import type { FlashStore } from "../core/cards";
 import type { Handnote, ModuleAnnotations } from "../core/annotations";
 import type { StudyGuide } from "../core/studyguide";
+import type { AIStatus, LocalAISettings } from "../core/localai";
+import type { AIActivity, AICardResult } from "../main/ai-service";
+
+export type { AIActivity, AICardResult };
+export interface AIStatusDTO extends AIStatus { capabilities: string[]; totalRAMGB: number; recommended: string }
 
 export interface AppState {
   graph: { nodes: Record<string, BubbleNode>; rootID: string };
@@ -11,6 +16,7 @@ export interface AppState {
   version: string;
   platform: string;
   overall: { running: boolean; completed: number; total: number; memoryMB?: number };
+  ai: AIActivity;
 }
 
 export interface ExamCandidateDTO { exam: ExamDate; confidence: number; context: string }
@@ -104,6 +110,18 @@ export interface Api {
   getBookmarks(): Promise<unknown[]>;
   // Berichte
   reportProblem(title: string, message: string, stack?: string): Promise<void>;
+  // Lokale KI (optional)
+  /** Server, installierte Modelle, Fähigkeiten des Modells; `override` prüft ungespeicherte Eingaben. */
+  aiStatus(override?: Partial<LocalAISettings>): Promise<AIStatusDTO>;
+  aiTest(): Promise<{ ok: boolean; ms: number; reply?: string; error?: string }>;
+  aiPull(model: string): Promise<{ ok: boolean; error?: string }>;
+  aiCancelPull(): Promise<void>;
+  /** Alle Module (bzw. eines) jetzt mit der KI auswerten; neu = vorhandene KI-Ergebnisse verwerfen. */
+  aiRefine(moduleID: string | null, redo: boolean): Promise<void>;
+  aiStop(): Promise<void>;
+  aiExplain(moduleID: string, topicID: string): Promise<string | null>;
+  aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }): Promise<{ cards: AICardResult[]; errors: string[] }>;
+  aiCancelCards(): Promise<void>;
   openExternal(url: string): Promise<void>;
 }
 
@@ -114,7 +132,9 @@ export type AppEvent =
   | { type: "index"; moduleID: string }
   | { type: "scanning"; ids: string[] }
   | { type: "cards" }
-  | { type: "alert"; title: string; message: string };
+  | { type: "alert"; title: string; message: string }
+  | { type: "ai"; activity: AIActivity }
+  | { type: "aiCards"; done: number; total: number; file?: string };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards"];
 export type _Unused = ModuleEvent;

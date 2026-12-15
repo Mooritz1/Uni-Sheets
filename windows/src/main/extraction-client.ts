@@ -2,7 +2,7 @@ import path from "node:path";
 import type { ExtractedDocument } from "../core/analysis/extracted";
 import type { DocumentFileType } from "../core/types";
 import type { ExtractOptions } from "./extraction";
-import { runJob, type AnalyzedFile, type ExtractionJob } from "./extraction-jobs";
+import { runJob, type AISource, type AnalyzedFile, type ExtractionJob } from "./extraction-jobs";
 
 /**
  * Schickt Extraktion und Datei-Analyse in einen eigenen Electron-`utilityProcess`
@@ -96,6 +96,11 @@ export function extract(filePath: string, type: DocumentFileType, opts?: Extract
 /** Extraktion plus `buildDocument` in einem Schritt; zurück kommt nur das kleine Ergebnis. */
 export function analyzeFile(job: Omit<Extract<ExtractionJob, { op: "analyzeFile" }>, "op">): Promise<AnalyzedFile> {
   return send<AnalyzedFile>({ op: "analyzeFile", ...job });
+}
+
+/** Abschnittstexte und Seitenbilder für die lokale KI (läuft im Analyse-Prozess). */
+export function aiSource(job: Omit<Extract<ExtractionJob, { op: "aiSource" }>, "op">): Promise<AISource> {
+  return send<AISource>({ op: "aiSource", ...job });
 }
 
 export async function shutdownExtraction() {

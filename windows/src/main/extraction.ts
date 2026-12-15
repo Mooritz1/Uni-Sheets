@@ -200,6 +200,55 @@ async function ocrPDFPage(doc: any, page: any): Promise<TextLine[]> {
   }
 }
 
+// ---------- Lokale KI: Seitenbilder ----------
+/** Längste Kante der Seitenbilder für die KI (Pixel). Groß genug für Formeln, klein genug für schnelle Modelle. */
+export const AI_IMAGE_MAX_SIDE = 1280;
+
+/** JPEG aus einem Canvas (@napi-rs/canvas: `encode`, sonst `toBuffer`). */
+async function jpeg(canvas: any): Promise<Buffer> {
+  if (typeof canvas.encode === "function") return Buffer.from(await canvas.encode("jpeg", 78));
+  return canvas.toBuffer("image/jpeg", 78);
+}
+
+/** Rendert die angegebenen Seiten (0-basiert) einer PDF bzw. eine Bilddatei als JPEG (Base64) für die lokale KI. */
+export async function renderForAI(filePath: string, type: DocumentFileType, pageIndexes: number[], maxSide = AI_IMAGE_MAX_SIDE): Promise<{ page: number; data: string }[]> {
+  if (type === "image") {
+    const { loadImage, createCanvas } = await import("@napi-rs/canvas");
+    const img = await loadImage(fs.readFileSync(filePath));
+    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const c = createCanvas(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return [{ page: 0, data: (await jpeg(c)).toString("base64") }];
+  }
+  if (type !== "pdf" || !pageIndexes.length) return [];
+  const lib = await pdfjs();
+  const doc = await lib.getDocument({
+    data: new Uint8Array(fs.readFileSync(filePath)), useSystemFonts: true, isEvalSupported: false,
+    standardFontDataUrl: path.join(resolveModuleDir("pdfjs-dist"), "standard_fonts") + path.sep,
+    cMapUrl: path.join(resolveModuleDir("pdfjs-dist"), "cmaps") + path.sep, cMapPacked: true,
+  }).promise;
+  const out: { page: number; data: string }[] = [];
+  try {
+    for (const pi of pageIndexes) {
+      if (pi < 0 || pi >= doc.numPages) continue;
+      const page = await doc.getPage(pi + 1);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: Math.min(3, maxSide / Math.max(base.width, base.height)) });
+      // Canvas über die Factory von pdf.js (siehe ocrPDFPage).
+      const factory = doc.canvasFactory;
+      const cc = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
+      try {
+        cc.context.fillStyle = "#fff"; cc.context.fillRect(0, 0, cc.canvas.width, cc.canvas.height);
+        await page.render({ canvasContext: cc.context, viewport }).promise;
+        out.push({ page: pi, data: (await jpeg(cc.canvas)).toString("base64") });
+      } catch { /* Seite überspringen */ } finally { factory.destroy(cc); page.cleanup(); }
+    }
+  } finally { await doc.destroy(); }
+  return out;
+}
+
 async function extractImage(filePath: string, opts: ExtractOptions): Promise<ExtractedDocument> {
   if (!opts.ocr) return { pages: [{ index: 0, lines: [], usedOCR: false, isLandscape: true }] };
   const buf = fs.readFileSync(filePath);

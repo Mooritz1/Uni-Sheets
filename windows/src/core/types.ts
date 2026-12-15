@@ -1,3 +1,4 @@
+import { defaultLocalAI, normalizeLocalAI, type LocalAISettings } from "./localai/settings";
 // Datenmodelle – spiegeln die macOS-App (Models/*.swift). Datumswerte als ISO-8601-Strings.
 
 export type BubbleKind = "root" | "timer" | "documents" | "settings" | "flashcards" | "folder" | "semester" | "module" | "file";
@@ -73,6 +74,13 @@ export interface DocumentNotes {
   tasks: ExerciseTask[];
   examHints: KeyPoint[];
   aiOverview?: string;
+  /** Lokale KI (optional): prüfungsrelevante Stichpunkte, Begriffe und Klausur-Schwerpunkte. Ergänzen die eingebaute Analyse. */
+  aiKeyPoints?: KeyPoint[];
+  aiTerms?: DefinitionEntry[];
+  aiExamFocus?: string[];
+  /** Modell, das die KI-Notizen erzeugt hat, und Zeitpunkt (ISO). Ohne `aiRefinedAt` gilt die Datei als noch nicht verfeinert. */
+  aiModel?: string;
+  aiRefinedAt?: string;
 }
 
 export interface IndexedDocument {
@@ -173,6 +181,10 @@ export interface AppSettings {
   moduleShowsKeyPointCard: boolean;
   moduleCardFraction: number;
   moduleSidebarWidth: number;
+  /** Optionale lokale KI (Ollama oder OpenAI-kompatibler Server). */
+  localAI: LocalAISettings;
+  /** Zuletzt geöffneter Tab der Einstellungen. */
+  settingsTab?: string;
 }
 
 export const defaultSettings = (): AppSettings => ({
@@ -181,6 +193,7 @@ export const defaultSettings = (): AppSettings => ({
   canvasShowsLooseFiles: true, canvasLooseFilesOffset: null, canvasView: null,
   timer: { focusMinutes: 45, pauseMinutes: 10, longPauseEvery: 0, longPauseMinutes: 25, signal: "audiovisual", soundName: "Glass", autoStartNextPhase: true },
   liveSyncEnabled: true, aiNotesEnabled: true, askToReportErrors: true, confirmBubbleRemoval: true, hideFileExtensions: true, moduleShowsKeyPointCard: false, moduleCardFraction: 0.4, moduleSidebarWidth: 290,
+  localAI: defaultLocalAI(),
 });
 
 /** Mischt gespeicherte Einstellungen tolerant mit den Standardwerten (fehlende Felder → Default). */
@@ -188,7 +201,7 @@ export function mergeSettings(raw: unknown): AppSettings {
   const d = defaultSettings();
   if (!raw || typeof raw !== "object") return d;
   const r = raw as Partial<AppSettings>;
-  return { ...d, ...r, timer: { ...d.timer, ...(r.timer ?? {}) } };
+  return { ...d, ...r, timer: { ...d.timer, ...(r.timer ?? {}) }, localAI: normalizeLocalAI(r.localAI) };
 }
 
 export interface ScannedItem {
