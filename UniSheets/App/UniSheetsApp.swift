@@ -36,7 +36,8 @@ struct UniSheetsApp: App {
         Settings {
             SettingsView()
                 .environment(model)
-                .frame(width: 520)
+                .padding(.top, Theme.Spacing.m)
+                .frame(width: 620, height: 640)
         }
     }
 }

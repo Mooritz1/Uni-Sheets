@@ -232,9 +232,33 @@ struct LocalAIClient: Sendable {
     }
 
     /// Gibt den Arbeitsspeicher sofort frei (Ollama: Modell entladen).
-    func unload() async {
-        guard settings.provider == .ollama, !settings.model.isEmpty else { return }
-        _ = try? await request("\(Self.ollamaBase(settings.baseURL))/api/generate", body: ["model": settings.model, "keep_alive": 0], timeout: 10)
+    func unload(_ model: String? = nil) async {
+        let name = model ?? settings.model
+        guard settings.provider == .ollama, !name.isEmpty else { return }
+        _ = try? await request("\(Self.ollamaBase(settings.baseURL))/api/generate", body: ["model": name, "keep_alive": 0], timeout: 10)
+    }
+
+    // MARK: Modellverwaltung (Ollama)
+
+    /// Löscht ein heruntergeladenes Modell von der Festplatte.
+    func delete(_ model: String) async throws {
+        guard settings.provider == .ollama else {
+            throw LocalAIError(message: "Modelle löschst du in LM Studio unter „My Models“.", kind: .server)
+        }
+        _ = try await request("\(Self.ollamaBase(settings.baseURL))/api/delete", body: ["model": model], method: "DELETE", timeout: 30)
+        await CapabilityCache.shared.remove("\(Self.ollamaBase(settings.baseURL))|\(model)")
+    }
+
+    /// Modelle, die gerade im Arbeitsspeicher geladen sind (Name → belegte Bytes).
+    func loaded() async -> [String: Int64] {
+        guard settings.provider == .ollama,
+              let data = try? await request("\(Self.ollamaBase(settings.baseURL))/api/ps", timeout: 5) else { return [:] }
+        var out: [String: Int64] = [:]
+        for m in (json(data)["models"] as? [[String: Any]]) ?? [] {
+            guard let name = (m["name"] ?? m["model"]) as? String else { continue }
+            out[name] = (m["size"] as? NSNumber)?.int64Value ?? 0
+        }
+        return out
     }
 }
 

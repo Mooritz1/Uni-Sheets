@@ -22,6 +22,25 @@ struct AnalysisStatusPill: View {
                 .overlay(Capsule().strokeBorder(.quaternary))
                 .help("Die Analyse belegt Arbeitsspeicher, solange sie läuft. Nach dem Ende gibt ein Neustart der App den Speicher frei.")
             }
+        } else if let file = model.analysis.refiningFile {
+            // Die ausführliche KI-Auswertung läuft erst nach der schnellen Analyse.
+            let ai = model.analysis.aiProgress
+            Button { model.openSettings(tab: SettingsTab.ai.rawValue) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles").font(.caption)
+                    Text(ai.total > 0 ? "KI wertet aus · \(min(ai.done + 1, ai.total))/\(ai.total) · \(file)" : "KI wertet aus · \(file)")
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.quaternary))
+            }
+            .buttonStyle(.plain)
+            .help("Die lokale KI verbessert Zusammenfassungen, Stichpunkte und Begriffe im Hintergrund. Klicken für Einstellungen.")
         }
     }
 

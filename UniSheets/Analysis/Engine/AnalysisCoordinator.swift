@@ -336,6 +336,17 @@ final class AnalysisCoordinator {
 
     private var usesServerAI: Bool { model?.settings.localAI.provider.usesServer == true }
 
+    /// Gesamtstand der KI-Auswertung über alle geladenen Module (für Einstellungen und Statusanzeige).
+    var aiProgress: (done: Int, total: Int, running: Bool) {
+        var done = 0, total = 0
+        for index in indexes.values {
+            let p = LocalAIRefinement.progress(index.documents)
+            done += p.done
+            total += p.total
+        }
+        return (done, total, refiningFile != nil || !refinement.isEmpty)
+    }
+
     /// Nach Änderungen an der KI-Einstellung: alle verknüpften Module (erneut) zur Auswertung vormerken.
     func scheduleAllRefinements() {
         guard let model else { return }

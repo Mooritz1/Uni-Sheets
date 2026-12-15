@@ -1,0 +1,726 @@
+import AppKit
+import SwiftUI
+
+/// Tab „Lokale KI“: Anbindung eines lokalen Modells (Ollama oder LM Studio) mit Anleitung in drei Schritten.
+/// Vollständig optional; ohne KI arbeitet Uni-Sheets mit der eingebauten Analyse.
+/// Spiegel: `windows/src/renderer/views/settings/LocalAITab.tsx`.
+struct LocalAISettingsTab: View {
+    @Environment(AppModel.self) private var model
+    @State private var setup = LocalAISetup.shared
+    @State private var customModel = ""
+    @State private var confirmRedo = false
+    @State private var showAdvanced = false
+    @State private var downloadName = ""
+    @State private var confirmDelete: String?
+
+    private var ai: LocalAISettings { model.settings.localAI }
+    private var ram: Int { CatalogModel.installedRAMGB }
+    private var recommended: CatalogModel { CatalogModel.recommended(forRAMGB: ram) }
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            introSection
+            Section("Quelle") {
+                Picker("KI verwenden", selection: providerBinding) {
+                    ForEach(AIProvider.allCases) { Text($0.label).tag($0) }
+                }
+                statusRow
+            }
+            switch ai.provider {
+            case .off:
+                offSection
+            case .apple:
+                appleSection
+            case .ollama, .openAI:
+                stepInstall
+                stepModel
+                stepTest
+            }
+            if ai.provider != .off {
+                featuresSection
+                runSection
+            }
+            if ai.provider == .ollama, setup.reachable { manageSection }
+            if ai.provider.usesServer { advancedSection }
+            privacySection
+        }
+        .task(id: "\(ai.provider.rawValue)|\(ai.baseURL)|\(ai.model)") {
+            await setup.refresh(ai)
+            // Solange der Server fehlt, regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün.
+            while !Task.isCancelled, ai.provider.usesServer {
+                try? await Task.sleep(for: .seconds(setup.reachable ? 20 : 4))
+                guard !Task.isCancelled else { break }
+                await setup.refresh(ai, quiet: true)
+            }
+        }
+        .confirmationDialog(confirmDelete.map { "„\($0)“ löschen?" } ?? "", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) {
+                if let name = confirmDelete { Task { await setup.delete(name, settings: ai) } }
+            }
+        } message: {
+            Text("Das Modell wird von deinem Mac entfernt und gibt den Speicherplatz frei. Du kannst es jederzeit wieder herunterladen. Bereits erzeugte Zusammenfassungen und Karten bleiben erhalten.")
+        }
+        .confirmationDialog("Alle Dateien neu mit der KI auswerten?", isPresented: $confirmRedo, titleVisibility: .visible) {
+            Button("Neu auswerten") { Task { await model.analysis.redoRefinement(nil) } }
+        } message: {
+            Text("Die bisherigen KI-Ergebnisse werden verworfen und im Hintergrund neu erzeugt, z. B. nach einem Modellwechsel. Die eingebaute Analyse und dein Lernstand bleiben unverändert.")
+        }
+    }
+
+    // MARK: Bindings
+
+    private var providerBinding: Binding<AIProvider> {
+        Binding(
+            get: { ai.provider },
+            set: { provider in
+                var next = ai
+                // Adresse mitwechseln, solange sie noch auf dem Standard des anderen Programms steht.
+                if provider == .openAI, next.baseURL == LocalAISettings.defaultOllamaURL { next.baseURL = LocalAISettings.defaultOpenAIURL }
+                if provider == .ollama, next.baseURL == LocalAISettings.defaultOpenAIURL { next.baseURL = LocalAISettings.defaultOllamaURL }
+                if provider.usesServer, provider != ai.provider { next.model = "" }
+                // Erste Einrichtung eines Servers: alle Funktionen an (Erklärungen waren bei Apple Intelligence optional aus).
+                if provider.usesServer, !ai.provider.usesServer { next.explanations = true }
+                next.provider = provider
+                model.settings.localAI = next
+                setup.clearTest()
+            }
+        )
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<LocalAISettings, T>) -> Binding<T> {
+        Binding(get: { ai[keyPath: keyPath] }, set: { model.settings.localAI[keyPath: keyPath] = $0 })
+    }
+
+    private func choose(_ name: String) {
+        guard name != ai.model else { return }
+        model.settings.localAI.model = name
+        setup.clearTest()
+    }
+
+    // MARK: Einleitung und Status
+
+    private var introSection: some View {
+        Section {
+            HStack(alignment: .top, spacing: Theme.Spacing.s) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Ausführliche Analyse mit einem lokalen KI-Modell")
+                        .font(.headline)
+                    Text("Optional. Uni-Sheets funktioniert ohne KI vollständig. Mit einem Modell auf deinem Mac werden Zusammenfassungen, Stichpunkte, Begriffe, Klausur-Schwerpunkte und Karteikarten deutlich besser, auch bei Scans, Fotos, Diagrammen und Formeln. Die schnelle Analyse bleibt zuerst dran, die KI arbeitet danach im Hintergrund.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var statusRow: some View {
+        LabeledContent("Status") {
+            HStack(spacing: 6) {
+                if setup.checking {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Circle().fill(statusColor).frame(width: 8, height: 8)
+                }
+                Text(statusText)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var statusColor: Color {
+        switch ai.provider {
+        case .off: return .secondary.opacity(0.5)
+        case .apple: return LocalAIAvailability.isFoundationModelsAvailable ? .green : .orange
+        case .ollama, .openAI:
+            if !setup.reachable { return setup.status == nil ? .secondary.opacity(0.5) : .orange }
+            return ai.model.isEmpty || !setup.isInstalled(ai.model) ? .yellow : .green
+        }
+    }
+
+    private var statusText: String {
+        switch ai.provider {
+        case .off: return "Aus – eingebaute Analyse"
+        case .apple: return LocalAIAvailability.isFoundationModelsAvailable ? "Bereit" : "Auf diesem Mac nicht verfügbar"
+        case .ollama, .openAI:
+            guard let status = setup.status else { return "Prüfe …" }
+            guard status.reachable else { return "\(programName) nicht erreichbar" }
+            let version = status.version.map { " \($0)" } ?? ""
+            if ai.model.isEmpty { return "\(programName)\(version) verbunden · Modell wählen" }
+            if !setup.isInstalled(ai.model) { return "\(programName)\(version) verbunden · Modell fehlt" }
+            return "Bereit · \(ai.model)"
+        }
+    }
+
+    private var programName: String { ai.provider == .openAI ? "LM Studio" : "Ollama" }
+
+    // MARK: Aus / Apple
+
+    private var offSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text("Die KI ist aus. Uni-Sheets analysiert deine Unterlagen mit dem eingebauten Algorithmus, komplett offline.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Lokale KI einrichten (Ollama)") { providerBinding.wrappedValue = .ollama }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var appleSection: some View {
+        Section("Apple Intelligence") {
+            Text(LocalAIAvailability.isFoundationModelsAvailable
+                 ? "Nutzt Apples kleines Modell auf deinem Mac. Es verbessert Zusammenfassungen und Erklärungen, versteht aber keine Bilder und erzeugt keine Karteikarten. Für Scans, Diagramme und Karteikarten ist Ollama deutlich stärker."
+                 : "Apple Intelligence ist auf diesem Mac nicht verfügbar (ab macOS 26, Apple-Chip, in den Systemeinstellungen eingeschaltet). Wähle Ollama für die ausführliche Analyse.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Stattdessen Ollama einrichten") { providerBinding.wrappedValue = .ollama }
+        }
+    }
+
+    // MARK: Schritt 1: Programm
+
+    private var stepInstall: some View {
+        Section {
+            StepHeader(number: 1, title: "\(programName) installieren und öffnen", done: setup.reachable)
+            if ai.provider == .ollama {
+                Text("Ollama ist ein kostenloses Programm, das KI-Modelle auf deinem Mac ausführt. Nach dem Öffnen sitzt es still in der Menüleiste (Lama-Symbol). Dort siehst du jederzeit, ob es läuft, und kannst es beenden.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    if ollamaAppURL == nil {
+                        Button("Ollama herunterladen") { NSWorkspace.shared.open(LocalAILinks.ollamaDownload) }
+                            .buttonStyle(.borderedProminent)
+                    } else if !setup.reachable {
+                        Button("Ollama öffnen") { openOllama() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Button("Erneut prüfen") { Task { await setup.refresh(ai) } }
+                    Spacer()
+                }
+                if ollamaAppURL == nil {
+                    CopyableCommand(label: "Oder im Terminal mit Homebrew:", command: "brew install --cask ollama-app")
+                }
+            } else {
+                Text("LM Studio ist ein kostenloses Programm mit eigener Oberfläche. Lade dort ein Modell (z. B. „Qwen 3.5 4B“), öffne links den Bereich „Developer“ und starte den lokalen Server. Er läuft dann auf Port 1234.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("LM Studio herunterladen") { NSWorkspace.shared.open(LocalAILinks.lmStudio) }
+                    Button("Erneut prüfen") { Task { await setup.refresh(ai) } }
+                    Spacer()
+                }
+            }
+            if let status = setup.status, !status.reachable, let error = status.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var ollamaAppURL: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.electron.ollama") }
+
+    private func openOllama() {
+        guard let url = ollamaAppURL else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+        Task {
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .seconds(1))
+                await setup.refresh(ai, quiet: true)
+                if setup.reachable { break }
+            }
+        }
+    }
+
+    // MARK: Schritt 2: Modell
+
+    private var stepModel: some View {
+        Section {
+            StepHeader(number: 2, title: "Modell wählen", done: !ai.model.isEmpty && setup.isInstalled(ai.model))
+            Text("Dein Mac hat \(ram) GB Arbeitsspeicher. Empfohlen: \(recommended.label) (\(recommended.sizeLabel)). Kleine Modelle sind schnell und brauchen wenig Speicher; alle hier genannten verstehen PDFs und Bilder.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if ai.provider == .ollama {
+                ForEach(CatalogModel.catalog) { entry in
+                    ModelRow(
+                        entry: entry,
+                        selected: LocalAISetup.sameModel(ai.model, entry.id),
+                        installed: setup.isInstalled(entry.id),
+                        recommended: entry.id == recommended.id,
+                        tooBig: entry.minRAMGB > ram
+                    ) { choose(entry.id) }
+                }
+                let others = (setup.status?.models ?? []).filter { m in !CatalogModel.catalog.contains { LocalAISetup.sameModel($0.id, m.name) } }
+                if !others.isEmpty {
+                    Picker("Andere installierte Modelle", selection: Binding(
+                        get: { others.contains { LocalAISetup.sameModel($0.name, ai.model) } ? ai.model : "" },
+                        set: { if !$0.isEmpty { choose($0) } }
+                    )) {
+                        Text("–").tag("")
+                        ForEach(others) { Text($0.name).tag($0.name) }
+                    }
+                }
+            } else {
+                let models = setup.status?.models ?? []
+                if models.isEmpty {
+                    Text(setup.reachable ? "In LM Studio ist noch kein Modell geladen." : "Sobald der Server läuft, erscheinen hier deine Modelle.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Picker("Modell", selection: Binding(get: { ai.model }, set: { choose($0) })) {
+                        if ai.model.isEmpty { Text("Bitte wählen").tag("") }
+                        ForEach(models) { Text($0.name).tag($0.name) }
+                    }
+                }
+            }
+            HStack {
+                TextField("Anderes Modell, z. B. qwen3.5:9b", text: $customModel)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(useCustom)
+                Button("Übernehmen", action: useCustom)
+                    .disabled(customModel.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            HStack(spacing: Theme.Spacing.m) {
+                Link(destination: LocalAILinks.modelFinder) {
+                    Label("Passendes Modell für deinen Rechner finden", systemImage: "arrow.up.right.square")
+                }
+                Link(destination: LocalAILinks.visionModels) {
+                    Label("Modelle mit Bildverständnis", systemImage: "arrow.up.right.square")
+                }
+                Spacer()
+            }
+            .font(.caption)
+            .help("canirun.ai erkennt im Browser deinen Chip und Arbeitsspeicher und zeigt, welche Modelle flüssig laufen. Für PDFs und Bilder ein Modell mit „Vision“ wählen.")
+        }
+    }
+
+    private func useCustom() {
+        let name = customModel.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        choose(name)
+        customModel = ""
+    }
+
+    // MARK: Schritt 3: Laden und testen
+
+    private var stepTest: some View {
+        Section {
+            StepHeader(number: 3, title: ai.provider == .ollama ? "Herunterladen und testen" : "Testen", done: setup.testResult?.ok == true)
+            if ai.model.isEmpty {
+                Text("Wähle zuerst ein Modell.").font(.callout).foregroundStyle(.secondary)
+            } else if let pulling = setup.pulling {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("\(pulling): \(setup.pullStatus)").font(.callout)
+                        Spacer()
+                        Button("Abbrechen") { setup.cancelPull() }
+                    }
+                    if let f = setup.pullFraction {
+                        ProgressView(value: f) {
+                            EmptyView()
+                        } currentValueLabel: {
+                            Text(f.formatted(.percent.precision(.fractionLength(0))))
+                        }
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                    Text("Der Download läuft weiter, auch wenn du die Einstellungen schließt. Du kannst Uni-Sheets solange normal nutzen.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if ai.provider == .ollama, setup.reachable, !setup.isInstalled(ai.model) {
+                let size = CatalogModel.catalog.first { LocalAISetup.sameModel($0.id, ai.model) }?.sizeLabel
+                HStack {
+                    Text("„\(ai.model)“ ist noch nicht auf deinem Mac.").font(.callout)
+                    Spacer()
+                    Button(size.map { "Herunterladen (\($0))" } ?? "Herunterladen") { setup.pull(ai.model, settings: ai) }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else {
+                HStack {
+                    Text(setup.reachable ? "Ein kurzer Probelauf lädt das Modell und misst die Antwortzeit." : "Starte zuerst \(programName).")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(setup.testing ? "Teste …" : "Test starten") { Task { await setup.test(ai) } }
+                        .disabled(!setup.reachable || setup.testing)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            if let error = setup.pullError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+            if let r = setup.testResult {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(testSummary(r), systemImage: r.ok ? "checkmark.circle.fill" : "xmark.octagon")
+                        .foregroundStyle(r.ok ? Color.green : Color.orange)
+                    if r.ok {
+                        Text("Fertig eingerichtet. Uni-Sheets wertet deine Unterlagen jetzt im Hintergrund aus; den Fortschritt siehst du unten und oben rechts in der App.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.callout)
+            }
+        }
+    }
+
+    private func testSummary(_ r: LocalAISetup.TestResult) -> String {
+        guard r.ok else { return r.message }
+        var parts = [r.message]
+        if let s = r.seconds { parts.append("Antwort in " + s.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "de_DE"))) + " s") }
+        if let v = r.vision { parts.append(v ? "versteht Bilder" : "kein Bildverständnis (Scans nur per Texterkennung)") }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: Funktionen
+
+    private var featuresSection: some View {
+        @Bindable var model = model
+        let server = ai.provider.usesServer
+        return Section("Was die KI übernimmt") {
+            Toggle(isOn: binding(\.notes)) {
+                RowLabel("Ausführliche Analyse", "Zusammenfassungen, Überblick, Stichpunkte, Begriffe und Klausur-Schwerpunkte je Datei.")
+            }
+            if server {
+                Toggle(isOn: binding(\.vision)) {
+                    RowLabel("Seiten als Bild auswerten", "Für Scans, Fotos, Tafelbilder, Diagramme und Formeln. Etwas langsamer.")
+                }
+                .disabled(setup.capabilities.isEmpty == false && !setup.capabilities.contains("vision"))
+                Toggle(isOn: binding(\.cards)) {
+                    RowLabel("Karteikarten mit KI", "Im Karteikarten-Dialog „Karten erzeugen“ steht dann „Lokale KI“ zur Wahl.")
+                }
+            }
+            Toggle(isOn: binding(\.explanations)) {
+                RowLabel("Erklärungen auf Abruf", "In der Stichpunkt-Karte ein Thema in eigenen Worten erklären lassen.")
+            }
+            Toggle(isOn: $model.settings.showAIContent) {
+                RowLabel("KI-Fassung anzeigen", "Aus: überall die Originalfassung der eingebauten Analyse. In den Lernnotizen lässt sich das auch direkt umschalten.")
+            }
+            if server {
+                Picker("Modell im Speicher halten", selection: binding(\.keepAliveMinutes)) {
+                    Text("Sofort freigeben").tag(0)
+                    Text("2 Minuten").tag(2)
+                    Text("5 Minuten").tag(5)
+                    Text("15 Minuten").tag(15)
+                    if ![0, 2, 5, 15].contains(ai.keepAliveMinutes) { Text("\(ai.keepAliveMinutes) Minuten").tag(ai.keepAliveMinutes) }
+                }
+                .help("So lange bleibt das Modell nach der letzten Anfrage geladen. Danach ist der Arbeitsspeicher wieder frei. Nach der Hintergrund-Auswertung gibt Uni-Sheets ihn sofort frei.")
+            }
+        }
+    }
+
+    // MARK: Auswertung
+
+    private var runSection: some View {
+        let p = model.analysis.aiProgress
+        return Section("Auswertung") {
+            LabeledContent {
+                HStack {
+                    if p.running {
+                        Button("Anhalten") { model.analysis.stopRefinement() }
+                    } else {
+                        Button("Jetzt auswerten") { model.analysis.scheduleAllRefinements() }
+                            .disabled(!ready)
+                    }
+                    Button("Neu auswerten …") { confirmRedo = true }
+                        .disabled(!ready || p.done == 0)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.total > 0 ? "\(p.done) von \(p.total) Dateien ausgewertet" : "Noch keine analysierten Dateien geladen")
+                    if let file = model.analysis.refiningFile {
+                        Text("Gerade: \(file)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    } else if !ready, ai.provider.usesServer {
+                        Text("Startet, sobald die Schritte oben erledigt sind.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if p.total > 0 {
+                ProgressView(value: Double(p.done), total: Double(max(p.total, 1)))
+            }
+            if let error = model.analysis.aiLastError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var ready: Bool {
+        switch ai.provider {
+        case .off: false
+        case .apple: LocalAIAvailability.isFoundationModelsAvailable
+        case .ollama, .openAI: ai.isServerConfigured && setup.reachable && (ai.provider == .openAI || setup.isInstalled(ai.model))
+        }
+    }
+
+    // MARK: Modelle verwalten (Ollama)
+
+    private var manageSection: some View {
+        let models = (setup.status?.models ?? []).sorted { $0.name < $1.name }
+        let totalBytes = models.compactMap(\.sizeBytes).reduce(0, +)
+        return Section {
+            if models.isEmpty {
+                Text("Noch keine Modelle auf diesem Mac.").font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(models) { m in
+                InstalledModelRow(
+                    model: m,
+                    active: LocalAISetup.sameModel(m.name, ai.model),
+                    loadedBytes: setup.isLoaded(m.name),
+                    deleting: setup.deleting == m.name,
+                    use: { choose(m.name) },
+                    unload: { Task { await setup.unload(m.name, settings: ai) } },
+                    delete: { confirmDelete = m.name }
+                )
+            }
+            HStack {
+                TextField("Weiteres Modell laden, z. B. gemma4:e4b", text: $downloadName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(downloadOther)
+                Button("Herunterladen", action: downloadOther)
+                    .disabled(downloadName.trimmingCharacters(in: .whitespaces).isEmpty || setup.pulling != nil)
+            }
+            if let pulling = setup.pulling, !LocalAISetup.sameModel(pulling, ai.model) {
+                HStack {
+                    Text("\(pulling): \(setup.pullStatus)").font(.caption)
+                    if let f = setup.pullFraction { ProgressView(value: f).frame(maxWidth: 160) }
+                    Spacer()
+                    Button("Abbrechen") { setup.cancelPull() }.controlSize(.small)
+                }
+            }
+            if let error = setup.manageError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+            HStack(spacing: Theme.Spacing.m) {
+                Link(destination: LocalAILinks.visionModels) {
+                    Label("Modelle bei Ollama ansehen", systemImage: "arrow.up.right.square")
+                }
+                Spacer()
+                Button("Ollama im Finder zeigen") {
+                    if let url = ollamaAppURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+                .controlSize(.small)
+                .disabled(ollamaAppURL == nil)
+            }
+            .font(.caption)
+        } header: {
+            Text("Modelle verwalten")
+        } footer: {
+            Text("\(models.count) Modell(e), zusammen \(Self.bytes(totalBytes)) auf der Festplatte. Ob Ollama läuft, siehst du am Lama-Symbol in der Menüleiste; dort lässt es sich auch beenden. Uni-Sheets gibt den Arbeitsspeicher nach jeder Auswertung von selbst frei.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func downloadOther() {
+        let name = downloadName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, setup.pulling == nil else { return }
+        setup.pull(name, settings: ai)
+        downloadName = ""
+    }
+
+    static func bytes(_ b: Int64) -> String {
+        let gb = Double(b) / 1_000_000_000
+        if gb >= 1 { return gb.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "de_DE"))) + " GB" }
+        return "\(b / 1_000_000) MB"
+    }
+
+    // MARK: Erweitert, Datenschutz
+
+    private var advancedSection: some View {
+        Section {
+            DisclosureGroup("Erweitert", isExpanded: $showAdvanced) {
+                LabeledContent("Server-Adresse") {
+                    HStack {
+                        TextField("", text: binding(\.baseURL))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 260)
+                        Button("Standard") {
+                            model.settings.localAI.baseURL = ai.provider == .openAI ? LocalAISettings.defaultOpenAIURL : LocalAISettings.defaultOllamaURL
+                        }
+                    }
+                }
+                if !LocalAISettings.isLoopback(ai.baseURL) {
+                    Label("Diese Adresse liegt nicht auf diesem Rechner. Inhalte deiner Unterlagen würden über das Netzwerk geschickt.", systemImage: "exclamationmark.shield")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private var privacySection: some View {
+        Section {
+            Label("Uni-Sheets spricht nur mit dem KI-Programm auf diesem Mac. Deine Unterlagen verlassen den Rechner nicht; nur das Modell selbst wird einmalig aus dem Internet geladen.", systemImage: "lock")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Bausteine
+
+private struct StepHeader: View {
+    var number: Int
+    var title: String
+    var done: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.xs) {
+            ZStack {
+                Circle()
+                    .fill(done ? Color.green.opacity(0.18) : Color.primary.opacity(0.07))
+                    .frame(width: 24, height: 24)
+                if done {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.green)
+                } else {
+                    Text("\(number)").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
+            Text(title).font(.headline)
+            Spacer()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Schritt \(number): \(title)\(done ? ", erledigt" : "")")
+    }
+}
+
+private struct ModelRow: View {
+    var entry: CatalogModel
+    var selected: Bool
+    var installed: Bool
+    var recommended: Bool
+    var tooBig: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: Theme.Spacing.s) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .font(.system(size: 14))
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(entry.label).fontWeight(.medium)
+                        if recommended { Badge(text: "Empfohlen", tint: .accentColor) }
+                        if installed { Badge(text: "Installiert", tint: .green) }
+                        if tooBig { Badge(text: "ab \(entry.minRAMGB) GB RAM", tint: .orange) }
+                    }
+                    Text("\(entry.blurb) \(entry.sizeLabel) Download.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct Badge: View {
+    var text: String
+    var tint: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(tint.opacity(0.14), in: Capsule())
+            .foregroundStyle(tint)
+    }
+}
+
+private struct RowLabel: View {
+    var title: String
+    var detail: String
+    init(_ title: String, _ detail: String) { self.title = title; self.detail = detail }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct CopyableCommand: View {
+    var label: String
+    var command: String
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.xs) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(command)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            Button(copied ? "Kopiert" : "Kopieren") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command, forType: .string)
+                copied = true
+            }
+            .controlSize(.small)
+            Spacer()
+        }
+    }
+}
+
+private struct InstalledModelRow: View {
+    var model: InstalledModel
+    var active: Bool
+    var loadedBytes: Int64?
+    var deleting: Bool
+    var use: () -> Void
+    var unload: () -> Void
+    var delete: () -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            Image(systemName: "cube")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(model.name).fontWeight(.medium)
+                    if active { Badge(text: "In Verwendung", tint: .accentColor) }
+                    if let loadedBytes { Badge(text: "Im Arbeitsspeicher · \(LocalAISettingsTab.bytes(loadedBytes))", tint: .green) }
+                }
+                Text([model.parameterSize.map { "\($0) Parameter" }, model.sizeBytes.map { LocalAISettingsTab.bytes($0) }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if deleting {
+                ProgressView().controlSize(.small)
+            } else {
+                if loadedBytes != nil {
+                    Button("Freigeben", action: unload)
+                        .controlSize(.small)
+                        .help("Nimmt das Modell sofort aus dem Arbeitsspeicher.")
+                }
+                if !active {
+                    Button("Verwenden", action: use).controlSize(.small)
+                }
+                Button(role: .destructive, action: delete) {
+                    Image(systemName: "trash")
+                }
+                .controlSize(.small)
+                .help("Modell löschen")
+            }
+        }
+    }
+}

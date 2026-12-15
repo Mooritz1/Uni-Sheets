@@ -102,13 +102,12 @@ struct RootView: View {
         case .timer:
             TimerOptionsView()
         case .settings:
-            ScrollView {
-                SettingsView()
-                    .frame(maxWidth: 620)
-                    .padding(.top, 80)
-                    .padding(.bottom, Theme.Spacing.xl)
-                    .frame(maxWidth: .infinity)
-            }
+            // Tab-Leiste bleibt stehen, der Inhalt jedes Tabs scrollt selbst.
+            SettingsView()
+                .frame(maxWidth: 660)
+                .padding(.top, 80)
+                .padding(.bottom, Theme.Spacing.m)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .flashcards:
             FlashcardsView()
         case .module:

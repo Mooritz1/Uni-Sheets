@@ -153,12 +153,11 @@ ${clean(o.sourceText).slice(0, 7000)}`;
 export const CARDS_SCHEMA = {
   type: "object",
   properties: {
-    format: { type: "string" },
     cards: { type: "array", items: { type: "object", properties: {
       type: { type: "string", enum: ["basic", "reversed", "cloze"] },
-      front: { type: "string" }, back: { type: "string" }, text: { type: "string" },
-      extra: { type: "string" }, tags: { type: "array", items: { type: "string" } }, page: { type: "integer" },
-    }, required: ["type"] } },
+      front: { type: "string" }, back: { type: "string" },
+      tags: { type: "array", items: { type: "string" } }, page: { type: "integer" },
+    }, required: ["type", "front", "back", "tags", "page"] } },
   },
   required: ["cards"],
 };
@@ -172,10 +171,10 @@ ${imgs}${o.focus ? `Schwerpunkt: ${o.focus}\n` : ""}
 Erstelle etwa ${o.count} hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
 - Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
 - Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.
-- "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "text").
+- "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
 - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
 ${avoid}
-Format: {"format":"${AI_FORMAT}","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","text":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","tags":["Thema"],"page":5}]}
+Format: {"format":"${AI_FORMAT}","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","front":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","back":"","tags":["Thema"],"page":5}]}
 
 Inhalt:
 ${secs}`;
