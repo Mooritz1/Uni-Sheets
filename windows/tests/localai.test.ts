@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   LocalAIClient, LocalAIError, applyRefinement, cardsPrompt, clearRefinement, defaultLocalAI, extractJSON, isConfigured, isLoopbackURL, needsAIRefinement,
   normalizeLocalAI, notesPrompt, ollamaBase, openAIBase, parseCards, parseImage, parseNotes, parseOverview, planBatches, recommendModel, refinementProgress,
-  sectionSpecs, fillSections, type AIBatch, type FetchLike,
+  sectionSpecs, fillSections, sameModel, ensureModuleDeck, addAICards, aiGenKey, type AIBatch, type FetchLike,
 } from "../src/core/localai";
+import { normalizeStore } from "../src/core/cards";
 import { mergeSettings, type IndexedDocument } from "../src/core/types";
 
 let n = 0; const uid = () => `id${++n}`;
@@ -178,5 +179,38 @@ describe("Lokale KI – Planung und Auswertung", () => {
     expect(cleared.notes!.aiOverview).toBeUndefined(); expect(cleared.notes!.digests[0].aiSummary).toBeUndefined(); expect(needsAIRefinement(cleared)).toBe(true);
     expect(needsAIRefinement(doc({ kind: "organisational" }))).toBe(false);
     expect(needsAIRefinement(doc({ failed: "x" }))).toBe(false);
+  });
+});
+
+describe("Lokale KI – Modellverwaltung und Karten", () => {
+  const ollama = { ...defaultLocalAI(), provider: "ollama" as const, model: "qwen3.5:4b" };
+  it("löscht Modelle per DELETE und liest geladene Modelle", async () => {
+    const { f, calls } = fakeFetch({ "/api/delete": () => ({ json: {} }), "/api/ps": () => ({ json: { models: [{ name: "qwen3.5:4b", size: 4.2e9 }] } }) });
+    const c = new LocalAIClient(ollama, f);
+    await c.delete("gemma4:e4b");
+    expect(calls[0].body).toEqual({ model: "gemma4:e4b" });
+    expect(await c.loaded()).toEqual({ "qwen3.5:4b": 4.2e9 });
+    await expect(new LocalAIClient({ ...ollama, provider: "openai" }, f).delete("x")).rejects.toBeInstanceOf(LocalAIError);
+  });
+  it("vergleicht Modellnamen mit :latest", () => {
+    expect(sameModel("gemma4", "gemma4:latest")).toBe(true);
+    expect(sameModel("Qwen3.5:4B", "qwen3.5:4b")).toBe(true);
+    expect(sameModel("qwen3.5:4b", "qwen3.5:9b")).toBe(false);
+  });
+  it("KI-Karten landen im Modul-Stapel ohne Dubletten", () => {
+    let s = normalizeStore({});
+    const m = "mod-1";
+    const d = ensureModuleDeck(s, m, "Elektrotechnik", "1. Semester", 1, uid);
+    s = d.store;
+    expect(ensureModuleDeck(s, m, "Elektrotechnik", "1. Semester", 2, uid).deckID).toBe(d.deckID);
+    expect(s.decks.some((x) => x.kind === "group" && x.title === "1. Semester")).toBe(true);
+    const card = { type: "basic" as const, front: "Was besagt das ohmsche Gesetz?", back: "U = R · I", tags: [], pageIndex: 3, documentPath: "VL1.pdf", documentTitle: "VL1" };
+    const a = addAICards(s, [card], d.deckID, m, 3, uid);
+    expect(a.added).toBe(1);
+    const b = addAICards(a.store, [card], d.deckID, m, 4, uid);
+    expect([b.added, b.duplicates]).toEqual([0, 1]);
+    const made = b.store.cards.filter((c) => c.deckID === d.deckID);
+    expect(made.length).toBe(1); expect(made[0].origin).toBe("ai"); expect(made[0].source?.pageIndex).toBe(3); expect(made[0].tags).toEqual(["KI"]);
+    expect(aiGenKey("Was besagt das ohmsche Gesetz?")).toBe("ai|was besagt das ohmsche gesetz");
   });
 });

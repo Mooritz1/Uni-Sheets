@@ -225,7 +225,7 @@ export async function renderForAI(filePath: string, type: DocumentFileType, page
   if (type !== "pdf" || !pageIndexes.length) return [];
   const lib = await pdfjs();
   const doc = await lib.getDocument({
-    data: new Uint8Array(fs.readFileSync(filePath)), useSystemFonts: true, isEvalSupported: false,
+    data: new Uint8Array(fs.readFileSync(filePath)), useSystemFonts: false, disableFontFace: true, isEvalSupported: false,
     standardFontDataUrl: path.join(resolveModuleDir("pdfjs-dist"), "standard_fonts") + path.sep,
     cMapUrl: path.join(resolveModuleDir("pdfjs-dist"), "cmaps") + path.sep, cMapPacked: true,
   }).promise;

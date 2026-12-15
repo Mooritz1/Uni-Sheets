@@ -421,6 +421,8 @@ export class AppService implements Omit<Api, never> {
   async aiTest() { return this.ai.test(); }
   async aiPull(model: string) { return this.ai.pull(model); }
   async aiCancelPull() { this.ai.cancelPull(); }
+  async aiDeleteModel(model: string) { return this.ai.deleteModel(model); }
+  async aiUnloadModel(model: string) { return this.ai.unloadModel(model); }
   async aiRefine(moduleID: string | null, redo: boolean) {
     this.ai.resume();
     const ids = moduleID ? [moduleID] : this.linkedModuleIDs();
@@ -518,7 +520,7 @@ export class AppService implements Omit<Api, never> {
   async getStudyGuide(moduleID: string) {
     const idx = this.analysis.loadIndex(moduleID), n = this.graph.get(moduleID);
     // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
-    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title) : null;
+    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title, this.settings.showAIContent !== false) : null;
   }
   async exportGuide(moduleID: string, kind: "guide" | "collection") {
     const g = await this.getStudyGuide(moduleID);

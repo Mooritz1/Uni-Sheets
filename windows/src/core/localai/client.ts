@@ -193,8 +193,24 @@ export class LocalAIClient {
   }
 
   /** Gibt den Arbeitsspeicher sofort frei (Ollama: Modell entladen). */
-  async unload(): Promise<void> {
-    if (this.settings.provider !== "ollama" || !this.settings.model) return;
-    try { await this.request(`${ollamaBase(this.settings.baseURL)}/api/generate`, { body: { model: this.settings.model, keep_alive: 0 }, timeoutMs: 10_000 }); } catch { /* egal */ }
+  async unload(model = this.settings.model): Promise<void> {
+    if (this.settings.provider !== "ollama" || !model) return;
+    try { await this.request(`${ollamaBase(this.settings.baseURL)}/api/generate`, { body: { model, keep_alive: 0 }, timeoutMs: 10_000 }); } catch { /* egal */ }
+  }
+
+  /** Löscht ein heruntergeladenes Modell (nur Ollama). */
+  async delete(model: string): Promise<void> {
+    if (this.settings.provider !== "ollama") throw new LocalAIError("Modelle löschst du in LM Studio unter „My Models“.", "server");
+    await this.request(`${ollamaBase(this.settings.baseURL)}/api/delete`, { method: "DELETE", body: { model }, timeoutMs: 30_000 });
+    this.capabilityCache.delete(model);
+  }
+
+  /** Gerade im Arbeitsspeicher geladene Modelle (Name → Bytes). */
+  async loaded(): Promise<Record<string, number>> {
+    if (this.settings.provider !== "ollama") return {};
+    try {
+      const j = JSON.parse(await this.request(`${ollamaBase(this.settings.baseURL)}/api/ps`, { timeoutMs: 5000 }));
+      return Object.fromEntries((j?.models ?? []).map((m: any) => [String(m.name ?? m.model), Number(m.size) || 0]));
+    } catch { return {}; }
   }
 }

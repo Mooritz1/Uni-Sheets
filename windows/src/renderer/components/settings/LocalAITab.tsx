@@ -1,0 +1,244 @@
+// Tab „Lokale KI“: Anbindung eines lokalen Modells (Ollama oder LM Studio) mit Anleitung in drei Schritten
+// und Modellverwaltung ohne Kommandozeile. Spiegel: `UniSheets/Views/Settings/LocalAISettingsTab.swift`.
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../../lib/bridge";
+import { useApp } from "../../store";
+import { confirmDialog } from "../../ui";
+import { Icon } from "../../icons";
+import {
+  DEFAULT_OLLAMA_URL, DEFAULT_OPENAI_URL, LMSTUDIO_URL, MODEL_CATALOG, MODEL_FINDER_URL, OLLAMA_DOWNLOAD_URL, VISION_MODELS_URL,
+  isLoopbackURL, sameModel, type AIProvider, type LocalAISettings,
+} from "../../../core/localai/settings";
+import type { AIStatusDTO } from "../../../shared/api";
+
+const PROVIDERS: [AIProvider, string][] = [["off", "Aus"], ["ollama", "Ollama (empfohlen)"], ["openai", "LM Studio / OpenAI-kompatibel"]];
+const gb = (b?: number) => (b == null ? "" : b >= 1e9 ? `${(b / 1e9).toFixed(1).replace(".", ",")} GB` : `${Math.round(b / 1e6)} MB`);
+
+function Step({ n, title, done }: { n: number; title: string; done: boolean }) {
+  return <div className="ai-step"><span className={`num ${done ? "done" : ""}`}>{done ? <Icon name="check" size={13} weight={2.4} /> : n}</span><b>{title}</b></div>;
+}
+function Badge({ children, tone }: { children: React.ReactNode; tone?: "ok" | "warn" | "accent" }) {
+  return <span className={`ai-badge ${tone ?? ""}`}>{children}</span>;
+}
+
+export function LocalAITab() {
+  const app = useApp();
+  const ai = app.settings.localAI;
+  const act = app.ai;
+  const setAI = useCallback((p: Partial<LocalAISettings>) => app.updateSettings({ localAI: { ...app.settings.localAI, ...p } }), [app]);
+  const [status, setStatus] = useState<AIStatusDTO | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [test, setTest] = useState<{ ok: boolean; ms: number; reply?: string; error?: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [custom, setCustom] = useState("");
+  const [other, setOther] = useState("");
+  const [manageError, setManageError] = useState<string | null>(null);
+  const [busyModel, setBusyModel] = useState<string | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const server = ai.provider !== "off";
+  const reachable = !!status?.reachable;
+  const installed = (name: string) => !!status?.models.some((m) => sameModel(m.name, name));
+  const program = ai.provider === "openai" ? "LM Studio" : "Ollama";
+  const ram = status?.totalRAMGB ?? 0;
+  const rec = MODEL_CATALOG.find((m) => m.id === status?.recommended) ?? MODEL_CATALOG[1];
+
+  const refresh = useCallback(async (quiet = false) => {
+    if (app.settings.localAI.provider === "off") { setStatus(null); return; }
+    if (!quiet) setChecking(true);
+    try { setStatus(await api.aiStatus()); } finally { setChecking(false); }
+  }, [app.settings.localAI.provider]);
+
+  // Regelmäßig nachsehen: nach der Installation wird Schritt 1 von selbst grün.
+  useEffect(() => {
+    if (!server) { setStatus(null); return; }
+    let alive = true; let t: ReturnType<typeof setTimeout>;
+    const loop = async (quiet: boolean) => {
+      await refresh(quiet);
+      if (alive) t = setTimeout(() => void loop(true), reachable ? 20_000 : 4_000);
+    };
+    void loop(false);
+    return () => { alive = false; clearTimeout(t); };
+  }, [ai.provider, ai.baseURL, ai.model, act.pull?.model ?? "", reachable]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const chooseProvider = (provider: AIProvider) => {
+    const next: Partial<LocalAISettings> = { provider };
+    if (provider === "openai" && ai.baseURL === DEFAULT_OLLAMA_URL) next.baseURL = DEFAULT_OPENAI_URL;
+    if (provider === "ollama" && ai.baseURL === DEFAULT_OPENAI_URL) next.baseURL = DEFAULT_OLLAMA_URL;
+    if (provider !== "off" && provider !== ai.provider) next.model = "";
+    setAI(next); setTest(null);
+  };
+  const choose = (name: string) => { if (name && name !== ai.model) { setAI({ model: name }); setTest(null); } };
+  const runTest = async () => { setTesting(true); setTest(null); try { setTest(await api.aiTest()); } finally { setTesting(false); void refresh(true); } };
+  const pull = (name: string) => { setManageError(null); void api.aiPull(name).then((r) => { if (!r.ok && r.error) setManageError(r.error); void refresh(true); }); };
+  const del = async (name: string) => {
+    if (!(await confirmDialog(`„${name}“ löschen?`, "Das Modell wird von diesem Rechner entfernt und gibt den Speicherplatz frei. Du kannst es jederzeit wieder herunterladen. Bereits erzeugte Zusammenfassungen und Karten bleiben erhalten.", "Löschen", true))) return;
+    setBusyModel(name); setManageError(null);
+    const r = await api.aiDeleteModel(name);
+    if (!r.ok) setManageError(r.error ?? "Löschen fehlgeschlagen");
+    setBusyModel(null); void refresh(true);
+  };
+  const unload = async (name: string) => { await api.aiUnloadModel(name); void refresh(true); };
+  const redo = async () => {
+    if (await confirmDialog("Alle Dateien neu mit der KI auswerten?", "Die bisherigen KI-Ergebnisse werden verworfen und im Hintergrund neu erzeugt, z. B. nach einem Modellwechsel. Die eingebaute Analyse und dein Lernstand bleiben unverändert.", "Neu auswerten")) void api.aiRefine(null, true);
+  };
+
+  const ready = server && !!ai.model && reachable && (ai.provider === "openai" || installed(ai.model));
+  const dot = !server ? "off" : !status ? "off" : !reachable ? "warn" : ready ? "ok" : "half";
+  const statusText = !server ? "Aus – eingebaute Analyse"
+    : !status ? "Prüfe …"
+      : !reachable ? `${program} nicht erreichbar`
+        : !ai.model ? `${program}${status.version ? " " + status.version : ""} verbunden · Modell wählen`
+          : !installed(ai.model) && ai.provider === "ollama" ? `${program} verbunden · Modell fehlt` : `Bereit · ${ai.model}`;
+  const pulling = act.pull;
+  const others = (status?.models ?? []).filter((m) => !MODEL_CATALOG.some((c) => sameModel(c.id, m.name)));
+  const allModels = [...(status?.models ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const loadedBytes = (name: string) => Object.entries(status?.loaded ?? {}).find(([k]) => sameModel(k, name))?.[1];
+  const check = (label: string, key: keyof LocalAISettings, hint: string, disabled = false) => (
+    <div className="line"><span>{label}<div className="small muted">{hint}</div></span>
+      <input type="checkbox" disabled={disabled} checked={Boolean(ai[key])} onChange={(e) => setAI({ [key]: e.target.checked } as Partial<LocalAISettings>)} /></div>
+  );
+
+  return (
+    <>
+      <div className="group glass-card">
+        <div className="ai-intro"><Icon name="sparkles" size={24} weight={1.2} />
+          <div><h3>Ausführliche Analyse mit einem lokalen KI-Modell</h3>
+            <div className="muted">Optional. Uni-Sheets funktioniert ohne KI vollständig. Mit einem Modell auf deinem Rechner werden Zusammenfassungen, Stichpunkte, Begriffe, Klausur-Schwerpunkte und Karteikarten deutlich besser, auch bei Scans, Fotos, Diagrammen und Formeln. Die schnelle Analyse bleibt zuerst dran, die KI arbeitet danach im Hintergrund.</div></div>
+        </div>
+      </div>
+
+      <div className="group glass-card">
+        <h3>Quelle</h3>
+        <div className="line"><span>KI verwenden</span>
+          <select value={ai.provider} onChange={(e) => chooseProvider(e.target.value as AIProvider)}>{PROVIDERS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+        <div className="line"><span>Status</span><span className="ai-status">{checking ? <span className="spinner" /> : <span className={`dot ${dot}`} />}{statusText}</span></div>
+        {!server && <div><div className="muted small">Die KI ist aus. Uni-Sheets analysiert deine Unterlagen mit dem eingebauten Algorithmus, komplett offline.</div>
+          <button className="btn primary" style={{ marginTop: 10 }} onClick={() => chooseProvider("ollama")}>Lokale KI einrichten (Ollama)</button></div>}
+      </div>
+
+      {server && <>
+        <div className="group glass-card">
+          <Step n={1} title={`${program} installieren und öffnen`} done={reachable} />
+          {ai.provider === "ollama" ? <>
+            <div className="muted small">Ollama ist ein kostenloses Programm, das KI-Modelle auf deinem Rechner ausführt. Nach der Installation läuft es still im Infobereich der Taskleiste (Lama-Symbol). Dort siehst du jederzeit, ob es läuft, und kannst es beenden.</div>
+            <div className="row-l">
+              {!reachable && <button className="btn primary" onClick={() => void api.openExternal(OLLAMA_DOWNLOAD_URL)}>Ollama herunterladen</button>}
+              <button className="btn" onClick={() => void refresh()}>Erneut prüfen</button>
+            </div>
+            {!reachable && <div className="small muted ai-cmd">Oder in der Eingabeaufforderung: <code>winget install Ollama.Ollama</code>
+              <button className="btn small" onClick={() => { void navigator.clipboard.writeText("winget install Ollama.Ollama"); setCopied(true); }}>{copied ? "Kopiert" : "Kopieren"}</button></div>}
+          </> : <>
+            <div className="muted small">LM Studio ist ein kostenloses Programm mit eigener Oberfläche. Lade dort ein Modell (z. B. „Qwen 3.5 4B“), öffne links den Bereich „Developer“ und starte den lokalen Server. Er läuft dann auf Port 1234.</div>
+            <div className="row-l"><button className="btn" onClick={() => void api.openExternal(LMSTUDIO_URL)}>LM Studio herunterladen</button><button className="btn" onClick={() => void refresh()}>Erneut prüfen</button></div>
+          </>}
+          {status && !reachable && status.error && <div className="small warn-text">⚠ {status.error}</div>}
+        </div>
+
+        <div className="group glass-card">
+          <Step n={2} title="Modell wählen" done={!!ai.model && installed(ai.model)} />
+          <div className="muted small">{ram ? `Dein Rechner hat ${ram} GB Arbeitsspeicher. ` : ""}Empfohlen: {rec.label} ({String(rec.sizeGB).replace(".", ",")} GB). Kleine Modelle sind schnell und brauchen wenig Speicher; alle hier genannten verstehen PDFs und Bilder.</div>
+          {ai.provider === "ollama" ? <>
+            {MODEL_CATALOG.map((m) => (
+              <button key={m.id} className={`ai-model ${sameModel(ai.model, m.id) ? "sel" : ""}`} onClick={() => choose(m.id)}>
+                <span className="radio" />
+                <span><span className="ai-model-title">{m.label}
+                  {m.id === rec.id && <Badge tone="accent">Empfohlen</Badge>}{installed(m.id) && <Badge tone="ok">Installiert</Badge>}{ram > 0 && m.minRAMGB > ram && <Badge tone="warn">ab {m.minRAMGB} GB RAM</Badge>}</span>
+                  <span className="small muted">{m.blurb} {String(m.sizeGB).replace(".", ",")} GB Download.</span></span>
+              </button>
+            ))}
+            {others.length > 0 && <div className="line"><span>Andere installierte Modelle</span>
+              <select value={others.some((m) => sameModel(m.name, ai.model)) ? ai.model : ""} onChange={(e) => choose(e.target.value)}>
+                <option value="">–</option>{others.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}</select></div>}
+          </> : (status?.models.length ? <div className="line"><span>Modell</span>
+            <select value={ai.model} onChange={(e) => choose(e.target.value)}>{!ai.model && <option value="">Bitte wählen</option>}{status.models.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}</select></div>
+            : <div className="small muted">{reachable ? "In LM Studio ist noch kein Modell geladen." : "Sobald der Server läuft, erscheinen hier deine Modelle."}</div>)}
+          <div className="row-l"><input className="grow" placeholder="Anderes Modell, z. B. qwen3.5:9b" value={custom} onChange={(e) => setCustom(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && custom.trim()) { choose(custom.trim()); setCustom(""); } }} />
+            <button className="btn" disabled={!custom.trim()} onClick={() => { choose(custom.trim()); setCustom(""); }}>Übernehmen</button></div>
+          <div className="row-l small" title="canirun.ai erkennt im Browser deinen Prozessor, Grafikkarte und Arbeitsspeicher und zeigt, welche Modelle flüssig laufen. Für PDFs und Bilder ein Modell mit „Vision“ wählen.">
+            <a href="#" onClick={(e) => { e.preventDefault(); void api.openExternal(MODEL_FINDER_URL); }}>↗ Passendes Modell für deinen Rechner finden</a>
+            <a href="#" onClick={(e) => { e.preventDefault(); void api.openExternal(VISION_MODELS_URL); }}>↗ Modelle mit Bildverständnis</a>
+          </div>
+        </div>
+
+        <div className="group glass-card">
+          <Step n={3} title={ai.provider === "ollama" ? "Herunterladen und testen" : "Testen"} done={!!test?.ok} />
+          {!ai.model ? <div className="muted small">Wähle zuerst ein Modell.</div>
+            : pulling && sameModel(pulling.model, ai.model) ? <div>
+              <div className="line"><span>{pulling.model}: {pulling.status}</span><button className="btn small" onClick={() => void api.aiCancelPull()}>Abbrechen</button></div>
+              <div className="ai-bar"><div style={{ width: `${Math.round((pulling.fraction ?? 0) * 100)}%` }} /></div>
+              <div className="small muted">{pulling.fraction != null ? `${Math.round(pulling.fraction * 100)} % · ` : ""}Der Download läuft weiter, auch wenn du die Einstellungen schließt.</div>
+            </div>
+              : ai.provider === "ollama" && reachable && !installed(ai.model) ? <div className="line"><span>„{ai.model}“ ist noch nicht auf deinem Rechner.</span>
+                <button className="btn primary" disabled={!!pulling} onClick={() => pull(ai.model)}>Herunterladen{MODEL_CATALOG.find((m) => sameModel(m.id, ai.model)) ? ` (${String(MODEL_CATALOG.find((m) => sameModel(m.id, ai.model))!.sizeGB).replace(".", ",")} GB)` : ""}</button></div>
+                : <div className="line"><span className="muted small">{reachable ? "Ein kurzer Probelauf lädt das Modell und misst die Antwortzeit." : `Starte zuerst ${program}.`}</span>
+                  <button className="btn primary" disabled={!reachable || testing} onClick={() => void runTest()}>{testing ? "Teste …" : "Test starten"}</button></div>}
+          {test && <div className={test.ok ? "ok-text" : "warn-text"}>{test.ok
+            ? `✓ Das Modell antwortet · Antwort in ${(test.ms / 1000).toFixed(1).replace(".", ",")} s${status?.capabilities.length ? (status.capabilities.includes("vision") ? " · versteht Bilder" : " · kein Bildverständnis (Scans nur per Texterkennung)") : ""}`
+            : `⚠ ${test.error ?? "Keine Antwort"}`}
+            {test.ok && <div className="small muted">Fertig eingerichtet. Uni-Sheets wertet deine Unterlagen jetzt im Hintergrund aus; den Fortschritt siehst du unten.</div>}</div>}
+        </div>
+
+        <div className="group glass-card">
+          <h3>Was die KI übernimmt</h3>
+          {check("Ausführliche Analyse", "notes", "Zusammenfassungen, Überblick, Stichpunkte, Begriffe und Klausur-Schwerpunkte je Datei.")}
+          {check("Seiten als Bild auswerten", "vision", "Für Scans, Fotos, Tafelbilder, Diagramme und Formeln. Etwas langsamer.", !!status?.capabilities.length && !status.capabilities.includes("vision"))}
+          {check("Karteikarten mit KI", "cards", "Im Karteikarten-Dialog „Karten erzeugen“ steht dann „Lokale KI“ zur Wahl.")}
+          {check("Erklärungen auf Abruf", "explanations", "In der Stichpunkt-Karte ein Thema in eigenen Worten erklären lassen.")}
+          <div className="line"><span>KI-Fassung anzeigen<div className="small muted">Aus: überall die Originalfassung der eingebauten Analyse. In den Lernnotizen lässt sich das auch direkt umschalten.</div></span>
+            <input type="checkbox" checked={app.settings.showAIContent !== false} onChange={(e) => app.updateSettings({ showAIContent: e.target.checked })} /></div>
+          <div className="line"><span>Modell im Speicher halten<div className="small muted">Danach ist der Arbeitsspeicher wieder frei. Nach der Hintergrund-Auswertung gibt Uni-Sheets ihn sofort frei.</div></span>
+            <select value={ai.keepAliveMinutes} onChange={(e) => setAI({ keepAliveMinutes: Number(e.target.value) })}>
+              {[[0, "Sofort freigeben"], [2, "2 Minuten"], [5, "5 Minuten"], [15, "15 Minuten"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              {![0, 2, 5, 15].includes(ai.keepAliveMinutes) && <option value={ai.keepAliveMinutes}>{ai.keepAliveMinutes} Minuten</option>}
+            </select></div>
+        </div>
+
+        <div className="group glass-card">
+          <h3>Auswertung</h3>
+          <div className="line"><span>{act.refining ? `${act.refining.done} von ${act.refining.total} Dateien im aktuellen Modul ausgewertet` : ready ? "Keine Auswertung offen" : "Startet, sobald die Schritte oben erledigt sind."}
+            {act.refining?.currentFile && <div className="small muted">Gerade: {act.refining.currentFile}</div>}</span>
+            <span className="row-l">{act.refining ? <button className="btn" onClick={() => void api.aiStop()}>Anhalten</button>
+              : <button className="btn" disabled={!ready} onClick={() => void api.aiRefine(null, false)}>Jetzt auswerten</button>}
+              <button className="btn" disabled={!ready} onClick={() => void redo()}>Neu auswerten …</button></span></div>
+          {act.refining && act.refining.total > 0 && <div className="ai-bar"><div style={{ width: `${Math.round((act.refining.done / act.refining.total) * 100)}%` }} /></div>}
+          {act.lastError && <div className="small warn-text">⚠ {act.lastError}</div>}
+        </div>
+
+        {ai.provider === "ollama" && reachable && <div className="group glass-card">
+          <h3>Modelle verwalten</h3>
+          {allModels.length === 0 && <div className="muted small">Noch keine Modelle auf diesem Rechner.</div>}
+          {allModels.map((m) => {
+            const mem = loadedBytes(m.name);
+            return <div className="line ai-installed" key={m.name}>
+              <span className="ai-model-name"><Icon name="cube" size={16} /><span>
+                <span className="ai-model-title">{m.name}{sameModel(m.name, ai.model) && <Badge tone="accent">In Verwendung</Badge>}{mem != null && <Badge tone="ok">Im Arbeitsspeicher · {gb(mem)}</Badge>}</span>
+                <span className="small muted">{[m.parameterSize && `${m.parameterSize} Parameter`, gb(m.sizeBytes)].filter(Boolean).join(" · ")}</span></span></span>
+              <span className="row-l">{busyModel === m.name ? <span className="spinner" /> : <>
+                {mem != null && <button className="btn small" title="Nimmt das Modell sofort aus dem Arbeitsspeicher." onClick={() => void unload(m.name)}>Freigeben</button>}
+                {!sameModel(m.name, ai.model) && <button className="btn small" onClick={() => choose(m.name)}>Verwenden</button>}
+                <button className="btn small danger" title="Modell löschen" onClick={() => void del(m.name)}><Icon name="trash" size={14} /></button></>}</span>
+            </div>;
+          })}
+          <div className="row-l"><input className="grow" placeholder="Weiteres Modell laden, z. B. gemma4:e4b" value={other} onChange={(e) => setOther(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && other.trim() && !pulling) { pull(other.trim()); setOther(""); } }} />
+            <button className="btn" disabled={!other.trim() || !!pulling} onClick={() => { pull(other.trim()); setOther(""); }}>Herunterladen</button></div>
+          {pulling && !sameModel(pulling.model, ai.model) && <div className="line small"><span>{pulling.model}: {pulling.status}{pulling.fraction != null ? ` · ${Math.round(pulling.fraction * 100)} %` : ""}</span><button className="btn small" onClick={() => void api.aiCancelPull()}>Abbrechen</button></div>}
+          {manageError && <div className="small warn-text">⚠ {manageError}</div>}
+          <div className="small muted">{allModels.length} Modell(e), zusammen {gb(allModels.reduce((a, m) => a + (m.sizeBytes ?? 0), 0)) || "0 MB"} auf der Festplatte. Ob Ollama läuft, siehst du am Lama-Symbol im Infobereich der Taskleiste; dort lässt es sich auch beenden. <a href="#" onClick={(e) => { e.preventDefault(); void api.openExternal(VISION_MODELS_URL); }}>Modelle bei Ollama ansehen ↗</a></div>
+        </div>}
+
+        <div className="group glass-card">
+          <button className="disclosure" onClick={() => setAdvanced(!advanced)}>{advanced ? "▾" : "▸"} Erweitert</button>
+          {advanced && <>
+            <div className="line"><span>Server-Adresse</span><span className="row-l"><input value={ai.baseURL} onChange={(e) => setAI({ baseURL: e.target.value })} style={{ width: 240 }} />
+              <button className="btn small" onClick={() => setAI({ baseURL: ai.provider === "openai" ? DEFAULT_OPENAI_URL : DEFAULT_OLLAMA_URL })}>Standard</button></span></div>
+            {!isLoopbackURL(ai.baseURL) && <div className="small warn-text">⚠ Diese Adresse liegt nicht auf diesem Rechner. Inhalte deiner Unterlagen würden über das Netzwerk geschickt.</div>}
+          </>}
+        </div>
+      </>}
+
+      <div className="group glass-card"><div className="small muted">🔒 Uni-Sheets spricht nur mit dem KI-Programm auf diesem Rechner. Deine Unterlagen verlassen den Rechner nicht; nur das Modell selbst wird einmalig aus dem Internet geladen.</div></div>
+    </>
+  );
+}

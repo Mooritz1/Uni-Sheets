@@ -59,6 +59,13 @@ export function App() {
             const mem = mb ? (mb >= 1024 ? `${(mb / 1024).toFixed(1).replace(".", ",")} GB` : `${mb} MB`) : "";
             return <span className="pill small" style={mb && mb >= 4096 ? { color: "#b45309" } : undefined} title="Die Analyse belegt Arbeitsspeicher, solange sie läuft. Nach dem Ende gibt ein Neustart der App den Speicher frei.">Analyse läuft · {app.overall.completed}/{app.overall.total} Module{mem ? ` · Speicher ${mem}` : ""}</span>;
           })()}
+          {!app.overall.running && app.ai.refining?.currentFile && (
+            <span className="pill small" style={{ cursor: "pointer", maxWidth: 380, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              title="Die lokale KI verbessert Zusammenfassungen, Stichpunkte und Begriffe im Hintergrund. Klicken für Einstellungen."
+              onClick={() => { const t = Object.values(app.nodes).find((x) => x.kind === "settings"); app.updateSettings({ settingsTab: "ai" }); if (t) app.open(t.id); }}>
+              ✦ KI wertet aus · {Math.min(app.ai.refining.done + 1, app.ai.refining.total)}/{app.ai.refining.total} · {app.ai.refining.currentFile}
+            </span>
+          )}
           {(n?.kind === "module" || n?.kind === "file") && <TimerPill onOpen={() => { const t = Object.values(app.nodes).find((x) => x.kind === "timer"); if (t) app.open(t.id); }} />}
         </div>
       </div>

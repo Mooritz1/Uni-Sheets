@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
   applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
-  parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sectionSpecs,
+  parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs,
   type AICard, type AIStatus, type LocalAISettings, type NotesResult,
 } from "../core/localai";
 import type { IndexedDocument, ModuleIndex, Topic } from "../core/types";
@@ -59,14 +59,27 @@ export class AIService {
   private get enabled() { const s = this.host.settings(); return isConfigured(s) && s.notes; }
 
   /** Status für die Einstellungen: Server, Modelle, Fähigkeiten des gewählten Modells und RAM-Empfehlung. */
-  async status(override?: Partial<LocalAISettings>): Promise<AIStatus & { capabilities: string[]; totalRAMGB: number; recommended: string }> {
+  async status(override?: Partial<LocalAISettings>): Promise<AIStatus & { capabilities: string[]; totalRAMGB: number; recommended: string; loaded: Record<string, number> }> {
     const s = { ...this.host.settings(), ...(override ?? {}) };
     const c = this.client(s);
     const st = await c.status();
-    const caps = st.reachable && s.model ? await c.capabilities(s.model) : [];
+    const installed = st.models.some((m) => sameModel(m.name, s.model));
+    const caps = st.reachable && s.model && installed ? await c.capabilities(s.model) : [];
+    const loaded = st.reachable ? await c.loaded() : {};
     const ram = Math.round(os.totalmem() / 1024 ** 3);
-    return { ...st, capabilities: caps, totalRAMGB: ram, recommended: recommendModel(ram).id };
+    return { ...st, capabilities: caps, totalRAMGB: ram, recommended: recommendModel(ram).id, loaded };
   }
+
+  /** Modell löschen (gibt Speicherplatz frei). */
+  async deleteModel(model: string): Promise<{ ok: boolean; error?: string }> {
+    const c = this.client({ ...this.host.settings(), provider: "ollama" });
+    await c.unload(model);
+    try { await c.delete(model); return { ok: true }; }
+    catch (e: any) { return { ok: false, error: e?.message ?? String(e) }; }
+  }
+
+  /** Modell sofort aus dem Arbeitsspeicher nehmen. */
+  async unloadModel(model: string): Promise<void> { await this.client().unload(model); }
 
   /** Testanfrage: misst die Antwortzeit mit dem gewählten Modell. */
   async test(): Promise<{ ok: boolean; ms: number; reply?: string; error?: string }> {

@@ -185,6 +185,8 @@ export interface AppSettings {
   localAI: LocalAISettings;
   /** Zuletzt geöffneter Tab der Einstellungen. */
   settingsTab?: string;
+  /** KI-Fassung (Zusammenfassungen, Stichpunkte, Begriffe der lokalen KI) statt Original anzeigen. */
+  showAIContent: boolean;
 }
 
 export const defaultSettings = (): AppSettings => ({
@@ -193,7 +195,7 @@ export const defaultSettings = (): AppSettings => ({
   canvasShowsLooseFiles: true, canvasLooseFilesOffset: null, canvasView: null,
   timer: { focusMinutes: 45, pauseMinutes: 10, longPauseEvery: 0, longPauseMinutes: 25, signal: "audiovisual", soundName: "Glass", autoStartNextPhase: true },
   liveSyncEnabled: true, aiNotesEnabled: true, askToReportErrors: true, confirmBubbleRemoval: true, hideFileExtensions: true, moduleShowsKeyPointCard: false, moduleCardFraction: 0.4, moduleSidebarWidth: 290,
-  localAI: defaultLocalAI(),
+  localAI: defaultLocalAI(), showAIContent: true,
 });
 
 /** Mischt gespeicherte Einstellungen tolerant mit den Standardwerten (fehlende Felder → Default). */

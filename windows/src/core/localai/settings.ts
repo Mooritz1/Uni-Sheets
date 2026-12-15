@@ -100,3 +100,9 @@ export function formatGB(bytes: number): string {
   const gb = bytes / 1e9;
   return `${gb >= 10 ? Math.round(gb) : gb.toFixed(1).replace(".", ",")} GB`;
 }
+
+/** „gemma4“ = „gemma4:latest“; Groß-/Kleinschreibung egal. */
+export function sameModel(a: string, b: string): boolean {
+  const norm = (x: string) => { const t = x.trim().toLowerCase(); return t.includes(":") ? t : `${t}:latest`; };
+  return !!a && !!b && norm(a) === norm(b);
+}
