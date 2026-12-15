@@ -20,6 +20,7 @@ import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { AIService } from "./ai-service";
+import { allowsRefinement, scheduleTransition, windowEnd } from "../core/localai";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
 import { addFilesToEvent, buildICS, createEventFolder, eventToIcs, renameEventFolder, undoMoves, type MoveRecord } from "./planner";
@@ -40,6 +41,8 @@ export interface Platform {
   relaunch(): void;
   confirmReport(summary: string): Promise<"issue" | "file" | "no">;
   notify(title: string, message: string): void;
+  /** Rechner wach halten (geplanter KI-Durchlauf) bzw. wieder freigeben. */
+  keepAwake?(on: boolean): void;
   /** Systembenachrichtigung (nicht blockierend). */
   desktopNotification(title: string, body: string): void;
 }
@@ -61,6 +64,10 @@ export class AppService implements Omit<Api, never> {
   private pendingTimer: NodeJS.Timeout | null = null;
   private detached: DetachedFolders;
   private resetting = false;
+  private scheduleTimer: NodeJS.Timeout | null = null;
+  /** Beginn des Zeitraums, für den der geplante Durchlauf schon gestartet wurde (ms) bzw. null. */
+  private scheduledWindow: number | null = null;
+  private awake = false;
   emit: (e: AppEvent) => void = () => {};
 
   constructor(public store: JSONStore, public platform: Platform) {
@@ -91,6 +98,10 @@ export class AppService implements Omit<Api, never> {
     });
     // Bereits analysierte Module beim Start nachträglich auswerten (nur wenn die KI eingerichtet ist).
     setTimeout(() => this.ai.scheduleAll(this.linkedModuleIDs()), 8000).unref?.();
+    // Geplanter Durchlauf: alle 30 Sekunden prüfen, ob ein Zeitraum beginnt oder endet.
+    this.scheduleTimer = setInterval(() => this.scheduleTick(), 30_000);
+    this.scheduleTimer.unref?.();
+    setTimeout(() => this.scheduleTick(), 9000).unref?.();
     this.watcher = new FolderWatcher((root) => this.onFolderChanged(root));
     this.restartWatchers();
   }
@@ -405,7 +416,7 @@ export class AppService implements Omit<Api, never> {
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
-    if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); }
+    if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); this.scheduleTick(); }
     if ("hideFileExtensions" in patch) {
       syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
       if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
@@ -417,6 +428,31 @@ export class AppService implements Omit<Api, never> {
   private linkedModuleIDs() { return Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link?.target === "folder").map((n) => n.id); }
 
   // ----- Lokale KI -----
+  /** Geplanter Durchlauf (Spiegel: UniSheets/LocalAI/AIScheduler.swift): Start/Ende des Zeitraums, Wachhalten. */
+  scheduleTick(now = new Date()) {
+    const sched = this.settings.localAI.schedule;
+    const { action, window } = scheduleTransition(sched, now, this.scheduledWindow);
+    this.scheduledWindow = window;
+    if (action === "start" || action === "startRedo") {
+      this.ai.resume();
+      this.ai.setScheduled(windowEnd(sched, now)?.getTime() ?? null);
+      this.logs.add("info", `Geplanter KI-Durchlauf beginnt (${action === "startRedo" ? "alles neu" : "offene Dateien"})`);
+      if (action === "startRedo") {
+        this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...sched, redoAllNext: false } } });
+        this.emit({ type: "settings", settings: this.settings }); this.saveSoon();
+        for (const id of this.linkedModuleIDs()) this.ai.redo(id);
+      } else this.ai.scheduleAll(this.linkedModuleIDs());
+    } else if (action === "end") {
+      this.ai.setScheduled(null);
+      this.logs.add("info", "Geplanter KI-Durchlauf beendet");
+      if (sched.enabled && sched.onlyInWindow) this.ai.stop();
+    }
+    const awake = window !== null && sched.keepAwake && this.ai.busy;
+    if (awake !== this.awake) { this.awake = awake; this.platform.keepAwake?.(awake); }
+  }
+  /** Soll die App beim Schließen des Fensters weiterlaufen (Infobereich)? */
+  keepsRunningForSchedule() { const s = this.settings.localAI; return s.provider !== "off" && s.schedule.enabled; }
+
   async aiStatus(override?: Partial<AppSettings["localAI"]>) { return this.ai.status(override); }
   async aiTest() { return this.ai.test(); }
   async aiPull(model: string) { return this.ai.pull(model); }
@@ -428,6 +464,7 @@ export class AppService implements Omit<Api, never> {
   async aiCancelBenchmark() { this.ai.cancelBenchmark(); }
   async aiRefine(moduleID: string | null, redo: boolean) {
     this.ai.resume();
+    if (!allowsRefinement(this.settings.localAI.schedule, new Date())) this.ai.setManualRun(true);
     const ids = moduleID ? [moduleID] : this.linkedModuleIDs();
     for (const id of ids) { if (redo) this.ai.redo(id); else this.ai.schedule(id); }
   }

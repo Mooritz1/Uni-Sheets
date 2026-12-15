@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Design-Tokens „Himmlisch Clean“. Alle Views beziehen Abstände, Radien und Farben von hier,
@@ -56,6 +57,16 @@ enum Theme {
         case .orange: Color(red: 0.95, green: 0.55, blue: 0.20)
         case .rose: Color(red: 0.88, green: 0.36, blue: 0.48)
         }
+    }
+
+    /// Tint für Systemsteuerelemente (Schalter, Fortschritt, Auswahl). Bei „Monochrom“ ein konkretes Schwarz bzw. im
+    /// Dunkelmodus ein mittleres Grau statt `.primary`: Sonst wären eingeschaltete Schalter im Dunkelmodus weiß auf weiß.
+    static func controlTint(_ choice: AccentChoice) -> Color {
+        guard choice == .monochrome else { return accentColor(choice) }
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua]) != nil
+                ? NSColor(white: 0.48, alpha: 1) : NSColor(white: 0.1, alpha: 1)
+        })
     }
 
     static func colorScheme(_ mode: AppearanceMode) -> ColorScheme? {
@@ -147,6 +158,8 @@ enum PillSize: Sendable {
 /// Theme-Werte, die über die Umgebung an alle Views weitergegeben werden.
 struct ThemeContext: Equatable {
     var accent: Color = .primary
+    /// Akzent „Monochrom“ (Schriftfarbe): Hervorgehobenes braucht dann umgekehrte Farben, siehe `AccentProminentButtonStyle`.
+    var accentIsMonochrome = true
     var contrast: ContrastLevel = .standard
     var glowIntensity: Double = 0.6
     var reduceMotion = false

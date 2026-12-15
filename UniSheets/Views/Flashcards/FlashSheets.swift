@@ -54,7 +54,7 @@ struct DeckSheet: View {
             HStack {
                 Spacer()
                 Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Speichern") { save(existing) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Speichern") { save(existing) }.buttonStyle(.accentProminent).keyboardShortcut(.defaultAction)
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         })
@@ -151,7 +151,7 @@ struct CardSheet: View {
                 if existing == nil { Toggle("Danach weitere Karte", isOn: $again) }
                 Spacer()
                 Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(existing != nil ? "Speichern" : "Hinzufügen") { save(existing) }.buttonStyle(.borderedProminent)
+                Button(existing != nil ? "Speichern" : "Hinzufügen") { save(existing) }.buttonStyle(.accentProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(deck.isEmpty || front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                               || (!cloze && back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
@@ -224,7 +224,7 @@ struct ImportSheet: View {
             HStack {
                 Spacer()
                 Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Importieren") { run() }.buttonStyle(.borderedProminent).disabled(cards?.isEmpty ?? true)
+                Button("Importieren") { run() }.buttonStyle(.accentProminent).disabled(cards?.isEmpty ?? true)
             }
         })
     }
@@ -354,7 +354,7 @@ struct GenerateSheet: View {
                         Task { await run() }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.accentProminent)
                 .disabled(selected.isEmpty || busy || (method == .localAI && !aiReady))
             }
         }, width: 500)
@@ -507,7 +507,7 @@ struct AIImportSheet: View {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(prompt, forType: .string)
                 onDone("Prompt kopiert")
             }
-            .buttonStyle(.borderedProminent).controlSize(.small)
+            .buttonStyle(.accentProminent).controlSize(.small)
             Text("Antwort der KI").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $response).font(.system(size: 11, design: .monospaced)).frame(height: 110)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
@@ -525,7 +525,7 @@ struct AIImportSheet: View {
             HStack {
                 Spacer()
                 Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Importieren") { run(parsed) }.buttonStyle(.borderedProminent).disabled(parsed?.cards.isEmpty ?? true)
+                Button("Importieren") { run(parsed) }.buttonStyle(.accentProminent).disabled(parsed?.cards.isEmpty ?? true)
             }
         } }
         .frame(maxHeight: 640), width: 640)

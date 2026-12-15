@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
   applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
-  parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf,
+  parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf, allowsRefinement,
   BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark,
   type AICard, type AIStatus, type BenchmarkResult, type LocalAISettings, type ModelInfo, type NotesResult,
 } from "../core/localai";
@@ -24,6 +24,10 @@ export interface AIActivity {
   pull: { model: string; status: string; fraction?: number } | null;
   /** Letzter Fehler (z. B. Server nicht erreichbar) – wird in den Einstellungen angezeigt. */
   lastError: string | null;
+  /** Geplanter Durchlauf läuft bis zu diesem Zeitpunkt (ms seit 1970) bzw. null. */
+  scheduledUntil: number | null;
+  /** Außerhalb des geplanten Zeitraums trotzdem auswerten („Jetzt trotzdem auswerten“). */
+  manualRun: boolean;
 }
 
 export interface AIHost {
@@ -45,7 +49,7 @@ const docTitle = (d: IndexedDocument) => d.displayTitle || d.title || path.basen
 const flat = (ts: Topic[]): Topic[] => ts.flatMap((t) => [t, ...flat(t.subtopics)]);
 
 export class AIService {
-  activity: AIActivity = { refining: null, pull: null, lastError: null, benchmark: { running: false, done: 0, total: 0, results: [] } };
+  activity: AIActivity = { refining: null, pull: null, lastError: null, scheduledUntil: null, manualRun: false, benchmark: { running: false, done: 0, total: 0, results: [] } };
   private benchAbort: AbortController | null = null;
   private queue: string[] = [];
   private running = false;
@@ -61,7 +65,16 @@ export class AIService {
 
   private client(s = this.host.settings()) { return new LocalAIClient(s); }
   private emit(patch: Partial<AIActivity>) { this.activity = { ...this.activity, ...patch }; this.host.emitActivity(this.activity); }
-  private get enabled() { const s = this.host.settings(); return isConfigured(s) && s.notes; }
+  private get enabled() {
+    const s = this.host.settings();
+    return isConfigured(s) && s.notes && (this.activity.manualRun || allowsRefinement(s.schedule, new Date()));
+  }
+  /** Läuft gerade eine Hintergrund-Auswertung? */
+  get busy() { return this.running; }
+  /** Geplanten Durchlauf beginnen (bis `until`) bzw. beenden (null). */
+  setScheduled(until: number | null) { this.emit({ scheduledUntil: until, ...(until === null ? { manualRun: false } : {}) }); }
+  /** „Jetzt trotzdem auswerten“: Zeitplan einmalig übergehen (bis zum Stoppen oder Ende des nächsten Zeitraums). */
+  setManualRun(on: boolean) { if (this.activity.manualRun !== on) this.emit({ manualRun: on }); }
 
   /** Status für die Einstellungen: Server, Modelle, Fähigkeiten des gewählten Modells und RAM-Empfehlung. */
   async status(override?: Partial<LocalAISettings>): Promise<AIStatus & { capabilities: string[]; totalRAMGB: number; recommended: string; loaded: Record<string, number> }> {
@@ -195,7 +208,7 @@ export class AIService {
     this.schedule(moduleID);
   }
 
-  stop() { this.stopped = true; this.queue = []; this.refineAbort?.abort(); this.pullAbort?.abort(); }
+  stop() { this.stopped = true; this.setManualRun(false); this.queue = []; this.refineAbort?.abort(); this.pullAbort?.abort(); }
   resume() { this.stopped = false; }
 
   private async drain() {
@@ -215,7 +228,7 @@ export class AIService {
     } finally {
       this.running = false;
       this.emit({ refining: null });
-      if (this.enabled) void this.client().unload().catch(() => {});
+      if (isConfigured(this.host.settings())) void this.client().unload().catch(() => {});
     }
   }
 
@@ -256,7 +269,9 @@ export class AIService {
 
   /** Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick. */
   async refineDocument(doc: IndexedDocument, moduleDir: string): Promise<IndexedDocument> {
-    const s = this.host.settings();
+    const configured = this.host.settings();
+    // Im geplanten Durchlauf auf Wunsch gründlich (Zeit spielt nachts keine Rolle).
+    const s: LocalAISettings = this.activity.scheduledUntil !== null && configured.schedule.thorough ? { ...configured, preset: "thorough" } : configured;
     const c = this.client(s);
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));

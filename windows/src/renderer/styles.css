@@ -9,8 +9,10 @@
   --bg: #121212; --bg2: #1c1c1c; --fg: #f2f2f2; --fg2: #b4b4b4; --fg3: #7a7a7a;
   --line: rgba(255,255,255,.16); --glass: rgba(40,40,40,.6); --glass-strong: rgba(48,48,48,.85);
   --accent: #f2f2f2; --accent-fg: #111; --shadow: 0 6px 30px rgba(0,0,0,.5);
+  --ok: #5cc98a; --warn: #f0a54a; --danger: #ff6b61;
 }
 :root[data-contrast="soft"] { --line: rgba(128,128,128,.12); --fg2: #707070; }
+:root[data-theme="dark"][data-contrast="soft"] { --fg2: #9a9a9a; }
 :root[data-contrast="high"] { --line: rgba(128,128,128,.5); --fg2: #333; --fg3: #555; }
 :root[data-theme="dark"][data-contrast="high"] { --fg2: #e0e0e0; --fg3: #b0b0b0; }
 * { box-sizing: border-box; }
@@ -18,6 +20,12 @@ html, body, #root { height: 100%; margin: 0; }
 body { font-family: var(--font); color: var(--fg); background: var(--bg); overflow: hidden; -webkit-font-smoothing: antialiased; user-select: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, textarea, select { font: inherit; color: inherit; user-select: text; }
+/* Native Steuerelemente (Auswahllisten, Zeit-/Zahlenfelder, Kontrollkästchen) passend zu Hell/Dunkel zeichnen,
+   sonst stehen im Dunkelmodus helle Schrift auf weißen Standardflächen. */
+:root { color-scheme: light; } :root[data-theme="dark"] { color-scheme: dark; }
+:where(select, textarea, input:not([type=checkbox], [type=radio], [type=range], [type=color])) { background: var(--glass-strong); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; color: var(--fg); }
+:where(select) option { background: var(--bg); color: var(--fg); }
+input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(--accent); }
 .glass { background: var(--glass); backdrop-filter: blur(22px) saturate(1.4); border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--shadow); }
 .glass-card { background: var(--glass); backdrop-filter: blur(22px) saturate(1.3); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 .app { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; }

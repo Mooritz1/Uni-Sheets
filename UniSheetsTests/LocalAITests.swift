@@ -389,4 +389,34 @@ struct LocalAITests {
         #expect(LocalAIPrompts.planBatches(sections, pages: pages, vision: true, budget: budget)[0].imagePages == [1, 2, 3])
     }
 
+
+    @Test func scheduledRunWindow() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        func at(_ day: Int, _ h: Int, _ m: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h, minute: m))! }
+        var s = AISchedule()
+        #expect(!s.isActive(at: at(15, 2), calendar: cal))
+        s.enabled = true
+        #expect(s.isActive(at: at(15, 2), calendar: cal))
+        #expect(!s.isActive(at: at(15, 7), calendar: cal))
+        #expect(s.windowStart(containing: at(15, 6, 59), calendar: cal) == at(15, 1))
+        #expect(s.nextStart(after: at(15, 12), calendar: cal) == at(16, 1))
+        #expect(s.statusText(now: at(15, 12), calendar: cal) == "Morgen, 01:00 bis 07:00")
+        #expect(s.statusText(now: at(15, 0, 30), calendar: cal) == "Heute, 01:00 bis 07:00")
+        s.startMinutes = 22 * 60; s.endMinutes = 6 * 60
+        #expect(s.isActive(at: at(15, 23), calendar: cal))
+        #expect(s.windowStart(containing: at(16, 3), calendar: cal) == at(15, 22))
+        #expect(s.windowEnd(containing: at(16, 3), calendar: cal) == at(16, 6))
+        #expect(!s.isActive(at: at(16, 12), calendar: cal))
+        #expect(s.allowsRefinement(at: at(16, 12), calendar: cal))
+        s.onlyInWindow = true
+        #expect(!s.allowsRefinement(at: at(16, 12), calendar: cal))
+        #expect(s.allowsRefinement(at: at(16, 23), calendar: cal))
+        let data = try JSONEncoder().encode(LocalAISettings())
+        #expect(try JSONDecoder().decode(LocalAISettings.self, from: data).schedule == AISchedule())
+        let raw = #"{"provider":"ollama","schedule":{"enabled":true,"startMinutes":9999}}"#
+        let decoded = try JSONDecoder().decode(LocalAISettings.self, from: Data(raw.utf8))
+        #expect(decoded.schedule.enabled && decoded.schedule.startMinutes == 1_439 && decoded.schedule.endMinutes == 420)
+    }
+
 }

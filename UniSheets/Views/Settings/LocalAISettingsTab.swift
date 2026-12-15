@@ -41,6 +41,7 @@ struct LocalAISettingsTab: View {
                 featuresSection
                 if ai.provider.usesServer { tuningSection }
                 runSection
+                scheduleSection
             }
             if ai.provider.usesServer, setup.reachable { compareSection }
             if ai.provider == .ollama, setup.reachable {
@@ -182,7 +183,7 @@ struct LocalAISettingsTab: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Lokale KI einrichten (Ollama)") { providerBinding.wrappedValue = .ollama }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.accentProminent)
             }
             .padding(.vertical, 2)
         }
@@ -212,10 +213,10 @@ struct LocalAISettingsTab: View {
                 HStack {
                     if ollamaAppURL == nil {
                         Button("Ollama herunterladen") { NSWorkspace.shared.open(LocalAILinks.ollamaDownload) }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.accentProminent)
                     } else if !setup.reachable {
                         Button("Ollama öffnen") { openOllama() }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.accentProminent)
                     }
                     Button("Erneut prüfen") { Task { await setup.refresh(ai) } }
                     Spacer()
@@ -354,7 +355,7 @@ struct LocalAISettingsTab: View {
                     Text("„\(ai.model)“ ist noch nicht auf deinem Mac.").font(.callout)
                     Spacer()
                     Button(size.map { "Herunterladen (\($0))" } ?? "Herunterladen") { setup.pull(ai.model, settings: ai) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.accentProminent)
                 }
             } else {
                 HStack {
@@ -365,7 +366,7 @@ struct LocalAISettingsTab: View {
                     Spacer()
                     Button(setup.testing ? "Teste …" : "Test starten") { Task { await setup.test(ai) } }
                         .disabled(!setup.reachable || setup.testing)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.accentProminent)
                 }
             }
             if let error = setup.pullError {
@@ -441,8 +442,12 @@ struct LocalAISettingsTab: View {
                     if p.running {
                         Button("Anhalten") { model.analysis.stopRefinement() }
                     } else {
-                        Button("Jetzt auswerten") { model.analysis.scheduleAllRefinements() }
-                            .disabled(!ready)
+                        let waiting = !ai.schedule.allowsRefinement(at: Date())
+                        Button(waiting ? "Jetzt trotzdem auswerten" : "Jetzt auswerten") {
+                            if waiting { model.analysis.manualRunOutsideWindow = true }
+                            model.analysis.scheduleAllRefinements()
+                        }
+                        .disabled(!ready)
                     }
                     Button("Neu auswerten …") { confirmRedo = true }
                         .disabled(!ready || p.done == 0)
@@ -450,8 +455,13 @@ struct LocalAISettingsTab: View {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.total > 0 ? "\(p.done) von \(p.total) Dateien ausgewertet" : "Noch keine analysierten Dateien geladen")
+                    if let until = model.analysis.scheduledRunUntil {
+                        Text("Geplanter Durchlauf bis \(until.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                    }
                     if let file = model.analysis.refiningFile {
                         Text("Gerade: \(file)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    } else if !ai.schedule.allowsRefinement(at: Date()) && !model.analysis.manualRunOutsideWindow {
+                        Text("Wartet auf den geplanten Durchlauf (\(ai.schedule.statusText(now: Date())))").font(.caption).foregroundStyle(.secondary)
                     } else if !ready, ai.provider.usesServer {
                         Text("Startet, sobald die Schritte oben erledigt sind.").font(.caption).foregroundStyle(.secondary)
                     }
@@ -463,6 +473,73 @@ struct LocalAISettingsTab: View {
             if let error = model.analysis.aiLastError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    // MARK: Geplanter Durchlauf
+
+    private func clockBinding(_ keyPath: WritableKeyPath<AISchedule, Int>) -> Binding<Date> {
+        Binding(get: {
+            Calendar.current.date(byAdding: .minute, value: ai.schedule[keyPath: keyPath], to: Calendar.current.startOfDay(for: Date())) ?? Date()
+        }, set: { date in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+            model.settings.localAI.schedule[keyPath: keyPath] = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+        })
+    }
+
+    private var scheduleSection: some View {
+        let s = ai.schedule
+        return Section {
+            Toggle(isOn: binding(\.schedule.enabled)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Durchlauf planen")
+                    Text("Z. B. nachts: Die KI wertet im gewählten Zeitraum alle offenen Dateien aus, während du den Rechner nicht brauchst.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if s.enabled {
+                DatePicker("Von", selection: clockBinding(\.startMinutes), displayedComponents: .hourAndMinute)
+                DatePicker("Bis", selection: clockBinding(\.endMinutes), displayedComponents: .hourAndMinute)
+                Toggle(isOn: binding(\.schedule.onlyInWindow)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Nur in diesem Zeitraum auswerten")
+                        Text("Tagsüber bleibt der Rechner frei. Neue Dateien bekommen sofort die eingebaute Analyse, die KI-Fassung folgt im nächsten Durchlauf.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: binding(\.schedule.thorough)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Im Durchlauf gründlich auswerten")
+                        Text("Mehr Text und Seitenbilder je Anfrage, höhere Auflösung, das Modell denkt nach. Genauer, aber etwa dreimal langsamer.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: binding(\.schedule.keepAwake)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mac währenddessen wach halten")
+                        Text("Nur solange noch Dateien offen sind; der Bildschirm darf ausgehen.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: binding(\.schedule.redoAllNext)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Beim nächsten Durchlauf alles neu auswerten")
+                        Text("Einmalig: verwirft alle KI-Ergebnisse und wertet vollständig neu aus, z. B. nach einem Modellwechsel. Danach wieder nur Offenes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("Nächster Durchlauf") {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        Text(s.statusText(now: context.date)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Geplanter Durchlauf")
+        } footer: {
+            if s.enabled {
+                Text("Uni-Sheets muss dafür geöffnet sein (das Fenster darf zu sein) und der Mac eingeschaltet, am besten am Netzteil. Aus dem Ruhezustand aufwecken kann die App ihn nicht; zugeklappt ohne externen Bildschirm schläft ein MacBook trotzdem ein. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.")
             }
         }
     }
@@ -642,7 +719,7 @@ struct LocalAISettingsTab: View {
                                            pause: { model.analysis.stopRefinement() },
                                            resume: { model.analysis.scheduleAllRefinements() })
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.accentProminent)
                     .disabled(candidates.isEmpty)
                 }
             }

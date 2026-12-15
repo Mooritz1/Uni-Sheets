@@ -1,6 +1,7 @@
 // Einstellungen und Modell-Katalog der optionalen lokalen KI (Spiegel: UniSheets/LocalAI/LocalAISettings.swift).
 // Die App funktioniert ohne KI vollständig; die lokale KI verbessert Zusammenfassungen, Stichpunkte,
 // Begriffe, Bilder/Scans und Lernkarten. Es geht nie etwas ins Internet: nur an den eingestellten lokalen Server.
+import { defaultSchedule, normalizeSchedule, type AISchedule } from "./schedule";
 
 /** "ollama" = Ollama (empfohlen), "openai" = OpenAI-kompatibler lokaler Server (LM Studio, llama.cpp, Jan …). */
 export type AIProvider = "off" | "ollama" | "openai";
@@ -27,6 +28,8 @@ export interface LocalAISettings {
   imageMaxSide: number;
   imagesPerCall: number;
   thinking: boolean;
+  /** Geplanter Durchlauf (z. B. nachts). */
+  schedule: AISchedule;
 }
 
 /** Voreinstellungen für Tempo und Gründlichkeit (Spiegel: `AIPreset` in LocalAISettings.swift). */
@@ -66,7 +69,7 @@ export const LMSTUDIO_URL = "https://lmstudio.ai";
 
 export const defaultLocalAI = (): LocalAISettings => ({
   provider: "off", baseURL: DEFAULT_OLLAMA_URL, model: "", notes: true, vision: true, cards: true, explanations: true, keepAliveMinutes: 2,
-  preset: "balanced", contextTokens: 16384, imageMaxSide: 1280, imagesPerCall: 3, thinking: false,
+  preset: "balanced", contextTokens: 16384, imageMaxSide: 1280, imagesPerCall: 3, thinking: false, schedule: defaultSchedule(),
 });
 
 /** Gespeicherte Werte tolerant übernehmen (fehlende/kaputte Felder → Standard). */
@@ -87,6 +90,7 @@ export function normalizeLocalAI(raw: unknown): LocalAISettings {
     preset: r.preset === "fast" || r.preset === "thorough" || r.preset === "custom" ? r.preset : "balanced",
     contextTokens: num("contextTokens", 2048, 131072), imageMaxSide: num("imageMaxSide", 512, 2048), imagesPerCall: num("imagesPerCall", 1, 8),
     thinking: bool("thinking"),
+    schedule: normalizeSchedule(r.schedule),
   };
 }
 

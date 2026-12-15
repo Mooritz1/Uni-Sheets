@@ -102,6 +102,8 @@ struct LocalAISettings: Codable, Sendable, Equatable {
     var imageMaxSide: Int = 1_280
     var imagesPerCall: Int = 3
     var thinking: Bool = false
+    /// Geplanter Durchlauf (z. B. nachts).
+    var schedule = AISchedule()
 
     /// Werte, die tatsächlich verwendet werden.
     var tuning: AITuning {
@@ -131,6 +133,7 @@ struct LocalAISettings: Codable, Sendable, Equatable {
         imageMaxSide = min(2_048, max(512, (try? c.decodeIfPresent(Int.self, forKey: .imageMaxSide)) ?? d.imageMaxSide))
         imagesPerCall = min(8, max(1, (try? c.decodeIfPresent(Int.self, forKey: .imagesPerCall)) ?? d.imagesPerCall))
         thinking = (try? c.decodeIfPresent(Bool.self, forKey: .thinking)) ?? d.thinking
+        schedule = (try? c.decodeIfPresent(AISchedule.self, forKey: .schedule)) ?? d.schedule
     }
 
     /// Server-KI eingeschaltet und vollständig eingerichtet (Server + Modell)?

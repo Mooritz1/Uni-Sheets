@@ -596,7 +596,7 @@ private struct FlashcardPage: View {
                 }
                 HStack {
                     Button(deck == nil ? "In Lernkarten übernehmen" : "Stapel aktualisieren") { adopt(key: key, suggestions: suggestions) }
-                        .buttonStyle(.borderedProminent).disabled(suggestions.isEmpty)
+                        .buttonStyle(.accentProminent).disabled(suggestions.isEmpty)
                     if deck != nil {
                         Button("Lernkarten öffnen") { openCards() }
                     }

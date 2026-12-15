@@ -41,7 +41,7 @@ struct FlashStudyView: View {
                 VStack(spacing: Theme.Spacing.s) {
                     Text("Fertig für heute").font(.title2.weight(.semibold))
                     Text("\(done > 0 ? "\(done) Karten bearbeitet. " : "")Es sind gerade keine weiteren Karten fällig.").foregroundStyle(.secondary)
-                    Button("Zur Übersicht", action: onExit).buttonStyle(.borderedProminent)
+                    Button("Zur Übersicht", action: onExit).buttonStyle(.accentProminent)
                 }
                 .padding(Theme.Spacing.xl).frame(maxWidth: .infinity).glassCard()
             }
@@ -96,7 +96,7 @@ struct FlashStudyView: View {
         VStack(spacing: 12) {
             if !revealed {
                 Button { revealed = true } label: { Text("Antwort zeigen  ␣").frame(minWidth: 180) }
-                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.space, modifiers: [])
+                    .buttonStyle(.accentProminent).controlSize(.large).keyboardShortcut(.space, modifiers: [])
             } else {
                 let labels = store.deck(card.deckID).map { FlashScheduler.previewLabels(card, now: nowMs, cfg: $0.config, tzMin: tz) } ?? ["", "", "", ""]
                 HStack(spacing: 10) {

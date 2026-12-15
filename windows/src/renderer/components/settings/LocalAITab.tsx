@@ -12,6 +12,7 @@ import {
 } from "../../../core/localai/settings";
 import { VERDICT_LABELS, assessModel, bestResult, verdictOf, type BenchmarkResult, type Verdict } from "../../../core/localai/benchmark";
 import type { ModelInfo } from "../../../core/localai/client";
+import { allowsRefinement, clock, parseClock, scheduleStatus, type AISchedule } from "../../../core/localai/schedule";
 import type { AIStatusDTO } from "../../../shared/api";
 
 const PROVIDERS: [AIProvider, string][] = [["off", "Aus"], ["ollama", "Ollama (empfohlen)"], ["openai", "LM Studio / OpenAI-kompatibel"]];
@@ -32,6 +33,10 @@ export function LocalAITab() {
   const ai = app.settings.localAI;
   const act = app.ai;
   const setAI = useCallback((p: Partial<LocalAISettings>) => app.updateSettings({ localAI: { ...app.settings.localAI, ...p } }), [app]);
+  const setSchedule = useCallback((p: Partial<AISchedule>) => setAI({ schedule: { ...app.settings.localAI.schedule, ...p } }), [app, setAI]);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 30_000); return () => clearInterval(t); }, []);
+  const waiting = !allowsRefinement(ai.schedule, now) && !act.manualRun;
   const [status, setStatus] = useState<AIStatusDTO | null>(null);
   const [checking, setChecking] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; ms: number; reply?: string; error?: string } | null>(null);
@@ -256,13 +261,35 @@ export function LocalAITab() {
 
         <div className="group glass-card">
           <h3>Auswertung</h3>
-          <div className="line"><span>{act.refining ? `${act.refining.done} von ${act.refining.total} Dateien im aktuellen Modul ausgewertet` : ready ? "Keine Auswertung offen" : "Startet, sobald die Schritte oben erledigt sind."}
+          <div className="line"><span>{act.refining ? `${act.refining.done} von ${act.refining.total} Dateien im aktuellen Modul ausgewertet` : !ready ? "Startet, sobald die Schritte oben erledigt sind." : waiting ? `Wartet auf den geplanten Durchlauf (${scheduleStatus(ai.schedule, now)})` : "Keine Auswertung offen"}
+            {act.scheduledUntil !== null && <div className="small muted">Geplanter Durchlauf bis {new Date(act.scheduledUntil).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</div>}
             {act.refining?.currentFile && <div className="small muted">Gerade: {act.refining.currentFile}</div>}</span>
             <span className="row-l">{act.refining ? <button className="btn" onClick={() => void api.aiStop()}>Anhalten</button>
-              : <button className="btn" disabled={!ready} onClick={() => void api.aiRefine(null, false)}>Jetzt auswerten</button>}
+              : <button className="btn" disabled={!ready} onClick={() => void api.aiRefine(null, false)}>{waiting ? "Jetzt trotzdem auswerten" : "Jetzt auswerten"}</button>}
               <button className="btn" disabled={!ready} onClick={() => void redo()}>Neu auswerten …</button></span></div>
           {act.refining && act.refining.total > 0 && <div className="ai-bar"><div style={{ width: `${Math.round((act.refining.done / act.refining.total) * 100)}%` }} /></div>}
           {act.lastError && <div className="small warn-text">⚠ {act.lastError}</div>}
+        </div>
+
+        <div className="group glass-card">
+          <h3>Geplanter Durchlauf</h3>
+          <div className="line"><span>Durchlauf planen<div className="small muted">Z. B. nachts: Die KI wertet im gewählten Zeitraum alle offenen Dateien aus, während du den Rechner nicht brauchst.</div></span>
+            <input type="checkbox" checked={ai.schedule.enabled} onChange={(e) => setSchedule({ enabled: e.target.checked })} /></div>
+          {ai.schedule.enabled && <>
+            <div className="line"><span>Zeitraum</span>
+              <span className="row-l">von <input type="time" aria-label="Beginn" value={clock(ai.schedule.startMinutes)} onChange={(e) => { const m = parseClock(e.target.value); if (m !== null) setSchedule({ startMinutes: m }); }} />
+                bis <input type="time" aria-label="Ende" value={clock(ai.schedule.endMinutes)} onChange={(e) => { const m = parseClock(e.target.value); if (m !== null) setSchedule({ endMinutes: m }); }} /></span></div>
+            <div className="line"><span>Nur in diesem Zeitraum auswerten<div className="small muted">Tagsüber bleibt der Rechner frei. Neue Dateien bekommen sofort die eingebaute Analyse, die KI-Fassung folgt im nächsten Durchlauf.</div></span>
+              <input type="checkbox" checked={ai.schedule.onlyInWindow} onChange={(e) => setSchedule({ onlyInWindow: e.target.checked })} /></div>
+            <div className="line"><span>Im Durchlauf gründlich auswerten<div className="small muted">Mehr Text und Seitenbilder je Anfrage, höhere Auflösung, das Modell denkt nach. Genauer, aber etwa dreimal langsamer.</div></span>
+              <input type="checkbox" checked={ai.schedule.thorough} onChange={(e) => setSchedule({ thorough: e.target.checked })} /></div>
+            <div className="line"><span>Rechner währenddessen wach halten<div className="small muted">Nur solange noch Dateien offen sind; der Bildschirm darf ausgehen.</div></span>
+              <input type="checkbox" checked={ai.schedule.keepAwake} onChange={(e) => setSchedule({ keepAwake: e.target.checked })} /></div>
+            <div className="line"><span>Beim nächsten Durchlauf alles neu auswerten<div className="small muted">Einmalig: verwirft alle KI-Ergebnisse und wertet vollständig neu aus, z. B. nach einem Modellwechsel. Danach wieder nur Offenes.</div></span>
+              <input type="checkbox" checked={ai.schedule.redoAllNext} onChange={(e) => setSchedule({ redoAllNext: e.target.checked })} /></div>
+            <div className="line"><span>Nächster Durchlauf</span><span className="muted">{scheduleStatus(ai.schedule, now)}</span></div>
+            <div className="small muted">Uni-Sheets muss dafür laufen (beim Schließen des Fensters bleibt es im Infobereich) und der Rechner eingeschaltet, am besten am Netzteil. Aus dem Ruhezustand aufwecken kann die App ihn nicht. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.</div>
+          </>}
         </div>
 
         {reachable && candidates.length > 0 && <div className="group glass-card">

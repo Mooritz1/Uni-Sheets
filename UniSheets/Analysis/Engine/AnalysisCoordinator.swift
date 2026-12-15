@@ -30,6 +30,10 @@ final class AnalysisCoordinator {
     private(set) var refinement: [UUID: (done: Int, total: Int)] = [:]
     /// Datei, die die KI gerade auswertet (für die Anzeige).
     private(set) var refiningFile: String?
+    /// Läuft gerade ein geplanter Durchlauf: bis wann (sonst nil). Gesetzt von `AIScheduler`.
+    var scheduledRunUntil: Date?
+    /// „Jetzt trotzdem auswerten“ außerhalb des geplanten Zeitraums (gilt bis „Anhalten“ oder zum Ende des nächsten Zeitraums).
+    var manualRunOutsideWindow = false
     /// Letzter Fehler der lokalen KI (Server aus, Modell fehlt). `nil` = alles in Ordnung.
     private(set) var aiLastError: String?
 
@@ -327,6 +331,7 @@ final class AnalysisCoordinator {
 
     private var refinementEnabled: Bool {
         guard let ai = model?.settings.localAI, ai.notes else { return false }
+        if !manualRunOutsideWindow && !ai.schedule.allowsRefinement(at: Date()) { return false }
         switch ai.provider {
         case .off: return false
         case .apple: return LocalAIAvailability.isFoundationModelsAvailable
@@ -370,6 +375,7 @@ final class AnalysisCoordinator {
 
     /// Hält die KI-Auswertung an (bis zur nächsten Einstellungsänderung oder „Jetzt auswerten“).
     func stopRefinement() {
+        manualRunOutsideWindow = false
         refineModules.removeAll()
         refinement = [:]
         refiningFile = nil
@@ -426,7 +432,10 @@ final class AnalysisCoordinator {
             failedRefinements.insert(documentID)
             return
         }
-        let engine = LocalAIEngine(settings: model.settings.localAI)
+        var ai = model.settings.localAI
+        // Im geplanten Durchlauf auf Wunsch gründlicher: Zeit spielt dann keine Rolle.
+        if scheduledRunUntil != nil && ai.schedule.thorough { ai.preset = .thorough }
+        let engine = LocalAIEngine(settings: ai)
         let access = SecurityScopedAccess(moduleURL)
         refiningFile = LocalAIEngine.title(of: document)
         do {

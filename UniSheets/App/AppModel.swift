@@ -40,6 +40,11 @@ final class AppModel {
             if ai.provider != old.provider || ai.model != old.model || ai.notes != old.notes || ai.vision != old.vision {
                 analysis.scheduleAllRefinements()
             }
+            if ai.schedule != old.schedule {
+                scheduler?.tick()
+                // „Nur im Zeitraum“ wieder aus: offene Dateien gleich weiter auswerten.
+                if old.schedule.onlyInWindow && !(ai.schedule.enabled && ai.schedule.onlyInWindow) { analysis.scheduleAllRefinements() }
+            }
         }
     }
 
@@ -60,6 +65,8 @@ final class AppModel {
     let timer: LearningTimer
     /// Offline-Analyse aller Module (Phase 2). Views lesen Indizes und Status hieraus.
     let analysis: AnalysisCoordinator
+    /// Geplanter KI-Durchlauf (z. B. nachts).
+    @ObservationIgnored private var scheduler: AIScheduler?
     /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
     let study: StudyController
     /// Eigene Titel, Lesezeichen, Markierungen, Kommentare und Mitschriften je Modul.
@@ -135,6 +142,8 @@ final class AppModel {
         currentNodeID = initialNodeID()
         restartWatchers()
         analysis.attach(self)
+        if scheduler == nil { scheduler = AIScheduler(model: self) }
+        scheduler?.start()
         planner.onModuleFilesChanged = { [weak self] id in self?.analysis.enqueue(id) }
         // Alle verknüpften Module inkrementell prüfen (unveränderte Dateien werden übersprungen).
         analysis.enqueueAllModules()
