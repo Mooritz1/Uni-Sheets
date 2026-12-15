@@ -129,7 +129,8 @@ struct StudyGuide: Sendable {
 
     // MARK: Aufbau
 
-    static func make(from index: ModuleIndex, moduleName: String) -> StudyGuide {
+    /// `useAI`: KI-Fassung (Überblick, Stichpunkte, Begriffe der lokalen KI) verwenden, falls vorhanden.
+    static func make(from index: ModuleIndex, moduleName: String, useAI: Bool = true) -> StudyGuide {
         let sections = ModuleOutline.sections(for: index)
         let byID = Dictionary(index.documents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         func ref(_ d: IndexedDocument) -> DocumentRef {
@@ -146,8 +147,10 @@ struct StudyGuide: Sendable {
                 id: section.id, number: section.number, title: section.title, kind: section.kind,
                 documents: docs.map { d in
                     let notes = d.notes ?? .empty
-                    return ChapterDocument(ref: ref(d), overview: notes.bestOverview,
-                                           digests: notes.digests, importantPoints: notes.importantPoints,
+                    let ai = useAI && notes.aiRefinedAt != nil
+                    return ChapterDocument(ref: ref(d), overview: ai ? notes.bestOverview : notes.overview,
+                                           digests: ai ? notes.digests : notes.digests.map { var x = $0; x.aiSummary = nil; return x },
+                                           importantPoints: ai ? (notes.aiKeyPoints ?? notes.importantPoints) : notes.importantPoints,
                                            topics: d.topics, pageCount: d.pageCount)
                 }))
         }
@@ -165,7 +168,8 @@ struct StudyGuide: Sendable {
         // Begriffe (alphabetisch, gleicher Begriff einmal – aus der Vorlesung bevorzugt).
         var glossaryByKey: [String: GlossaryItem] = [:]
         for d in orderedDocs {
-            for def in d.notes?.definitions ?? [] where !TermNoise.isNoiseTerm(def.term) { // alte Indizes können „Abb. 1“ & Co. enthalten
+            let defs = DocumentNotes.mergedTerms(ai: useAI ? d.notes?.aiTerms : nil, base: d.notes?.definitions ?? [])
+            for def in defs where !TermNoise.isNoiseTerm(def.term) { // alte Indizes können „Abb. 1“ & Co. enthalten
                 let key = ModuleOutline.normalize(def.term)
                 if var existing = glossaryByKey[key] {
                     existing.alsoIn += 1

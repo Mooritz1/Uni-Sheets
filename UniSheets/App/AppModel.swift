@@ -36,6 +36,10 @@ final class AppModel {
             scheduleSave(.settings)
             if settings.liveSyncEnabled != oldValue.liveSyncEnabled { restartWatchers() }
             if settings.hideFileExtensions != oldValue.hideFileExtensions { applyExtensionSetting() }
+            let ai = settings.localAI, old = oldValue.localAI
+            if ai.provider != old.provider || ai.model != old.model || ai.notes != old.notes || ai.vision != old.vision {
+                analysis.scheduleAllRefinements()
+            }
         }
     }
 

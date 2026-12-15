@@ -277,16 +277,52 @@ struct GenerateSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onDone: (String) -> Void
 
+    enum Method: Hashable { case builtIn, localAI }
+
     @State private var selected = Set<UUID>()
     @State private var busy = false
+    @State private var method: Method = .builtIn
+    @State private var perFile = 0
+    @State private var focus = ""
+    @State private var status = ""
+    @State private var fraction: Double = 0
+    @State private var job: Task<Void, Never>?
+
+    private var aiReady: Bool { model.settings.localAI.isServerConfigured && model.settings.localAI.cards }
 
     var body: some View {
         let modules = model.graph.allNodes.filter { $0.kind == .module }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         sheetFrame(VStack(alignment: .leading, spacing: 12) {
             Text("Karten aus Unterlagen erzeugen").font(.title3.weight(.semibold))
-            Text("Erzeugt pro Modul einen Stapel aus erkannten Begriffen mit vollständiger Erklärung und benannten Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernte und von dir gelöschte Karten bleiben unberührt; erneutes Erzeugen ergänzt nur Neues.")
-                .font(.caption).foregroundStyle(.secondary)
+            Picker("Verfahren", selection: $method) {
+                Text("Eingebaute Analyse").tag(Method.builtIn)
+                Text("Lokale KI ✦").tag(Method.localAI)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(busy)
+            if method == .builtIn {
+                Text("Erzeugt pro Modul einen Stapel aus erkannten Begriffen mit vollständiger Erklärung und benannten Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernte und von dir gelöschte Karten bleiben unberührt; erneutes Erzeugen ergänzt nur Neues.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if aiReady {
+                Text("Die lokale KI (\(model.settings.localAI.model)) liest jede Datei samt Diagrammen und Scans und schreibt Frage-Antwort- und Lückentext-Karten mit Seitenangabe. Läuft nur auf diesem Mac und dauert je Datei etwa eine halbe bis eine Minute. Vorhandene Fragen werden nicht wiederholt.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Picker("Karten je Datei", selection: $perFile) {
+                        Text("Automatisch").tag(0)
+                        ForEach([5, 10, 15, 20, 30], id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .frame(maxWidth: 220)
+                    TextField("Schwerpunkt (optional)", text: $focus)
+                }
+                .disabled(busy)
+            } else {
+                Text("Die lokale KI ist noch nicht eingerichtet. Einstellungen › Lokale KI führt dich in drei Schritten durch (Ollama installieren, Modell laden, testen).")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Einstellungen öffnen") { dismiss(); model.openSettings(tab: "ai") }
+                    .controlSize(.small)
+            }
             if modules.isEmpty { Text("Keine Module vorhanden. Verknüpfe zuerst deinen Uni-Ordner.").foregroundStyle(.secondary) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -296,39 +332,66 @@ struct GenerateSheet: View {
                     }
                 }
             }
-            .frame(maxHeight: 260)
-            HStack {
-                Button("Alle") { selected = Set(modules.map(\.id)) }.controlSize(.small)
-                Spacer()
-                Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(busy ? "Erzeuge …" : "Erzeugen") { Task { await run() } }.buttonStyle(.borderedProminent)
-                    .disabled(selected.isEmpty || busy)
+            .frame(maxHeight: 220)
+            .disabled(busy)
+            if busy, method == .localAI {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: fraction)
+                    Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
-        })
+            HStack {
+                Button("Alle") { selected = Set(modules.map(\.id)) }.controlSize(.small).disabled(busy)
+                Spacer()
+                Button(busy && method == .localAI ? "Stoppen" : "Abbrechen") {
+                    if busy, let job { job.cancel() } else { dismiss() }
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(busy ? "Erzeuge …" : "Erzeugen") {
+                    if method == .localAI {
+                        job = Task { await runAI() }
+                    } else {
+                        Task { await run() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selected.isEmpty || busy || (method == .localAI && !aiReady))
+            }
+        }, width: 500)
+        .onAppear { if aiReady { method = .localAI } }
+        .onDisappear { job?.cancel() }
+    }
+
+    /// Index eines Moduls mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
+    private func appliedIndex(_ id: UUID) async -> ModuleIndex? {
+        let index: ModuleIndex?
+        if let cached = model.analysis.index(for: id) { index = cached } else { index = await model.indexStore.load(moduleNodeID: id) }
+        guard let rawIndex = index else { return nil }
+        await model.annotations.load(id)
+        return AnnotationLogic.apply(model.annotations.annotations(for: id), to: rawIndex)
+    }
+
+    private func groupTitle(for node: BubbleNode) -> String? {
+        guard let p = node.parentID.flatMap({ model.graph[$0] }), p.kind == .semester || p.kind == .folder else { return nil }
+        return p.title
     }
 
     private func run() async {
         busy = true
         var added = 0, removed = 0
         for id in selected {
-            guard let node = model.graph[id] else { continue }
-            let index: ModuleIndex?
-            if let cached = model.analysis.index(for: id) { index = cached } else { index = await model.indexStore.load(moduleNodeID: id) }
-            guard let rawIndex = index else { continue }
-            // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
-            await model.annotations.load(id)
-            let appliedIndex = AnnotationLogic.apply(model.annotations.annotations(for: id), to: rawIndex)
-            let guide = StudyGuide.make(from: appliedIndex, moduleName: node.title)
+            guard let node = model.graph[id], let appliedIndex = await appliedIndex(id) else { continue }
+            let guide = StudyGuide.make(from: appliedIndex, moduleName: node.title, useAI: model.settings.showAIContent)
             let suggestions = CardQuality.suggestions(from: guide, moduleID: id.uuidString.lowercased())
-            let parentNode = node.parentID.flatMap { model.graph[$0] }
+            let group = groupTitle(for: node)
             let now = model.flashcards.nowMs
             model.flashcards.update { s in
                 var parentID: String?
-                if let p = parentNode, p.kind == .semester || p.kind == .folder {
-                    if let grp = s.decks.first(where: { $0.kind == .group && $0.title == p.title && $0.parentID == nil }) {
+                if let group {
+                    if let grp = s.decks.first(where: { $0.kind == .group && $0.title == group && $0.parentID == nil }) {
                         parentID = grp.id
                     } else {
-                        parentID = s.createDeck(title: p.title, kind: .group, now: now).id
+                        parentID = s.createDeck(title: group, kind: .group, now: now).id
                     }
                 }
                 let r = s.syncModuleDeck(moduleID: id.uuidString.lowercased(), title: node.title, parentID: parentID, suggestions: suggestions, now: now)
@@ -337,6 +400,57 @@ struct GenerateSheet: View {
         }
         busy = false
         onDone("\(added) Karten erzeugt" + (removed > 0 ? ", \(removed) veraltete entfernt" : ""))
+        dismiss()
+    }
+
+    /// Karten mit der lokalen KI: Datei für Datei, Ergebnisse landen sofort im Modul-Stapel (Abbrechen behält das Erzeugte).
+    private func runAI() async {
+        busy = true
+        defer { busy = false; job = nil }
+        let engine = LocalAIEngine(settings: model.settings.localAI)
+        var added = 0, failed = 0
+        var stopError: String?
+        let ids = model.graph.allNodes.filter { selected.contains($0.id) }.map(\.id)
+        var jobs: [(moduleID: UUID, node: BubbleNode, doc: IndexedDocument, url: URL)] = []
+        for id in ids {
+            guard let node = model.graph[id], let index = await appliedIndex(id), let moduleURL = model.resolveURL(for: id) else { continue }
+            for doc in index.documents where doc.kind != .organisational && doc.pageCount > 0 {
+                jobs.append((id, node, doc, moduleURL))
+            }
+        }
+        for (i, j) in jobs.enumerated() {
+            if Task.isCancelled { break }
+            fraction = Double(i) / Double(max(1, jobs.count))
+            status = "\(i + 1) von \(jobs.count): \(LocalAIEngine.title(of: j.doc)) · \(added) Karten bisher"
+            let moduleKey = j.moduleID.uuidString.lowercased()
+            let existing = model.flashcards.store.cards
+                .filter { c in model.flashcards.store.deck(c.deckID)?.moduleID == moduleKey }.map(\.front)
+            let access = SecurityScopedAccess(j.url)
+            do {
+                let cards = try await engine.cards(for: j.doc, fileURL: access.url.appending(path: j.doc.relativePath), moduleTitle: j.node.title,
+                                                   wanted: perFile == 0 ? nil : perFile, focus: focus.isEmpty ? nil : focus, existingFronts: existing)
+                let now = model.flashcards.nowMs
+                let group = groupTitle(for: j.node)
+                model.flashcards.update { s in
+                    let deckID = s.ensureModuleDeck(moduleID: moduleKey, title: j.node.title, groupTitle: group, now: now)
+                    added += s.addAICards(cards, deckID: deckID, moduleID: moduleKey, now: now).added
+                }
+            } catch let e as LocalAIError where e.kind == .cancelled {
+                break
+            } catch let e as LocalAIError where e.kind == .unreachable || e.kind == .model {
+                stopError = e.message
+                break
+            } catch {
+                if Task.isCancelled { break }
+                failed += 1
+            }
+            withExtendedLifetime(access) {}
+        }
+        await engine.client.unload()
+        var text = "\(added) KI-Karten erzeugt"
+        if failed > 0 { text += ", \(failed) Datei(en) übersprungen" }
+        if let stopError { text = "Lokale KI: \(stopError)" + (added > 0 ? " (\(added) Karten erzeugt)" : "") }
+        onDone(text)
         dismiss()
     }
 }

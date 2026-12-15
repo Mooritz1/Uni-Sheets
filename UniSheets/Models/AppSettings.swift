@@ -126,6 +126,8 @@ struct AppSettings: Codable, Sendable, Equatable {
     var localAI = LocalAISettings()
     /// Zuletzt geöffneter Tab der Einstellungen.
     var settingsTab: String?
+    /// Lernnotizen in der KI-Fassung zeigen (sonst nur die eingebaute Analyse).
+    var showAIContent: Bool = true
 
     init() {}
 
@@ -163,5 +165,6 @@ struct AppSettings: Codable, Sendable, Equatable {
             localAI.explanations = useLocalAIIfAvailable
         }
         settingsTab = try? c.decodeIfPresent(String.self, forKey: .settingsTab)
+        showAIContent = (try? c.decodeIfPresent(Bool.self, forKey: .showAIContent)) ?? d.showAIContent
     }
 }

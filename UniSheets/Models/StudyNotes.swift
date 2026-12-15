@@ -130,4 +130,12 @@ struct DocumentNotes: Codable, Sendable, Hashable {
                                      tasks: [], examHints: [])
 
     var bestOverview: String { aiOverview?.isEmpty == false ? aiOverview! : overview }
+
+    /// KI-Begriffe zuerst, danach Begriffe der eingebauten Analyse, die die KI nicht hat (gleicher Begriff = Dublette).
+    static func mergedTerms(ai: [DefinitionEntry]?, base: [DefinitionEntry]) -> [DefinitionEntry] {
+        guard let ai, !ai.isEmpty else { return base }
+        func key(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let known = Set(ai.map { key($0.term) })
+        return ai + base.filter { !known.contains(key($0.term)) }
+    }
 }
