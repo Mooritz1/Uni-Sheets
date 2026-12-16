@@ -80,7 +80,7 @@ jobs:
           xcodegen generate
           xcodebuild -project UniSheets.xcodeproj -scheme UniSheets -configuration Release \
             -derivedDataPath build/DerivedData -destination 'generic/platform=macOS' \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build
       - name: Archive erstellen (zip + dmg)
@@ -129,7 +129,7 @@ jobs:
           if echo "$GENERATED" | grep -q "<!-- downloads -->"; then
             BODY="$GENERATED"
           else
-            BODY="$(printf '<!-- downloads -->\n## Downloads\n\n| System | Datei |\n|---|---|\n| macOS 15+ | `Uni-Sheets-macOS-%s.dmg` / `.zip` |\n| Windows 10/11 (64 Bit) | `Uni-Sheets-Windows-%s-setup.exe` (Installer) oder `-portable.exe` |\n\n> Die Apps sind nicht signiert. macOS: Rechtsklick → Öffnen. Windows: SmartScreen → „Weitere Informationen“ → „Trotzdem ausführen“.\n\n%s\n' "$VERSION" "$VERSION" "$GENERATED")"
+            BODY="$(printf '<!-- downloads -->\n## Downloads\n\n| System | Datei |\n|---|---|\n| macOS 15+ (Apple Silicon) | `Uni-Sheets-macOS-%s.dmg` / `.zip` |\n| Windows 10/11 (64 Bit) | `Uni-Sheets-Windows-%s-setup.exe` (Installer) oder `-portable.exe` |\n\n> Die Apps sind nicht signiert (nur für Apple Silicon / arm64 auf macOS). macOS: Rechtsklick → Öffnen. Windows: SmartScreen → „Weitere Informationen“ → „Trotzdem ausführen“.\n\n%s\n' "$VERSION" "$VERSION" "$GENERATED")"
           fi
           RID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')"
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RID" -f body="$BODY" >/dev/null

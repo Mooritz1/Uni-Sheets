@@ -375,6 +375,11 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-16 – macOS-Build und Release auf Apple Silicon (`arm64`) beschränkt**:
+  - `project.yml`: `ARCHS: arm64` und `"EXCLUDED_ARCHS[sdk=macosx*]": x86_64` in `settings.base` hinterlegt; `UniSheets.xcodeproj` per `xcodegen generate` neu erzeugt (gilt für `Debug` und `Release` beider Targets).
+  - `.github/workflows/release.yml`: `ARCHS="arm64"` statt `ARCHS="arm64 x86_64"` beim Release-`xcodebuild`, Download-Tabelle und Hinweis auf „Apple Silicon / arm64“ präzisiert; `README.md` in der Download-Tabelle entsprechend ergänzt (`macOS 15 oder neuer (Apple Silicon)`).
+  - Verifiziert: `xcodebuild -showBuildSettings` zeigt `ARCHS = arm64` und `EXCLUDED_ARCHS = x86_64`; `xcodebuild build -project UniSheets.xcodeproj -scheme UniSheets -configuration Release -derivedDataPath build/DerivedData CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO` läuft fehlerfrei (`** BUILD SUCCEEDED **`, 0 Swift-Warnungen), `lipo -info` bestätigt reines `arm64`-Binary. **Nicht verifiziert:** CI-Workflow-Lauf auf GitHub Actions (`.github/workflows/release.yml`).
+
 - **2026-12-16 – Swift-6-Concurrency-Fix in PDF-Viewer und Lokale-KI-Einstellungen sowie Test-Ausdrücke vereinfacht (macOS)**:
   - `UniSheets/Views/Module/PDFKitView.swift` (`rebuildAnnotations`): `Set<ObjectIdentifier>` statt lokaler `func touch` mit Closure `{ $0 === page }`; identische Reihenfolge und Objektidentität ohne actor-isolierte Closure-Erfassung von `PDFPage`.
   - `UniSheets/Views/Settings/LocalAISettingsTab.swift` (`RolePicker`): `onChange` als `@MainActor @Sendable (String) -> Void` und im `Binding` als explizite Closure `set: { onChange($0) }` statt direkter Funktionsreferenz `set: onChange` (vermeidet den `@isolated(any)`-Reabstraction-Thunk-IRGen-Crash in Swift 6.3.3 sowie Concurrency-Warnungen).

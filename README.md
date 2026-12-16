@@ -16,7 +16,7 @@ Die fertigen Apps hängen an jedem [GitHub-Release](../../releases) (werden dort
 
 | System | Datei | Installation |
 |---|---|---|
-| macOS 15 oder neuer | `Uni-Sheets-macOS-<Version>.dmg` (oder `.zip`) | App in „Programme“ ziehen. Beim ersten Start Rechtsklick → **Öffnen** |
+| macOS 15 oder neuer (Apple Silicon) | `Uni-Sheets-macOS-<Version>.dmg` (oder `.zip`) | App in „Programme“ ziehen. Beim ersten Start Rechtsklick → **Öffnen** |
 | Windows 10/11 (64 Bit) | `Uni-Sheets-Windows-<Version>-setup.exe` (Installer) oder `…-portable.exe` | Datei starten. Bei der SmartScreen-Warnung „Weitere Informationen“ → **Trotzdem ausführen** |
 
 Die Apps sind **nicht signiert** (kein Entwicklerzertifikat). Das ist für den privaten Gebrauch und zum Weitergeben
