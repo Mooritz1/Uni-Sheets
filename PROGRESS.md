@@ -375,6 +375,11 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-16 – Swift-6-Concurrency-Fix in PDF-Viewer und Lokale-KI-Einstellungen (macOS)**:
+  - `UniSheets/Views/Module/PDFKitView.swift` (`rebuildAnnotations`): `Set<ObjectIdentifier>` statt lokaler `func touch` mit Closure `{ $0 === page }`; identische Reihenfolge und Objektidentität ohne actor-isolierte Closure-Erfassung von `PDFPage`.
+  - `UniSheets/Views/Settings/LocalAISettingsTab.swift` (`RolePicker`): `onChange` auf `@MainActor @Sendable (String) -> Void` umgestellt, damit `Binding(get:set:)` keine non-`Sendable`-Warnung mehr wirft.
+  - Verifiziert: `xcodegen generate` + Release-Build (`xcodebuild -configuration Release`, Swift 6) ohne Fehler und ohne Swift-Warnungen gebaut. **Nicht verifiziert:** Unit-Tests (`xcodebuild test`) und manuelle Prüfung in der App nach dieser Änderung; Kompilierung auf einem älteren Swift-6.0-Compiler (nur lokal unter Xcode/Swift 6.4.4 geprüft).
+
 - **2026-12-15 – Speicher für den Nachtlauf freimachen (Mac + Windows)**: siehe Abschnitt „Lokale KI“ (Punkt „Speicher für den Nachtlauf freimachen“). Optional, standardmäßig aus; Nutzer wählt erlaubte Programme in einer Liste; nur sauberes Beenden; vorher Speicherprüfung; Neustart danach und Protokoll. Aufgebaut auf dem Branch von PR 34 (Nachtlauf als Tiefenanalyse).
   - Verifiziert: Mac alle 237 Tests grün (neu `MemoryReliefTests` 13, inkl. „nichts beendet ohne Not“, Apps mit Rückfrage bleiben offen, 30-min-Grenze, Neustart); Windows `npm run typecheck`, `npm test` (184, neu `tests/memory-relief.test.ts` 17 inkl. „taskkill nie mit /F“), `npm run build`, `e2e/memory-relief.cjs` im echten Electron (Standard aus, Bestätigung, Liste, Protokoll, Speichern). **Nicht verifiziert:** ein echter Nachtlauf mit Beenden und Neustart echter Apps (weder Mac noch Windows), die Windows-Prozessliste/`taskkill`/Neustart unter echtem Windows, die Mac-Oberfläche von Hand (nur gebaut und getestet).
 

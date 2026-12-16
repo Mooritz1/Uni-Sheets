@@ -1070,7 +1070,7 @@ private struct RolePicker: View {
     var sameAsLabel: String?
     var models: [String]
     var recommended: String?
-    var onChange: (String) -> Void
+    var onChange: @MainActor @Sendable (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

@@ -209,17 +209,17 @@ struct PDFKitView: NSViewRepresentable {
 
         private func rebuildAnnotations(_ view: AnnotatingPDFView, data: DocAnnotations) {
             var touched: [PDFPage] = []
-            func touch(_ page: PDFPage) { if !touched.contains(where: { $0 === page }) { touched.append(page) } }
+            var seen: Set<ObjectIdentifier> = []
             for entry in applied {
                 entry.page.removeAnnotation(entry.annotation)
-                touch(entry.page)
+                if seen.insert(ObjectIdentifier(entry.page)).inserted { touched.append(entry.page) }
             }
             applied = []
             if let document = view.document {
                 for item in PDFAnnotationBuilder.build(data, in: document) {
                     item.page.addAnnotation(item.annotation)
                     applied.append(item)
-                    touch(item.page)
+                    if seen.insert(ObjectIdentifier(item.page)).inserted { touched.append(item.page) }
                 }
             }
             appliedData = data
