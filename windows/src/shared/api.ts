@@ -2,6 +2,11 @@ import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, M
 import type { FlashStore } from "../core/cards";
 import type { Handnote, ModuleAnnotations } from "../core/annotations";
 import type { StudyGuide } from "../core/studyguide";
+import type { AIStatus, BenchmarkResult, ClosedApp, LocalAISettings, ModelInfo, ModuleChatFile, RunningApp } from "../core/localai";
+import type { AIActivity, AICardResult } from "../main/ai-service";
+
+export type { AIActivity, AICardResult };
+export interface AIStatusDTO extends AIStatus { capabilities: string[]; totalRAMGB: number; recommended: string; loaded: Record<string, number> }
 
 export interface AppState {
   graph: { nodes: Record<string, BubbleNode>; rootID: string };
@@ -10,7 +15,8 @@ export interface AppState {
   scanning: string[];
   version: string;
   platform: string;
-  overall: { running: boolean; completed: number; total: number };
+  overall: { running: boolean; completed: number; total: number; memoryMB?: number };
+  ai: AIActivity;
 }
 
 export interface ExamCandidateDTO { exam: ExamDate; confidence: number; context: string }
@@ -97,14 +103,51 @@ export interface Api {
   saveCards(s: FlashStore): Promise<void>;
   setFlashcardsEnabled(enabled: boolean): Promise<void>;
   /** Textdatei wählen (Anki-Export, CSV, KI-Antwort) und lesen. */
+  readAnkiPackage(): Promise<{ name: string; cards: import("../core/cards").ImportedCard[]; withMedia: number; skipped: number } | null>;
   readTextFile(title: string): Promise<{ name: string; text: string } | null>;
   saveTextFile(title: string, defaultName: string, content: string, ext: string): Promise<boolean>;
   /** Lesezeichen des Modul-Viewers (`marks.json`, siehe PROGRESS.md › Übergaben); leer, solange keine existieren. */
   getBookmarks(): Promise<unknown[]>;
   // Berichte
   reportProblem(title: string, message: string, stack?: string): Promise<void>;
+  // Lokale KI (optional)
+  /** Server, installierte Modelle, Fähigkeiten des Modells; `override` prüft ungespeicherte Eingaben. */
+  aiStatus(override?: Partial<LocalAISettings>): Promise<AIStatusDTO>;
+  aiTest(): Promise<{ ok: boolean; ms: number; reply?: string; error?: string }>;
+  aiPull(model: string): Promise<{ ok: boolean; error?: string }>;
+  aiCancelPull(): Promise<void>;
+  aiDeleteModel(model: string): Promise<{ ok: boolean; error?: string }>;
+  aiUnloadModel(model: string): Promise<void>;
+  /** Fähigkeiten und Lesbarkeit aller installierten Ollama-Modelle. */
+  aiModelInfos(): Promise<Record<string, ModelInfo>>;
+  /** Modell-Vergleich mit der Probe-Unterlage; Fortschritt kommt über `ai.benchmark` im App-Zustand. */
+  aiBenchmark(models: string[]): Promise<BenchmarkResult[]>;
+  aiCancelBenchmark(): Promise<void>;
+  /** Alle Module (bzw. eines) jetzt mit der KI auswerten; neu = vorhandene KI-Ergebnisse verwerfen. */
+  aiRefine(moduleID: string | null, redo: boolean): Promise<void>;
+  aiStop(): Promise<void>;
+  aiExplain(moduleID: string, topicID: string): Promise<string | null>;
+  aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }): Promise<{ cards: AICardResult[]; errors: string[] }>;
+  aiCancelCards(): Promise<void>;
+  /** Modul-Chat: gespeicherte Chats eines Moduls (Datenordner der App, nicht Modulordner). */
+  chatList(moduleID: string): Promise<{ file: ModuleChatFile; answering: boolean; preparing: boolean }>;
+  /** Frage stellen; die Antwort kommt Stück für Stück über das Ereignis `aiChat`. `chatID` null = neuer Chat. */
+  chatSend(moduleID: string, chatID: string | null, question: string, focus: ChatFocusDTO): Promise<{ chatID: string } | { error: string }>;
+  chatRetry(moduleID: string, chatID: string, focus: ChatFocusDTO): Promise<{ chatID: string } | { error: string }>;
+  chatStop(): Promise<void>;
+  /** `chatID` null = alle Chats des Moduls löschen. */
+  chatDelete(moduleID: string, chatID: string | null): Promise<void>;
+  /** „Merken“: Antwort als belegte Notiz ins Modul-Wissen (`Kontext/…/Modul.md` im Datenordner). */
+  chatRemember(moduleID: string, chatID: string, messageID: string): Promise<{ ok: boolean; error?: string }>;
+  /** Nachtlauf › Speicher freimachen: laufende Programme, die beendet werden dürfen (ohne geschützte), nach Speicher absteigend. */
+  memoryReliefApps(): Promise<RunningApp[]>;
+  /** Gerade beendete Programme und die letzten Protokollzeilen. */
+  memoryReliefStatus(): Promise<{ closed: ClosedApp[]; log: string[]; logPath: string }>;
   openExternal(url: string): Promise<void>;
 }
+
+/** Geöffnete Datei und Seite im Viewer; `onlyFocus` = nur in dieser Datei suchen. */
+export interface ChatFocusDTO { path?: string | null; page?: number | null; onlyFocus?: boolean }
 
 export type AppEvent =
   | { type: "graph"; graph: AppState["graph"] }
@@ -113,7 +156,10 @@ export type AppEvent =
   | { type: "index"; moduleID: string }
   | { type: "scanning"; ids: string[] }
   | { type: "cards" }
-  | { type: "alert"; title: string; message: string };
+  | { type: "alert"; title: string; message: string }
+  | { type: "ai"; activity: AIActivity }
+  | { type: "aiCards"; done: number; total: number; file?: string }
+  | { type: "aiChat"; moduleID: string; file: ModuleChatFile; answering: boolean; status?: string; preparing?: boolean };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiModelInfos", "aiBenchmark", "aiCancelBenchmark", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards", "chatList", "chatSend", "chatRetry", "chatStop", "chatDelete", "chatRemember", "memoryReliefApps", "memoryReliefStatus"];
 export type _Unused = ModuleEvent;

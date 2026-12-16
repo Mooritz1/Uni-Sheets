@@ -11,28 +11,67 @@ import { HandnotePanel } from "./HandnotePanel";
 import { ViewerToolbar } from "./ViewerToolbar";
 import { confirmDialog, promptText, showMenu } from "../ui";
 
-export function KeyPointCard({ doc, topic, onJump }: { doc: IndexedDocument; topic: Topic | null; onJump: (page: number) => void }) {
-  const notes = doc.notes;
-  if (!topic) return (
-    <div className="card glass-card" style={{ height: "100%" }}>
-      <h2>{doc.displayTitle ?? doc.title}</h2><div className="range">{doc.pageCount} Seiten{doc.usedOCR ? " · OCR" : ""}</div>
-      {notes?.aiOverview || notes?.overview ? <p>{notes.aiOverview || notes.overview}</p> : <p className="muted">Keine Zusammenfassung verfügbar.</p>}
-      {!!notes?.importantPoints.length && <><div className="sectionhead">Wichtige Punkte</div>{notes.importantPoints.slice(0, 8).map((p) => <div className="kp" key={p.id}><span>•</span><span>{p.text}</span><button className="jump" onClick={() => onJump(p.pageIndex)}>S. {p.pageIndex + 1}</button></div>)}</>}
-      {!!doc.keywords.length && <><div className="sectionhead">Schlüsselbegriffe</div><div className="chips">{doc.keywords.map((k) => <span key={k} className="chip">{k}</span>)}</div></>}
+/** Umschalter „KI-Fassung | Original“ (global, Einstellung `showAIContent`). Spiegel: `AIContentSwitch` (macOS). */
+export function AIContentSwitch() {
+  const app = useApp();
+  const on = app.settings.showAIContent !== false;
+  return (
+    <div className="seg ai-switch" title="KI-Fassung der lokalen KI oder Original der eingebauten Analyse anzeigen">
+      <button className={on ? "on" : ""} onClick={() => app.updateSettings({ showAIContent: true })}>✦ KI</button>
+      <button className={!on ? "on" : ""} onClick={() => app.updateSettings({ showAIContent: false })}>Original</button>
     </div>
   );
+}
+
+export function KeyPointCard({ moduleID, doc, topic, onJump }: { moduleID: string; doc: IndexedDocument; topic: Topic | null; onJump: (page: number) => void }) {
+  const app = useApp();
+  const notes = doc.notes;
+  const refined = !!notes?.aiRefinedAt;
+  const useAI = refined && app.settings.showAIContent !== false;
+  const ai = app.settings.localAI;
+  const canExplain = ai.provider !== "off" && !!ai.model && ai.explanations;
+  const [explaining, setExplaining] = useState(false);
+  const [explainError, setExplainError] = useState(false);
+  useEffect(() => { setExplaining(false); setExplainError(false); }, [topic?.id]);
+  const source = useAI ? <div className="small muted ai-source">✦ Erstellt mit {notes?.aiModel ?? "lokaler KI"}</div> : null;
+  const header = (title: string, sub: string) => (
+    <div className="card-head"><div><h2>{title}</h2><div className="range">{sub}</div></div>{refined && <AIContentSwitch />}</div>
+  );
+  if (!topic) {
+    const points = useAI && notes?.aiKeyPoints?.length ? notes.aiKeyPoints : notes?.importantPoints ?? [];
+    const overview = useAI ? notes?.aiOverview || notes?.overview : notes?.overview;
+    return (
+      <div className="card glass-card" style={{ height: "100%" }}>
+        {header(doc.displayTitle ?? doc.title, `${doc.pageCount} Seiten${doc.usedOCR ? " · OCR" : ""}`)}
+        {overview ? <p>{overview}</p> : <p className="muted">Keine Zusammenfassung verfügbar.</p>}
+        {source}
+        {useAI && !!notes?.aiExamFocus?.length && <><div className="sectionhead">Klausur-Schwerpunkte</div>{notes.aiExamFocus.map((f, i) => <div className="kp" key={i}><span>★</span><span>{f}</span></div>)}</>}
+        {!!points.length && <><div className="sectionhead">{useAI ? "Stichpunkte" : "Wichtige Punkte"}</div>{points.slice(0, useAI ? 14 : 8).map((p) => <div className="kp" key={p.id}><span>•</span><span>{p.text}</span><button className="jump" onClick={() => onJump(p.pageIndex)}>S. {p.pageIndex + 1}</button></div>)}</>}
+        {useAI && !!notes?.aiTerms?.length && <><div className="sectionhead">Begriffe</div>{notes.aiTerms.slice(0, 12).map((d, i) => <div className="def" key={i}><b>{d.term}</b>: {d.explanation} <button className="jump" onClick={() => onJump(d.pageIndex)}>S. {d.pageIndex + 1}</button></div>)}</>}
+        {!!doc.keywords.length && <><div className="sectionhead">Schlüsselbegriffe</div><div className="chips">{doc.keywords.map((k) => <span key={k} className="chip">{k}</span>)}</div></>}
+      </div>
+    );
+  }
   const end = topic.endPageIndex ?? topic.pageIndex;
   const summary = topic.keyPoints.find((k) => k.kind === "summary");
   const defs = topic.keyPoints.filter((k) => k.kind === "definition");
   const forms = topic.keyPoints.filter((k) => k.kind === "formula");
   const pts = topic.keyPoints.filter((k) => k.kind === "keyPoint");
   const digest = notes?.digests.find((d) => d.topicID === topic.id);
+  const text = useAI ? digest?.aiSummary || summary?.text : summary?.text;
+  const explain = async () => {
+    setExplaining(true); setExplainError(false);
+    const r = await api.aiExplain(moduleID, topic.id);
+    setExplaining(false); if (!r) setExplainError(true);
+  };
   return (
     <div className="card glass-card" style={{ height: "100%" }}>
-      <h2>{topic.title}</h2>
-      <div className="range">{end > topic.pageIndex ? `Seiten ${topic.pageIndex + 1}–${end + 1}` : `Seite ${topic.pageIndex + 1}`}</div>
-      {(digest?.aiSummary || summary) && <p>{digest?.aiSummary || summary!.text}</p>}
-      {topic.aiExplanation && <p>{topic.aiExplanation}</p>}
+      {header(topic.title, end > topic.pageIndex ? `Seiten ${topic.pageIndex + 1}–${end + 1}` : `Seite ${topic.pageIndex + 1}`)}
+      {text && <p>{text}</p>}
+      {useAI && digest?.aiSummary && source}
+      {topic.aiExplanation ? <><div className="sectionhead">Erklärung ✦</div><p>{topic.aiExplanation}</p></>
+        : canExplain && <div className="row-l" style={{ margin: "6px 0" }}><button className="btn small" disabled={explaining} onClick={() => void explain()}>{explaining ? "Erklärt …" : "✦ In eigenen Worten erklären"}</button>
+          {explainError && <span className="small muted">Keine Erklärung möglich. Läuft die lokale KI?</span>}</div>}
       {!!defs.length && <><div className="sectionhead">Definitionen</div>{defs.map((d) => <div className="def" key={d.id}>{d.text} <button className="jump" onClick={() => onJump(d.pageIndex)}>S. {d.pageIndex + 1}</button></div>)}</>}
       {!!forms.length && <><div className="sectionhead">Formeln</div>{forms.map((f) => <div key={f.id}><span className="formula">{f.text}</span> <button className="jump" onClick={() => onJump(f.pageIndex)}>S. {f.pageIndex + 1}</button></div>)}</>}
       {!!pts.length && <><div className="sectionhead">Stichpunkte</div>{pts.map((p) => <div className="kp" key={p.id}><span>•</span><span>{p.text}</span><button className="jump" onClick={() => onJump(p.pageIndex)}>S. {p.pageIndex + 1}</button></div>)}</>}
@@ -47,7 +86,7 @@ type SortMode = "auto" | "lectures" | "topics";
 let lastNavToken = 0; // jeder Sprung aus dem Lesezeichen-Tab wird nur einmal ausgeführt
 export interface DocsNav { path: string; page: number; token: number; handID?: string }
 
-export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { moduleID: string; index: ModuleIndex | null; annotations: AnnotationsHandle; nav?: DocsNav }) {
+export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocus }: { moduleID: string; index: ModuleIndex | null; annotations: AnnotationsHandle; nav?: DocsNav; onFocus?: (path: string | null, page: number) => void }) {
   const app = useApp();
   const ann = annotations;
   // Eigene Titel, ausgeblendete und angelegte Abschnitte – nur in der Anzeige, der Analyse-Index bleibt unberührt.
@@ -76,6 +115,8 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
   const doc = index?.documents.find((d) => d.id === docID) ?? null;
   const topic = doc && topicID ? doc.topics.flatMap(flattenTopic).find((t) => t.id === topicID) ?? null : null;
 
+  // Geöffnete Datei und Seite für den Modul-Chat („Geöffnete Datei“, Fragen zur aktuellen Seite).
+  useEffect(() => { onFocus?.(doc?.relativePath ?? null, page); }, [doc?.relativePath, page]); // eslint-disable-line
   useEffect(() => { if (index && !doc && index.documents.length) setDocID(sections(index)[0]?.documentIDs[0] ?? index.documents[0].id); }, [index]); // eslint-disable-line
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setShowCard((v) => !v); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
   useEffect(() => { app.updateSettings({ moduleShowsKeyPointCard: showCard }); }, [showCard]); // eslint-disable-line
@@ -430,7 +471,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav }: { mo
             {doc && doc.fileType === "image" && <ViewerImage moduleID={moduleID} rel={doc.relativePath} />}
             {doc && (doc.fileType === "docx" || doc.fileType === "pptx") && <div className="empty"><div><div>Diese Datei wird extern geöffnet (Word/PowerPoint).</div><div className="muted small">Themen und Stichpunkte stehen trotzdem links und rechts zur Verfügung.</div><button className="btn primary" onClick={() => void api.openFile(moduleID, doc.relativePath)}>Datei öffnen</button></div></div>}
           </div>
-          {showCard && doc && (<><div className="divider" onPointerDown={dragDivider("card")} /><div style={{ width: `${cardFrac * 100}%`, minWidth: 260, padding: "10px 10px 10px 0" }}><KeyPointCard doc={doc} topic={topic} onJump={(p) => goto(doc.id, p, topicID)} /></div></>)}
+          {showCard && doc && (<><div className="divider" onPointerDown={dragDivider("card")} /><div style={{ width: `${cardFrac * 100}%`, minWidth: 260, padding: "10px 10px 10px 0" }}><KeyPointCard moduleID={moduleID} doc={doc} topic={topic} onJump={(p) => goto(doc.id, p, topicID)} /></div></>)}
           {doc && handID && dAnn.handnotes.length > 0 && (
             <HandnotePanel moduleID={moduleID} doc={dAnn} activeID={handID} setActive={setHandID} onClose={() => setHandID(null)} currentPage={page}
               onRename={handnoteActions.rename} onRelink={handnoteActions.relink} onDelete={handnoteActions.remove} />

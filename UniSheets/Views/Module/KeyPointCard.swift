@@ -62,9 +62,9 @@ private struct TopicSummary: View {
                    pages: KeyPointCardText.pageRange(for: topic))
         TopicStatusPicker(moduleID: moduleID, documentPath: document.relativePath, topicTitle: topic.title)
 
-        if let digest = document.notes?.digests.first(where: { $0.topicID == topic.id }), let ai = digest.aiSummary {
+        if model.settings.showAIContent, let digest = document.notes?.digests.first(where: { $0.topicID == topic.id }), let ai = digest.aiSummary {
             CardSection(title: "Zusammenfassung") {
-                OverviewText(text: ai, isAI: true)
+                OverviewText(text: ai, isAI: true, source: document.notes?.aiModel)
             }
         }
 
@@ -128,7 +128,7 @@ private struct TopicSummary: View {
 
     @ViewBuilder
     private var aiSection: some View {
-        if model.settings.useLocalAIIfAvailable, LocalAIAvailability.isFoundationModelsAvailable {
+        if model.analysis.explanationsAvailable {
             CardSection(title: "Erklärung (lokale KI)") {
                 if let text = aiText ?? topic.aiExplanation {
                     Text(text)

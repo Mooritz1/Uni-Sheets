@@ -13,6 +13,11 @@ struct DocumentNotesView: View {
     @Environment(AppModel.self) private var model
 
     private var notes: DocumentNotes { document.notes ?? .empty }
+    /// KI-Fassung zeigen (global umschaltbar, Standard an). Die eingebaute Analyse bleibt immer erhalten.
+    private var useAI: Bool { model.settings.showAIContent && notes.aiRefinedAt != nil }
+    private var overviewText: String { useAI ? notes.bestOverview : notes.overview }
+    private var keyPoints: [KeyPoint] { useAI ? (notes.aiKeyPoints ?? notes.importantPoints) : notes.importantPoints }
+    private var terms: [DefinitionEntry] { useAI ? DocumentNotes.mergedTerms(ai: notes.aiTerms, base: notes.definitions) : notes.definitions }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {
@@ -21,9 +26,27 @@ struct DocumentNotesView: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
             }
-            if showsOverview, !notes.bestOverview.isEmpty {
+            if notes.aiRefinedAt != nil {
+                AIContentSwitch(source: notes.aiModel)
+            }
+            if showsOverview, !overviewText.isEmpty {
                 CardSection(title: "Überblick") {
-                    OverviewText(text: notes.bestOverview, isAI: notes.aiOverview?.isEmpty == false)
+                    OverviewText(text: overviewText, isAI: useAI && notes.aiOverview?.isEmpty == false, source: notes.aiModel)
+                }
+            }
+            if useAI, let focus = notes.aiExamFocus, !focus.isEmpty {
+                CardSection(title: "Klausur-Schwerpunkte") {
+                    ForEach(Array(focus.enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.xs) {
+                            Image(systemName: "target")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text(line)
+                                .font(.system(size: 13, weight: .medium))
+                                .lineSpacing(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
             }
             if !notes.examHints.isEmpty {
@@ -45,13 +68,13 @@ struct DocumentNotesView: View {
                 CardSection(title: "Themen") {
                     ForEach(notes.digests) { digest in
                         DigestRow(moduleID: moduleID, documentPath: document.relativePath, digest: digest,
-                                  canJump: canJump, onJump: onJump, onSelect: onSelectTopic)
+                                  canJump: canJump, onJump: onJump, onSelect: onSelectTopic, useAI: useAI)
                     }
                 }
             }
-            if !notes.importantPoints.isEmpty {
+            if !keyPoints.isEmpty {
                 CardSection(title: "Wichtige Punkte") {
-                    ForEach(notes.importantPoints) { point in
+                    ForEach(keyPoints) { point in
                         BulletRow(point: point, canJump: canJump, onJump: onJump)
                     }
                 }
@@ -63,9 +86,9 @@ struct DocumentNotesView: View {
                     }
                 }
             }
-            if !notes.definitions.isEmpty {
+            if !terms.isEmpty {
                 CardSection(title: "Begriffe") {
-                    ForEach(notes.definitions) { definition in
+                    ForEach(terms) { definition in
                         DefinitionEntryView(definition: definition, source: nil, canJump: canJump, onJump: onJump)
                     }
                 }
@@ -79,10 +102,40 @@ struct DocumentNotesView: View {
     }
 }
 
-/// Fließtext mit dezenter Herkunftsmarke („Apple Intelligence“), wenn er vom lokalen Modell stammt.
+/// Umschalter „KI-Fassung | Original“ über den Lernnotizen (gilt in der ganzen App).
+struct AIContentSwitch: View {
+    let source: String?
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        HStack(spacing: Theme.Spacing.xs) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(model.settings.showAIContent ? "KI-Fassung\(source.map { " · \($0)" } ?? "")" : "Eingebaute Analyse")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Picker("Fassung", selection: $model.settings.showAIContent) {
+                Text("KI").tag(true)
+                Text("Original").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 120)
+            .help("KI-Fassung: Zusammenfassungen, Stichpunkte und Begriffe der lokalen KI. Original: nur die eingebaute Analyse.")
+        }
+    }
+}
+
+/// Fließtext mit dezenter Herkunftsmarke („Apple Intelligence“, Modellname), wenn er von einer KI stammt.
 struct OverviewText: View {
     let text: String
     let isAI: Bool
+    var source: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -91,7 +144,7 @@ struct OverviewText: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
             if isAI {
-                Label("Formuliert mit Apple Intelligence auf deinem Mac", systemImage: "sparkles")
+                Label("Formuliert mit \(source ?? "Apple Intelligence") auf deinem Mac", systemImage: "sparkles")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
@@ -107,6 +160,7 @@ struct DigestRow: View {
     let canJump: Bool
     var onJump: (Int) -> Void
     var onSelect: ((UUID, Int) -> Void)?
+    var useAI = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -129,7 +183,7 @@ struct DigestRow: View {
                     .buttonStyle(.plain)
                     PageButton(pageIndex: digest.pageIndex, canJump: canJump, onJump: onJump)
                 }
-                Text(digest.aiSummary ?? digest.summary)
+                Text(useAI ? (digest.aiSummary ?? digest.summary) : digest.summary)
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)

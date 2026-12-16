@@ -27,7 +27,7 @@ struct StudyGuideView: View {
     @State private var page: Page = .overview
 
     var body: some View {
-        let guide = StudyGuide.make(from: index, moduleName: moduleTitle)
+        let guide = StudyGuide.make(from: index, moduleName: moduleTitle, useAI: model.settings.showAIContent)
         HStack(spacing: 0) {
             navigation(guide)
                 .frame(width: CGFloat(model.settings.moduleSidebarWidth))
@@ -596,7 +596,7 @@ private struct FlashcardPage: View {
                 }
                 HStack {
                     Button(deck == nil ? "In Lernkarten übernehmen" : "Stapel aktualisieren") { adopt(key: key, suggestions: suggestions) }
-                        .buttonStyle(.borderedProminent).disabled(suggestions.isEmpty)
+                        .buttonStyle(.accentProminent).disabled(suggestions.isEmpty)
                     if deck != nil {
                         Button("Lernkarten öffnen") { openCards() }
                     }

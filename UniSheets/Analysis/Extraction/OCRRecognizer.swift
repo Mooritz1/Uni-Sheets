@@ -30,7 +30,7 @@ struct OCRRecognizer: Sendable {
         request.usesLanguageCorrection = true
         request.recognitionLanguages = languages
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
+        try Self.perform(handler, request)
         let fragments: [Fragment] = (request.results ?? []).compactMap { observation in
             guard let candidate = observation.topCandidates(1).first,
                   candidate.confidence >= minimumConfidence else { return nil }
@@ -38,6 +38,28 @@ struct OCRRecognizer: Sendable {
             return Fragment(text: candidate.string, minX: box.minX, minY: box.minY, maxX: box.maxX, maxY: box.maxY)
         }
         return Self.assembleLines(fragments, imageHeight: Double(cgImage.height), pointsPerPixel: pointsPerPixel)
+    }
+
+    /// Höchstdauer für eine Seite/ein Bild. Vision hing in seltenen Fällen ohne Ende (2026-12-07); danach wird
+    /// die Seite ohne Text übersprungen, statt die ganze Analyse zu blockieren.
+    static let timeout: TimeInterval = 90
+
+    private final class Outcome: @unchecked Sendable { var error: Error? }
+
+    private static func perform(_ handler: VNImageRequestHandler, _ request: VNRequest) throws {
+        let outcome = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) let h = handler
+        nonisolated(unsafe) let r = request
+        DispatchQueue.global(qos: .utility).async {
+            do { try h.perform([r]) } catch { outcome.error = error }
+            done.signal()
+        }
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            request.cancel()
+            throw AnalysisError.unreadable("OCR-Zeitüberschreitung")
+        }
+        if let error = outcome.error { throw error }
     }
 
     func recognize(imageAt url: URL) throws -> [TextLine] {

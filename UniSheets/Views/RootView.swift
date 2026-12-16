@@ -24,6 +24,10 @@ struct RootView: View {
                 .padding(.leading, Theme.Spacing.l)
                 .padding(.top, Theme.Spacing.m)
             WindowSignalGlow()
+            AnalysisStatusPill()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.trailing, Theme.Spacing.l)
+                .padding(.top, Theme.Spacing.m)
         }
         .coordinateSpace(.named(Self.coordinateSpace))
         .onGeometryChange(for: CGSize.self) { $0.size } action: { rootSize = $0 }
@@ -41,7 +45,7 @@ struct RootView: View {
         .modifier(BubbleEditingDialogs())
         .environment(editor)
         .environment(\.themeContext, themeContext)
-        .tint(Theme.accentColor(model.settings.accent))
+        .tint(Theme.controlTint(model.settings.accent))
         .preferredColorScheme(Theme.colorScheme(model.settings.appearance))
         .frame(minWidth: 980, minHeight: 640)
         .alert(model.alert?.title ?? "",
@@ -64,6 +68,7 @@ struct RootView: View {
 
     private var themeContext: ThemeContext {
         ThemeContext(accent: Theme.accentColor(model.settings.accent),
+                     accentIsMonochrome: model.settings.accent == .monochrome,
                      contrast: model.settings.contrast,
                      glowIntensity: model.settings.glowIntensity,
                      reduceMotion: reduceMotion,
@@ -98,13 +103,12 @@ struct RootView: View {
         case .timer:
             TimerOptionsView()
         case .settings:
-            ScrollView {
-                SettingsView()
-                    .frame(maxWidth: 620)
-                    .padding(.top, 80)
-                    .padding(.bottom, Theme.Spacing.xl)
-                    .frame(maxWidth: .infinity)
-            }
+            // Tab-Leiste bleibt stehen, der Inhalt jedes Tabs scrollt selbst.
+            SettingsView()
+                .frame(maxWidth: 660)
+                .padding(.top, 80)
+                .padding(.bottom, Theme.Spacing.m)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .flashcards:
             FlashcardsView()
         case .module:

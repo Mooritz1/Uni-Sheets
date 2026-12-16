@@ -38,6 +38,12 @@ struct ModuleView: View {
     }
     /// Geöffnete Mitschrift neben der PDF.
     @State private var handnoteID: String?
+    /// Modul-Chat mit der lokalen KI (schwebendes Fenster).
+    @State private var chat: ModuleChatController?
+    @State private var chatOpen = false
+    @State private var chatDrag: CGSize = .zero
+    @AppStorage("moduleChatOffsetX") private var chatOffsetX: Double = 0
+    @AppStorage("moduleChatOffsetY") private var chatOffsetY: Double = 0
     private var hasAnalyzedDocuments: Bool { !(index?.documents.isEmpty ?? true) }
 
     private var selectedDocument: IndexedDocument? {
@@ -78,7 +84,9 @@ struct ModuleView: View {
                 .padding(.trailing, Theme.Spacing.l)
                 .padding(.top, Theme.Spacing.m)
         }
+        .overlay(alignment: .topTrailing) { chatOverlay }
         .task(id: node.id) { await load() }
+        .onChange(of: node.id) { _, _ in chatOpen = false; chat = nil }
         .onChange(of: index?.documents.map(\.id)) { _, _ in ensureSelection() }
     }
 
@@ -129,6 +137,43 @@ struct ModuleView: View {
     static func clampSidebar(_ width: Double) -> Double { min(440, max(220, width)) }
     static func clampCard(_ fraction: Double) -> Double { min(0.65, max(0.25, fraction)) }
 
+    // MARK: Modul-Chat
+
+    private func toggleChat() {
+        if chat == nil || chat?.moduleID != node.id { chat = ModuleChatController(moduleID: node.id, model: model) }
+        withAnimation(theme.reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85)) { chatOpen.toggle() }
+    }
+
+    @ViewBuilder
+    private var chatOverlay: some View {
+        if chatOpen, let chat {
+            GeometryReader { geo in
+                let size = CGSize(width: 400, height: 540)
+                let maxX = max(0, geo.size.width - size.width - 32)
+                let maxY = max(0, geo.size.height - size.height - 120)
+                // Versatz von der Startposition oben rechts (unter dem Header), auf das Fenster begrenzt.
+                let x = min(0, max(-maxX, chatOffsetX + chatDrag.width))
+                let y = min(maxY, max(0, chatOffsetY + chatDrag.height))
+                ModuleChatPanel(chat: chat, index: index,
+                                focusPath: pane == .documents ? selectedPath : nil,
+                                focusPage: pane == .documents ? currentPage : nil,
+                                onOpenSource: { openFromBookmarks(path: $0.documentPath, page: $0.page, handnoteID: nil) },
+                                onClose: { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { chatOpen = false } },
+                                onDrag: { chatDrag = $0 },
+                                onDragEnd: {
+                                    chatOffsetX = min(0, max(-maxX, chatOffsetX + chatDrag.width))
+                                    chatOffsetY = min(maxY, max(0, chatOffsetY + chatDrag.height))
+                                    chatDrag = .zero
+                                })
+                .offset(x: x, y: y)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.trailing, Theme.Spacing.l)
+                .padding(.top, 112)
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+        }
+    }
+
     // MARK: Header
 
     private var header: some View {
@@ -148,6 +193,9 @@ struct ModuleView: View {
                 Spacer(minLength: Theme.Spacing.s)
                 PaneSwitch(pane: $pane, showsStudyGuide: hasAnalyzedDocuments,
                            refinement: model.analysis.refinement[node.id])
+                if ModuleChatController.isAvailable(model.settings.localAI), hasAnalyzedDocuments {
+                    ChatToggle(isOn: chatOpen) { toggleChat() }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -564,6 +612,27 @@ private struct PaneSwitch: View {
         .buttonStyle(.plain)
         .keyboardShortcut(key, modifiers: [.command])
         .help("\(title) (⌘\(String(key.character)))")
+    }
+}
+
+/// Symbol neben „Unterlagen | Lernzettel | …“: öffnet den Modul-Chat mit der lokalen KI.
+private struct ChatToggle: View {
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("KI fragen", systemImage: isOn ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
+                .labelStyle(.iconOnly)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isOn ? .primary : .secondary)
+                .frame(width: 32, height: 28)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassCapsule()
+        .keyboardShortcut("j", modifiers: [.command])
+        .help("KI zu diesem Modul fragen (⌘J)")
     }
 }
 

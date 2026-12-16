@@ -38,9 +38,91 @@ an Kommilitonen in Ordnung, die Warnungen beim ersten Start sind normal.
 4. **Vorbereiten.** Im Tab **Lernzettel** findest du Überblick, Formelsammlung, Begriffe, Klausur-Schwerpunkte,
    Übungen und Lernkarten. Im Tab **Planung** trägst du Vorleistungen, Abgaben und Notizen ein.
 5. **Fokussieren.** Der Learning Timer läuft oben rechts mit deiner Lern- und Pausenzeit und gibt ein Signal.
+6. **Optional: lokale KI.** Einstellungen › **Lokale KI** führt in drei Schritten durch die Einrichtung (siehe unten).
+   Danach entstehen im Hintergrund deutlich bessere Zusammenfassungen, Stichpunkte, Begriffe, Klausur-Schwerpunkte und Lernkarten.
 
 Neue Dateien in den verknüpften Ordnern werden automatisch erkannt und im Hintergrund ergänzt.
 Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nicht bei „Alle Dateien analysieren“).
+
+## Lokale KI einrichten (optional)
+
+Uni-Sheets funktioniert ohne KI vollständig. Mit einem kleinen KI-Modell auf deinem Rechner werden die Lernnotizen und Karten
+deutlich besser, auch bei Scans, Fotos, Tafelbildern, Diagrammen und Formeln. Alles bleibt auf deinem Rechner.
+
+1. **Ollama installieren und öffnen.** Kostenlos unter [ollama.com/download](https://ollama.com/download)
+   (macOS alternativ `brew install --cask ollama-app`, Windows `winget install Ollama.Ollama`). Ollama sitzt danach als Lama-Symbol
+   in der Menüleiste bzw. im Infobereich; dort siehst du, ob es läuft, und kannst es beenden. Wer lieber eine grafische Oberfläche
+   für Modelle möchte, nimmt [LM Studio](https://lmstudio.ai) (in Uni-Sheets „LM Studio / OpenAI-kompatibel“ wählen).
+2. **Modell wählen.** Uni-Sheets empfiehlt passend zu deinem Arbeitsspeicher ein Modell mit Bildverständnis:
+   Qwen 3.5 · 2B (ab 8 GB), **Qwen 3.5 · 4B (ab 16 GB, empfohlen)**, Qwen 3.5 · 9B (ab 24 GB, beste Qualität), Gemma 4 · E4B.
+   Welches Modell auf deinen Rechner passt, zeigt [canirun.ai](https://www.canirun.ai); weitere Modelle mit Bildverständnis
+   findest du bei [Ollama](https://ollama.com/search?c=vision).
+3. **Herunterladen und testen.** Ein Klick lädt das Modell (mit Fortschritt) und ein kurzer Probelauf misst die Antwortzeit.
+
+Danach wertet Uni-Sheets im Hintergrund Datei für Datei aus (das geöffnete Modul zuerst); den Fortschritt zeigt die Pille
+oben rechts. Unter **Modelle verwalten** lädst, wechselst, gibst frei (Arbeitsspeicher) und löschst du Modelle, ganz ohne Terminal.
+Mit dem Schalter **KI / Original** siehst du jederzeit die Fassung der eingebauten Analyse.
+
+**Welches Modell ist das beste für mich?** Unter **Bestes Modell finden** gibt Uni-Sheets jedem installierten Modell dieselbe
+Probe-Unterlage (Text und eine Folie mit Schaltplan, deren Inhalt nur im Bild steht) und bewertet Aufbau, Inhalt, exakte Formeln,
+Bildverständnis und Tempo auf deinem Rechner. Die Liste unter **Modelle verwalten** schätzt jedes Modell zusätzlich ein
+(gut geeignet, eingeschränkt, nicht nutzbar) und sagt, warum, z. B. „sehr klein“, „ungepackt (BF16)“ oder „lässt sich nicht laden“.
+Unter **Feinabstimmung** wählst du Schnell, Ausgewogen (empfohlen), Gründlich oder eigene Werte (Kontextlänge, Bildauflösung,
+Bilder je Anfrage, Nachdenken). In Ollama selbst musst du nichts umstellen: Uni-Sheets schickt Kontextlänge, Speicherzeit und
+Nachdenken bei jeder Anfrage mit. „Expose Ollama to the network“ bleibt am besten aus.
+
+**Bilder und Diagramme in PDFs:** Seiten mit Abbildungen, Diagrammen, Schaltplänen, Tabellen als Grafik oder Scans erkennt
+Uni-Sheets von selbst und gibt sie als Seitenbild an das Modell (sofern es Bilder versteht). So landen auch Inhalte, die nicht als
+Text in der PDF stehen, in Zusammenfassung, Stichpunkten, Erklärungen und Karten. Logos und Folienhintergründe zählen nicht mit.
+
+**Fragen an deine Unterlagen (Modul-Chat):** Ist die lokale KI eingerichtet, erscheint im Modul rechts neben
+„Unterlagen | Lernzettel | Lesezeichen | Planung“ ein Sprechblasen-Symbol (⌘J bzw. Strg+J). Es öffnet ein schwebendes Fenster über
+dem Dokument, das du am Kopf frei verschieben kannst. Die KI antwortet aus den Unterlagen des Moduls und nennt die Stellen;
+ein Klick auf eine Quelle öffnet die Seite. Mit „Geöffnete Datei“ fragst du nur zur gerade offenen Datei, Fragen wie „Was bedeutet
+diese Formel?“ beziehen sich auf die angezeigte Seite. Steht etwas nicht in den Unterlagen, sagt die KI das und kennzeichnet
+Allgemeinwissen. Den Text dafür legt die Analyse schon beim Einlesen an; Module, die vorher analysiert wurden, holt Uni-Sheets im Hintergrund
+nach. Bei gescannten Seiten helfen die erkannten Themen und Stichpunkte, dazu der Überblick jeder Datei. Chats bleiben je Modul gespeichert, und zwar nur im
+Uni-Sheets-Datenordner (`Chats/`), nie im Modulordner.
+
+**Modul-Wissen:** Je Modul kann es eine Datei `Kontext/…/Modul.md` im Uni-Sheets-Datenordner geben (Eckdaten, Klausur, Aufbau,
+Begriffe, Formeln, Kurzbeschreibung, Notizen). Der Modul-Chat liest sie als Überblick mit. Unter jeder Antwort legt **Merken**
+die Antwort als belegte Notiz ab (`- Aussage (Datei, S. n; Modell, Datum)`); fehlt die Datei, legt Uni-Sheets sie an. Der
+Nachtlauf schreibt die Kurzbeschreibung (nur solange sie ein Entwurf oder KI-Text ist, nie deinen eigenen Text) und ergänzt
+neue, belegte Notizen. Er ändert nur die Abschnitte zwischen `<!-- keep:… -->`; Verwaltungsordner wie Bescheinigungen bleiben
+unberührt. Der Kontext-Ordner gehört zu deinen Daten und kommt nie ins Repository.
+
+**Modelle je Aufgabe:** Unter **Modelle je Aufgabe** wählst du getrennt, welches Modell tagsüber neue Dateien auswertet (schnell),
+welches im **Nachtlauf** arbeitet (gründlich, z. B. ein größeres Modell) und welches im **Chat** antwortet. Auf Wunsch verbessert
+der Nachtlauf Dateien, die tagsüber ein anderes Modell ausgewertet hat. Modelle, die du im Terminal installierst
+(`ollama pull …`), erscheinen nach wenigen Sekunden von selbst, mit dem Hinweis „Neu installiert“ und „Jetzt testen“.
+Der Vergleich unter **Bestes Modell finden** prüft neben Aufbau, Inhalt, Formeln, Bild und Tempo auch Antworten mit Quellen,
+Ehrlichkeit bei fehlendem Stoff, ausführliche Lernkarten wie im Nachtlauf und ob das Modell Organisatorisches (Sprechstunde,
+Raum, Anmeldung) weglässt. Er zeigt eine Qualität von 0 bis 100, schätzt, wie viele Dateien das Modell nachts je Stunde schafft,
+und empfiehlt je Aufgabe ein Modell („Alle übernehmen“). Die Ergebnisse bleiben gespeichert; „Nur neue testen“ prüft nur
+dazugekommene Modelle und solche mit älterem Test. Unter dem Nachtmodell schlägt Uni-Sheets ein größeres Modell vor, das zum
+Arbeitsspeicher passt (z. B. Qwen 3.5 · 9B, ab 32 GB Qwen 3.5 · 27B); geladen wird es erst auf Klick.
+
+**Nachts auswerten lassen:** Unter **Geplanter Durchlauf** legst du einen Zeitraum fest, z. B. 01:00 bis 07:00. Dann wertet die KI
+in dieser Zeit alle offenen Dateien aus. Optional nur in diesem Zeitraum (tagsüber bleibt der Rechner frei), gründlicher als
+tagsüber, mit wach gehaltenem Rechner, und einmalig „alles neu auswerten“ (z. B. nach einem Modellwechsel). Mit **Tiefenanalyse**
+wertet das Nachtmodell jede Datei einmal ausführlich aus (längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne
+Organisatorisches, Gliederungsfolien und Wiederholungen). **Ausführliche Lernkarten vorbereiten** legt je Datei Karten mit
+erklärenden Antworten bereit; „Karten erzeugen › Lokale KI“ übernimmt sie dann ohne Wartezeit, in deine Stapel kommen sie erst dort.
+**Modul-Wissen verbessern** pflegt nach jedem Modul dessen `Modul.md` (siehe oben). Uni-Sheets muss dafür
+laufen (das Fenster darf zu sein; unter Windows bleibt die App dann im Infobereich) und der Rechner eingeschaltet, am besten am
+Netzteil. Aus dem Ruhezustand aufwecken kann die App ihn nicht. Außerhalb des Zeitraums startet „Jetzt trotzdem auswerten“ sofort.
+
+**Speicher für den Nachtlauf freimachen (optional, standardmäßig aus):** Ein großes Nachtmodell braucht oft mehr freien
+Arbeitsspeicher, als tagsüber übrig ist. Unter **Speicher für den Nachtlauf** (erscheint, sobald der Durchlauf geplant und
+Ollama gewählt ist) schaltest du ein, dass Uni-Sheets zu Beginn des Durchlaufs Programme mit hohem Speicherverbrauch beenden
+darf, solange die KI auswertet. Du wählst in einer Liste der laufenden Programme (mit ihrem Speicherverbrauch) selbst, was
+beendet werden darf; standardmäßig ist nichts erlaubt. Systemprogramme, Uni-Sheets, Ollama und LM Studio erscheinen nie in der
+Liste. Uni-Sheets prüft zuerst, ob für das Nachtmodell genug Speicher frei ist (Modellgröße plus Reserve), und greift nur ein,
+wenn das nicht reicht und das Beenden der erlaubten Programme auch wirklich genug freimacht. Es beendet nur sauber (wie ⌘Q
+bzw. Fenster schließen), nie mit Gewalt, und nur, wenn du seit zehn Minuten nichts bedient hast; Programme mit ungespeicherten
+Änderungen fragen nach, bleiben offen und werden übersprungen. Optional entlädt es vorher andere geladene Ollama-Modelle und
+startet beendete Programme am Ende (Zeitraum vorbei oder alles ausgewertet) wieder. Jeder Schritt steht im Protokoll (in den
+Einstellungen und als Datei `Logs/Nachtlauf-Speicher.log` im Datenordner).
 
 ## Funktionen (macOS und Windows)
 
@@ -66,16 +148,20 @@ Bereits analysierte, unveränderte Dateien werden nicht erneut gelesen (auch nic
 | **Klausurtermin** | Im Modul-Header editierbar, automatische Erkennung aus PDF oder Bild (Prüfungsplan, Screenshot, auch per Drag & Drop; Pläne im Semesterordner neben dem Modul werden gefunden, auch Tabellen mit zerfallenen Zellen), Countdown, Export in den Kalender (macOS: Apple Kalender, Windows: `.ics`-Datei) |
 | **Formelsammlung als Datei** | Im Lernzettel „Formelsammlung im Modulordner ablegen“ schreibt `Formelsammlung <Modul>.md` direkt in den Modulordner (nur auf Knopfdruck, wird bei erneutem Klick überschrieben, die Analyse ignoriert `.md`-Dateien) |
 | **Struktur von null & Organisieren** | Rechtsklick › „Organisieren / Struktur anlegen …“: grober Entwurf als eingerückte Liste wird zu echten Ordnern + Bubbles (Reihenfolge wie geschrieben, „(Semester)/(Modul)/(Ordner)“ am Zeilenende optional), Baum mit Art (Ordner/Semester/Modul), Start-Canvas-Sichtbarkeit und Ein-/Ausblenden, „+ Ordner“ und „Dateien einspielen …“ (kopiert, überschreibt nie). Module mit Dateien aus mehreren Semester-Ordnern werden automatisch nach Semester getrennt (abschaltbar) |
+| **Dateiendungen ausblenden** | Einstellung (Standard an): Bubbles zeigen „Skript“ statt „Skript.pdf“. Nur Anzeige, Dateien bleiben unberührt, umbenannte Bubbles bleiben wie sie sind |
+| **Anki-Paket importieren** | Lernkarten › Importieren › „Anki-Paket (.apkg) wählen …“: Texte, Tags und Lückentext werden übernommen, Bilder/Ton erscheinen als Platzhalter (Export in Anki mit „ältere Versionen unterstützen“) |
+| **Analyse-Anzeige & OCR-Schutz** | Solange die Analyse läuft, zeigt eine Pille oben rechts Fortschritt und Speicherbedarf der App (ab 4 GB orange); OCR bricht nach 90 s je Seite ab, statt zu hängen |
 | **Planung** | Modul-Notizen, freie Termine (Vorleistung, Praktikum, Abgabe …) mit Datum, Uhrzeit, Ort und Notiz, Terminordner mit Dateizuordnung (verschieben bzw. kopieren, mit „Rückgängig“) |
 | **Lernzettel** | Kapitel mit Kurzfassungen, Formelsammlung, Begriffe, Klausur-Schwerpunkte, Übungen mit Aufgaben-Gliederung, Klausurhinweise, Inhaltsverzeichnis, Fortschritt je Thema, Markdown-Export |
 | **Lernkarten** | Wie Anki: Stapel und Gruppen (z. B. je Semester) mit eigenem Titel, Wiederholung nach dem Anki-Verfahren (Nochmal/Schwer/Gut/Leicht mit Intervallvorschau, Lernschritte, Tageslimits, Rückgängig), einfache, beidseitige und Lückentext-Karten, Karten-Browser mit Suche, Statistik, Import von Anki-Text/CSV, Export, Erinnerungen je Stapel oder Gruppe (Windows: die App bleibt beim Schließen im Infobereich/Tray, solange eine Erinnerung eingeschaltet ist; „Beenden“ im Tray-Menü beendet sie), Lesezeichen-Tab, Karten automatisch aus deinen Unterlagen (nur sinnvolle Begriffe und benannte Formeln) oder per KI (kleine Schaltfläche ✦: Prompt kopieren, Antwort importieren). Lernkarten-Bubble per Rechtsklick auf dem Start-Canvas |
 | **Learning Timer** | Frei wählbare Lern- und Pausenzeit, optional lange Pause, Signal visuell (Fenster hellt auf), akustisch oder audiovisuell, kompakte Anzeige mit Pause/Play/Skip |
-| **Einstellungen** | Hell/Dunkel/System, Akzentfarbe, Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
+| **Lokale KI (optional)** | Ollama oder LM Studio mit einem kleinen Modell auf dem eigenen Rechner (empfohlen Qwen 3.5 · 4B). Einrichtung in 3 Schritten mit Anleitung, Modellempfehlung nach Arbeitsspeicher, Link zu [canirun.ai](https://www.canirun.ai), Download mit Fortschritt und Probelauf. Im Hintergrund nach der eingebauten Analyse: Kurzfassungen, Stichpunkte, Fachbegriffe, Klausur-Schwerpunkte und Überblick je Datei, Seitenbilder für Scans, Fotos, Diagramme und Formeln. Lernkarten „Lokale KI ✦“ im Dialog „Karten erzeugen“ (ohne Doppelte), „In eigenen Worten erklären“ in der Stichpunkt-Karte, **Modul-Chat** (schwebendes, verschiebbares Fenster, Antworten mit Quellen und Sprung zur Seite, Chats je Modul lokal im Datenordner), Schalter KI/Original, Modellverwaltung (laden, wechseln, Arbeitsspeicher freigeben, löschen) mit Einschätzung je Modell, „Bestes Modell finden“ (Qualität, Antworten mit Quellen, Ehrlichkeit, ausführliche Lernkarten, nichts Überflüssiges, Tempo, Ladezeit und Dateien je Stunde nachts), **Modul-Wissen** (`Kontext/…/Modul.md` im Datenordner: Chat liest es, „Merken“ legt belegte Notizen ab, der Nachtlauf verbessert es), **Modelle je Aufgabe** (tagsüber, nachts, Chat; per Terminal installierte Modelle erscheinen von selbst), Feinabstimmung (Schnell/Ausgewogen/Gründlich/Eigene), Hinweise zu den Ollama-Einstellungen, **geplanter Durchlauf** (z. B. nachts von 01:00 bis 07:00, wahlweise nur dann, gründlich, Tiefenanalyse, vorbereitete ausführliche Lernkarten, Modul-Wissen verbessern, Rechner wach halten, einmal alles neu, **Speicherverbraucher im Nachtlauf beenden**: nur auf Wunsch, nur erlaubte Programme, sauber, mit Prüfung des freien Speichers, Neustart danach und Protokoll). Seiten mit Abbildungen, Diagrammen und Scans werden erkannt und als Bild ausgewertet. Unterlagen verlassen den Rechner nicht |
+| **Einstellungen** | In Tabs: Allgemein, Darstellung, Lokale KI, Daten, Datenschutz. Hell/Dunkel/System, Akzentfarbe (hervorgehobene Schaltflächen bleiben in jeder Farbe und in Hell wie Dunkel lesbar), Kontrast, Glow-Intensität, Startbildschirm, Bewegung reduzieren, Live-Sync, Analyse aller Dateien, Uni-Ordner trennen, App zurücksetzen |
 | **Übertragen** | Einstellungen › „Übertragen“: kompakte `.unisheets`-Datei mit Aufbau, Lernstand, Planung, Klausurterminen und Einstellungen, in beide Richtungen zwischen macOS und Windows. Beim Import wählst du die passenden Ordner auf dem neuen Rechner, vorher wird eine Sicherung angelegt. Ohne Pfade und ohne Dateiinhalte, Analysen werden neu erzeugt ([Format](docs/transfer-format.md)) |
 | **Fenster (macOS)** | Das Schließen des Fensters beendet die App nicht (Beenden mit ⌘Q, Dock-Klick öffnet das Fenster wieder). Windows beendet sich beim Schließen, wie dort üblich |
 | **Vorschläge** | Einstellungen › „Verbesserung vorschlagen“ öffnet das GitHub-Formular. Vorschläge werden vor jedem Release durchgesehen und fließen in die nächsten Builds ein (siehe unten) |
 | **Fehlerberichte** | Bei Fehlern fragt die App, ob ein **anonymer** Bericht erstellt werden soll (ohne Pfade, Dateinamen, Modulnamen, E-Mail-Adressen). Er öffnet sich als vorbefülltes GitHub-Ticket oder wird als Datei gespeichert. Es wird nie automatisch etwas gesendet |
-| **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optionale Feinpolitur durch Apples lokales Modell (FoundationModels), Export direkt in den Apple Kalender |
+| **Nur macOS** | Liquid-Glass-Oberflächen (macOS 26), optional Apple Intelligence (FoundationModels) als einfache KI ohne Zusatzprogramm, Export direkt in den Apple Kalender |
 
 ## Datenschutz
 
@@ -83,6 +169,9 @@ Alle Nutzerdaten (Bubble-Graph, Verknüpfungen, Analyse-Indizes, Lernfortschritt
 
 - macOS: `~/Library/Application Support/UniSheets/`
 - Windows: `%APPDATA%\UniSheets\`
+
+Die optionale lokale KI spricht nur mit Ollama oder LM Studio auf demselben Rechner (`127.0.0.1`). Deine Unterlagen werden
+nicht hochgeladen; nur das Modell selbst wird einmalig aus dem Internet geladen.
 
 Uni-Sheets liest deine Uni-Ordner und verändert dort nur etwas, wenn du es selbst auslöst
 (zum Beispiel Dateien einem Termin zuordnen, mit „Rückgängig“). Das Repository enthält keine Nutzerdaten;

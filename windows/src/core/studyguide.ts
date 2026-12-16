@@ -25,7 +25,9 @@ const list = (items: string[]) => (items.length <= 1 ? items[0] ?? "" : items.sl
 const isLectureLike = (k: DocumentKind | undefined) => k === "lecture" || k === "script" || k === "other" || k === undefined;
 const nat = (a: string, b: string) => a.localeCompare(b, "de", { numeric: true, sensitivity: "base" });
 
-export function makeStudyGuide(index: ModuleIndex, moduleName: string): StudyGuide {
+/** `useAI`: KI-Fassung (Überblick, Kurzfassungen, Stichpunkte, Begriffe, Schwerpunkte) statt Original, wo vorhanden. Spiegel: `StudyGuide.make(from:moduleName:useAI:)`. */
+export function makeStudyGuide(index: ModuleIndex, moduleName: string, useAI = true): StudyGuide {
+  const ai = (d: IndexedDocument) => useAI && !!d.notes?.aiRefinedAt;
   const secs = sections(index);
   const byID = new Map(index.documents.map((d) => [d.id, d]));
   const ref = (d: IndexedDocument): DocumentRef => ({ id: d.id, relativePath: d.relativePath, title: labeledTitle(d), kind: d.kind ?? "other", fileType: d.fileType });
@@ -35,20 +37,25 @@ export function makeStudyGuide(index: ModuleIndex, moduleName: string): StudyGui
     const docs = s.documentIDs.map((i) => byID.get(i)).filter((d): d is IndexedDocument => !!d);
     docs.forEach((d) => chapterOf.set(d.id, s.number !== null ? `VL ${s.number}: ${s.title}` : s.title));
     chapters.push({ id: s.id, number: s.number, title: s.title, kind: s.kind, documents: docs.map((d) => ({
-      ref: ref(d), overview: d.notes?.aiOverview || d.notes?.overview || "", digests: d.notes?.digests ?? [], importantPoints: d.notes?.importantPoints ?? [], topics: d.topics, pageCount: d.pageCount })) });
+      ref: ref(d), overview: (ai(d) ? d.notes?.aiOverview : undefined) || d.notes?.overview || "",
+      digests: (d.notes?.digests ?? []).map((g) => (ai(d) || !g.aiSummary ? g : { ...g, aiSummary: undefined })),
+      importantPoints: (ai(d) && d.notes?.aiKeyPoints?.length ? d.notes.aiKeyPoints : d.notes?.importantPoints) ?? [], topics: d.topics, pageCount: d.pageCount })) });
   }
   const ordered = secs.flatMap((s) => s.documentIDs.map((i) => byID.get(i)).filter((d): d is IndexedDocument => !!d));
   const formulas: FormulaItem[] = [];
   const seenF = new Set<string>();
   for (const d of ordered) for (const f of d.notes?.formulas ?? []) { const k = formulaKey(f.expression); if (!seenF.has(k)) { seenF.add(k); formulas.push({ formula: f, document: ref(d), chapterTitle: chapterOf.get(d.id) ?? "" }); } }
   const gl = new Map<string, GlossaryItem>();
-  for (const d of ordered) for (const def of d.notes?.definitions ?? []) {
+  for (const d of ordered) for (const def of [...(ai(d) ? d.notes?.aiTerms ?? [] : []), ...(d.notes?.definitions ?? [])]) {
     if (isNoiseTerm(def.term)) continue; // alte Indizes können „Abb. 1“ & Co. noch enthalten
     const k = normalize(def.term), ex = gl.get(k);
     if (ex) ex.alsoIn += 1; else gl.set(k, { definition: def, document: ref(d), alsoIn: 0 });
   }
   const glossary = [...gl.values()].sort((a, b) => nat(a.definition.term, b.definition.term));
-  const hints = ordered.flatMap((d) => (d.notes?.examHints ?? []).map((p) => ({ point: p, document: ref(d) })));
+  const hints = ordered.flatMap((d) => [
+    ...(ai(d) ? (d.notes?.aiExamFocus ?? []).map((text, i): KeyPoint => ({ id: `${d.id}-ai-${i}`, text, kind: "keyPoint", pageIndex: 0, score: 1 })) : []),
+    ...(d.notes?.examHints ?? []),
+  ].map((p) => ({ point: p, document: ref(d) })));
   const focus = focusTopics(ordered, hints.map((h) => h.point.text));
   const practice = practiceSheets(ordered, chapterOf, ref);
   const flashcards = makeFlashcards(glossary, formulas);

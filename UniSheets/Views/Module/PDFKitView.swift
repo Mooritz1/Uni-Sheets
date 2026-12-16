@@ -387,7 +387,7 @@ private struct CommentEditorView: View {
                 Spacer()
                 Button("Speichern") { close() }
                     .keyboardShortcut(.return, modifiers: [.command])
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.accentProminent)
                     .controlSize(.small)
             }
             .controlSize(.small)

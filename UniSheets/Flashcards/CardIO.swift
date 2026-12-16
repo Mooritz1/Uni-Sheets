@@ -45,7 +45,7 @@ enum CardIO {
         return out
     }
 
-    private static func cleanHTML(_ s: String) -> String {
+    static func cleanHTML(_ s: String) -> String {
         var t = s
         t = t.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
         t = t.replacingOccurrences(of: #"</(div|p)>"#, with: "\n", options: [.regularExpression, .caseInsensitive])

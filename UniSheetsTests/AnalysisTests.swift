@@ -287,8 +287,8 @@ struct ModuleAnalysisTests {
     /// unveränderte Dateien trotzdem nicht erneut analysiert werden.
     @Test(arguments: [0.0, 0.25, 0.75])
     func reloadedIndexIsNotReanalyzed(_ fraction: Double) async throws {
-        let module = try TestDocuments.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: module) }
+        let module = try TestDocuments.moduleDirectory()
+        defer { TestDocuments.removeModuleDirectory(module) }
         let file = module.appending(path: "VL1.pdf")
         try TestDocuments.writePDF(to: file, pages: [[TestDocuments.Line(text: "Regelkreis", size: 26, bold: true)]])
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_760_000_000 + fraction)],
@@ -308,8 +308,8 @@ struct ModuleAnalysisTests {
     }
 
     @Test func incrementalModuleAnalysis() async throws {
-        let module = try TestDocuments.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: module) }
+        let module = try TestDocuments.moduleDirectory()
+        defer { TestDocuments.removeModuleDirectory(module) }
         let year = TestDocuments.nextYear
         typealias L = TestDocuments.Line
         try TestDocuments.writePDF(to: module.appending(path: "VL1 Einführung.pdf"), pages: [
@@ -376,8 +376,8 @@ struct ModuleAnalysisTests {
     }
 
     @Test func userDefinedModeIsKept() async throws {
-        let module = try TestDocuments.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: module) }
+        let module = try TestDocuments.moduleDirectory()
+        defer { TestDocuments.removeModuleDirectory(module) }
         for name in ["VL1.pdf", "VL2.pdf"] {
             try TestDocuments.writePDF(to: module.appending(path: name), pages: [[TestDocuments.Line(text: "Inhalt der Vorlesung zur Regelung von Systemen.", size: 14)]])
         }

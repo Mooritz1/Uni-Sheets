@@ -35,6 +35,16 @@ final class AppModel {
             timer.apply(settings.timer)
             scheduleSave(.settings)
             if settings.liveSyncEnabled != oldValue.liveSyncEnabled { restartWatchers() }
+            if settings.hideFileExtensions != oldValue.hideFileExtensions { applyExtensionSetting() }
+            let ai = settings.localAI, old = oldValue.localAI
+            if ai.provider != old.provider || ai.model != old.model || ai.notes != old.notes || ai.vision != old.vision {
+                analysis.scheduleAllRefinements()
+            }
+            if ai.schedule != old.schedule {
+                scheduler?.tick()
+                // „Nur im Zeitraum“ wieder aus: offene Dateien gleich weiter auswerten.
+                if old.schedule.onlyInWindow && !(ai.schedule.enabled && ai.schedule.onlyInWindow) { analysis.scheduleAllRefinements() }
+            }
         }
     }
 
@@ -55,6 +65,10 @@ final class AppModel {
     let timer: LearningTimer
     /// Offline-Analyse aller Module (Phase 2). Views lesen Indizes und Status hieraus.
     let analysis: AnalysisCoordinator
+    /// Geplanter KI-Durchlauf (z. B. nachts).
+    @ObservationIgnored private var scheduler: AIScheduler?
+    /// Speicher-Freimachen für den Nachtlauf (Protokoll und beendete Apps), erst nach `load()` vorhanden.
+    var memoryRelief: MemoryReliefRunner? { scheduler?.relief }
     /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
     let study: StudyController
     /// Eigene Titel, Lesezeichen, Markierungen, Kommentare und Mitschriften je Modul.
@@ -98,6 +112,11 @@ final class AppModel {
         self.flashcards = FlashcardsController(paths: paths, files: files)
     }
 
+    /// Dateiendungen in Bubble-Titeln ein-/ausblenden (Einstellung und Start).
+    private func applyExtensionSetting() {
+        if !GraphSynchronizer.applyExtensionVisibility(&graph, hide: settings.hideFileExtensions).isEmpty { scheduleSave(.graph) }
+    }
+
     /// Lädt alle Nutzerdaten von der Platte. Einmal beim Start aufrufen.
     func load() async {
         do { try paths.prepare() } catch {
@@ -116,6 +135,7 @@ final class AppModel {
         if let loaded = await files.load(AppSettings.self, from: paths.settingsFile) {
             settings = loaded
         }
+        applyExtensionSetting()
         if let loaded = await files.load(DetachedFolders.self, from: paths.detachedFile) {
             detached = loaded
         }
@@ -124,6 +144,8 @@ final class AppModel {
         currentNodeID = initialNodeID()
         restartWatchers()
         analysis.attach(self)
+        if scheduler == nil { scheduler = AIScheduler(model: self) }
+        scheduler?.start()
         planner.onModuleFilesChanged = { [weak self] id in self?.analysis.enqueue(id) }
         // Alle verknüpften Module inkrementell prüfen (unveränderte Dateien werden übersprungen).
         analysis.enqueueAllModules()
@@ -467,6 +489,8 @@ final class AppModel {
             scheduleSave(.graph, .bookmarks)
             restartWatchers()
             Task { for id in removedModules { try? await indexStore.delete(moduleNodeID: id) } }
+            let chatStore = ModuleChatStore(base: paths.base)
+            for id in removedModules { chatStore.removeAll(for: id) }
         } catch {
             report(error, title: "Entfernen fehlgeschlagen")
         }
@@ -523,7 +547,8 @@ final class AppModel {
             let rootPath = bookmarks.displayPath(for: link.bookmarkID)
             let reuse = rootPath.map { detached.ids(for: $0) } ?? [:]
             let report = GraphSynchronizer.merge(scan: scan, into: nodeID, bookmarkID: link.bookmarkID,
-                                                 basePath: link.relativePath, graph: &graph, reuse: reuse)
+                                                 basePath: link.relativePath, graph: &graph, reuse: reuse,
+                                                 hideExtensions: settings.hideFileExtensions)
             if let rootPath, !reuse.isEmpty,
                detached.dropReused(rootPath: rootPath, isInGraph: { graph[$0] != nil }) {
                 scheduleSave(.detached)

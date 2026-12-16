@@ -20,7 +20,8 @@ export function StudyView({ moduleID }: { moduleID: string }) {
   const [page, setPage] = useState<PageID>("overview");
   const saveTimer = useRef<NodeJS.Timeout | null>(null);
   const ver = app.indexVersion[moduleID];
-  useEffect(() => { void api.getStudyGuide(moduleID).then(setGuide); }, [moduleID, ver]);
+  const showAI = app.settings.showAIContent !== false;
+  useEffect(() => { void api.getStudyGuide(moduleID).then(setGuide); }, [moduleID, ver, showAI]);
   useEffect(() => { void api.getProgress(moduleID).then(setProgress); }, [moduleID]);
   const update = (fn: (p: StudyProgress) => StudyProgress) => setProgress((p) => {
     if (!p) return p;

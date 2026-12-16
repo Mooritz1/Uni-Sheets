@@ -36,3 +36,15 @@ struct StructurePlanTests {
         #expect(StructurePlan.uniqueName("Neu.pdf") { taken.contains($0) } == "Neu.pdf")
     }
 }
+
+@Suite("Dateiendungen ausblenden")
+struct FileExtensionTitleTests {
+    @Test("Nur echte Endungen werden entfernt")
+    func titles() {
+        #expect(GraphSynchronizer.fileTitle("Skript.pdf", hide: true) == "Skript")
+        #expect(GraphSynchronizer.fileTitle("Skript.pdf", hide: false) == "Skript.pdf")
+        #expect(GraphSynchronizer.fileTitle("Vorlesung 1.2 Teil.pptx", hide: true) == "Vorlesung 1.2 Teil")
+        #expect(GraphSynchronizer.fileTitle(".gitignore", hide: true) == ".gitignore")
+        #expect(GraphSynchronizer.fileTitle("Notiz", hide: true) == "Notiz")
+    }
+}

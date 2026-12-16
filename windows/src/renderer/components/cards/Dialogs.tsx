@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { addAICards, ensureModuleDeck } from "../../../core/localai/cards";
 import { AI_FORMAT, addNote, buildAIPrompt, createDeck, deckAndDescendants, deckPath, importCards, parseAIResponse, parseDelimitedText, parseTags, suggestionsFromGuide, syncModuleDeck, updateDeck, updateNote, type Card, type CardType, type Deck, type FlashStore } from "../../../core/cards";
 import { api } from "../../lib/bridge";
 import { useApp } from "../../store";
@@ -95,6 +96,8 @@ export function ImportDialog({ onClose, toast }: { onClose: () => void; toast: (
   const [name, setName] = useState("Import"); const [file, setFile] = useState<string>("");
   const [cards, setCards] = useState<ReturnType<typeof parseDelimitedText> | null>(null);
   const pick = async () => { const f = await api.readTextFile("Karten importieren (Anki-Textexport, CSV)"); if (!f) return; setFile(f.name); const c = parseDelimitedText(f.text); setCards(c); setName(f.name.replace(/\.[^.]+$/, "")); };
+  const [note, setNote] = useState("");
+  const pickApkg = async () => { const r = await api.readAnkiPackage(); if (!r) return; setFile(r.name); setCards(r.cards); setName(r.name.replace(/\.[^.]+$/, "")); setNote(r.withMedia ? `${r.withMedia} Karten enthalten Bilder oder Ton: sie werden als Text-Platzhalter „[Bild: …]“ importiert, die Medien selbst nicht.` : ""); };
   const run = () => {
     if (!cards) return; let added = 0, dup = 0;
     update((s) => { let st = s; let id = deck; if (deck === "new") { const r = createDeck(st, { title: name }, Date.now()); st = r.store; id = r.deck.id; } const r = importCards(st, id, cards, "imported", Date.now()); added = r.added; dup = r.duplicates; return r.store; });
@@ -102,8 +105,9 @@ export function ImportDialog({ onClose, toast }: { onClose: () => void; toast: (
   };
   return (
     <Modal title="Karten importieren" onClose={onClose}>
-      <div className="muted small">Unterstützt Anki-Exporte „Notizen als Klartext“ (.txt), CSV und TSV: Spalte 1 = Vorderseite, 2 = Rückseite, 3 = Tags. Lückentext ({"{{c1::…}}"}) wird erkannt.</div>
-      <div><button className="btn" onClick={() => void pick()}>Datei wählen …</button> <span className="muted small">{file}</span></div>
+      <div className="muted small">Unterstützt Anki-Pakete (.apkg, Texte und Lückentext; Bilder als Platzhalter), Anki-Exporte „Notizen als Klartext“ (.txt), CSV und TSV: Spalte 1 = Vorderseite, 2 = Rückseite, 3 = Tags. Lückentext ({"{{c1::…}}"}) wird erkannt.</div>
+      <div><button className="btn" onClick={() => void pick()}>Datei wählen …</button> <button className="btn" onClick={() => void pickApkg()}>Anki-Paket (.apkg) wählen …</button> <span className="muted small">{file}</span></div>
+      {note && <div className="muted small">{note}</div>}
       {cards && <div className="small">{cards.length} Karten gefunden{cards[0] ? ` · z. B. „${cards[0].front.slice(0, 60)}“` : ""}</div>}
       <label className="field">Ziel<select value={deck} onChange={(e) => setDeck(e.target.value)}><option value="new">Neuer Stapel …</option>{sets.map((d) => <option key={d.id} value={d.id}>{optionLabel(store, d)}</option>)}</select></label>
       {deck === "new" && <label className="field">Name des neuen Stapels<input value={name} onChange={(e) => setName(e.target.value)} /></label>}
@@ -112,20 +116,26 @@ export function ImportDialog({ onClose, toast }: { onClose: () => void; toast: (
   );
 }
 
-// ---------- Aus Unterlagen erzeugen ----------
+// ---------- Aus Unterlagen erzeugen (eingebaute Analyse oder lokale KI) ----------
 export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast: (t: string) => void }) {
-  const app = useApp(); const { update } = useFlash();
+  const app = useApp(); const { store, update } = useFlash();
   const modules = useMemo(() => Object.values(app.nodes).filter((n) => n.kind === "module").sort((a, b) => a.title.localeCompare(b.title, "de", { numeric: true })), [app.nodes]);
+  const ai = app.settings.localAI;
+  const aiReady = ai.provider !== "off" && !!ai.model && ai.cards;
+  const [method, setMethod] = useState<"builtin" | "ai">(aiReady ? "ai" : "builtin");
+  const [perFile, setPerFile] = useState("auto"); const [focus, setFocus] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set()); const [busy, setBusy] = useState(false);
-  const run = async () => {
+  const [stopped, setStopped] = useState(false);
+  const groupOf = (id: string) => { const node = app.nodes[id]; const p = node?.parentID ? app.nodes[node.parentID] : undefined; return p && (p.kind === "semester" || p.kind === "folder") ? p : undefined; };
+  const runBuiltin = async () => {
     setBusy(true); let added = 0, removed = 0;
     for (const id of sel) {
       const g = await api.getStudyGuide(id); const node = app.nodes[id]; if (!g || !node) continue;
       const sg = suggestionsFromGuide(g, id);
-      const parentNode = node.parentID ? app.nodes[node.parentID] : undefined;
+      const parentNode = groupOf(id);
       update((s) => {
         let st = s; let parentID: string | null = null;
-        if (parentNode && (parentNode.kind === "semester" || parentNode.kind === "folder")) {
+        if (parentNode) {
           let grp = st.decks.find((d) => d.kind === "group" && d.title === parentNode.title && !d.parentID);
           if (!grp) { const r = createDeck(st, { title: parentNode.title, kind: "group" }, Date.now()); st = r.store; grp = r.deck; }
           parentID = grp.id;
@@ -135,14 +145,52 @@ export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast:
     }
     setBusy(false); toast(`${added} Karten erzeugt${removed ? `, ${removed} veraltete entfernt` : ""}`); onClose();
   };
+  const runAI = async () => {
+    setBusy(true); setStopped(false); let added = 0, dup = 0; const errors: string[] = [];
+    for (const id of sel) {
+      const node = app.nodes[id]; if (!node) continue;
+      const deck = store.decks.find((d) => d.moduleID === id);
+      const existingFronts = deck ? store.cards.filter((c) => c.deckID === deck.id).map((c) => c.front) : [];
+      const r = await api.aiGenerateCards(id, { perDocument: perFile === "auto" ? undefined : Number(perFile), focus: focus.trim() || undefined, existingFronts });
+      errors.push(...r.errors);
+      if (r.cards.length) update((s) => {
+        const d = ensureModuleDeck(s, id, node.title, groupOf(id)?.title ?? null, Date.now());
+        const a = addAICards(d.store, r.cards, d.deckID, id, Date.now()); added += a.added; dup += a.duplicates; return a.store;
+      });
+      if (stoppedRef.current) break;
+    }
+    setBusy(false);
+    toast(`${added} KI-Karten erzeugt${dup ? `, ${dup} doppelte übersprungen` : ""}${errors.length ? ` · ${errors[0]}` : ""}`);
+    if (!errors.length || added) onClose();
+  };
+  const stoppedRef = useRef(false);
+  const stop = () => { stoppedRef.current = true; setStopped(true); void api.aiCancelCards(); };
+  const progress = app.aiCards;
+  const openAISettings = () => { const t = Object.values(app.nodes).find((x) => x.kind === "settings"); app.updateSettings({ settingsTab: "ai" }); if (t) { onClose(); app.open(t.id); } };
   return (
-    <Modal title="Karten aus Unterlagen erzeugen" onClose={onClose}>
-      <div className="muted small">Erzeugt pro Modul einen Stapel aus erkannten Begriffen mit vollständiger Erklärung und benannten Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernte und von dir gelöschte Karten bleiben unberührt; erneutes Erzeugen ergänzt nur Neues.</div>
-      <div className="cards-list" style={{ maxHeight: 280, overflow: "auto" }}>
-        {!modules.length && <div className="muted">Keine Module vorhanden. Verknüpfe zuerst deinen Uni-Ordner.</div>}
-        {modules.map((m) => <label key={m.id} className="check"><input type="checkbox" checked={sel.has(m.id)} onChange={(e) => { const n = new Set(sel); if (e.target.checked) n.add(m.id); else n.delete(m.id); setSel(n); }} /> {m.title}</label>)}
+    <Modal title="Karten aus Unterlagen erzeugen" onClose={() => { if (busy) stop(); onClose(); }}>
+      <div className="seg" style={{ alignSelf: "flex-start" }}>
+        <button className={method === "builtin" ? "on" : ""} onClick={() => setMethod("builtin")} disabled={busy}>Eingebaute Analyse</button>
+        <button className={method === "ai" ? "on" : ""} onClick={() => setMethod("ai")} disabled={busy}>Lokale KI ✦</button>
       </div>
-      <div className="row"><button className="btn small" onClick={() => setSel(new Set(modules.map((m) => m.id)))}>Alle</button><button className="btn" onClick={onClose}>Abbrechen</button><button className="btn primary" disabled={!sel.size || busy} onClick={() => void run()}>{busy ? "Erzeuge …" : "Erzeugen"}</button></div>
+      {method === "builtin"
+        ? <div className="muted small">Erzeugt pro Modul einen Stapel aus erkannten Begriffen mit vollständiger Erklärung und benannten Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernte und von dir gelöschte Karten bleiben unberührt; erneutes Erzeugen ergänzt nur Neues.</div>
+        : aiReady ? <>
+          <div className="muted small">Das Modell auf deinem Rechner ({ai.model}) liest die Unterlagen samt Seitenbildern und schreibt Frage-Antwort- und Lückentext-Karten zu den klausurrelevanten Inhalten, mit Seitenangabe. Vorhandene Fragen werden nicht wiederholt. Dauert je Datei etwa eine halbe bis eine Minute.</div>
+          <div className="cards-grid2">
+            <label className="field">Karten je Datei<select value={perFile} onChange={(e) => setPerFile(e.target.value)} disabled={busy}><option value="auto">Automatisch (nach Seitenzahl)</option>{[5, 10, 15, 20].map((n) => <option key={n} value={n}>ca. {n}</option>)}</select></label>
+            <label className="field">Schwerpunkt (optional)<input value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="z. B. Formeln und Herleitungen" disabled={busy} /></label>
+          </div>
+        </> : <div className="muted small">Die lokale KI ist noch nicht eingerichtet (oder Karteikarten mit KI sind ausgeschaltet). <button className="btn small" onClick={openAISettings}>Einrichten …</button></div>}
+      <div className="cards-list" style={{ maxHeight: 240, overflow: "auto" }}>
+        {!modules.length && <div className="muted">Keine Module vorhanden. Verknüpfe zuerst deinen Uni-Ordner.</div>}
+        {modules.map((m) => <label key={m.id} className="check"><input type="checkbox" disabled={busy} checked={sel.has(m.id)} onChange={(e) => { const n = new Set(sel); if (e.target.checked) n.add(m.id); else n.delete(m.id); setSel(n); }} /> {m.title}</label>)}
+      </div>
+      {busy && method === "ai" && <div className="small">{progress ? `Datei ${Math.min(progress.done + 1, progress.total)} von ${progress.total}${progress.file ? ` · ${progress.file}` : ""}` : "Bereite vor …"}
+        <div className="ai-bar" style={{ marginTop: 6 }}><div style={{ width: `${progress && progress.total ? Math.round((progress.done / progress.total) * 100) : 3}%` }} /></div></div>}
+      <div className="row"><button className="btn small" disabled={busy} onClick={() => setSel(new Set(modules.map((m) => m.id)))}>Alle</button>
+        {busy && method === "ai" ? <button className="btn" disabled={stopped} onClick={stop}>{stopped ? "Halte an …" : "Anhalten"}</button> : <button className="btn" onClick={onClose}>Abbrechen</button>}
+        <button className="btn primary" disabled={!sel.size || busy || (method === "ai" && !aiReady)} onClick={() => void (method === "ai" ? runAI() : runBuiltin())}>{busy ? "Erzeuge …" : "Erzeugen"}</button></div>
     </Modal>
   );
 }

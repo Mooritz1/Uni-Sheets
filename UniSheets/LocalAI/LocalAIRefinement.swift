@@ -1,0 +1,244 @@
+import AppKit
+import Foundation
+import ImageIO
+import PDFKit
+import UniformTypeIdentifiers
+
+/// Ablauf-Logik der KI-Auswertung je Datei. Spiegel: `windows/src/core/localai/refine.ts`.
+enum LocalAIRefinement {
+    struct SectionSpec: Sendable, Equatable {
+        var title: String
+        var firstPage: Int
+        var lastPage: Int
+        var topicID: UUID?
+    }
+
+    /// Braucht die Datei (noch) eine KI-Auswertung?
+    /// `replacingApple`: Ergebnisse von Apple Intelligence (ohne Modellnamen oder „Apple Intelligence“) gelten als
+    /// offen, damit ein eingerichtetes lokales Modell sie durch die ausführlichere Auswertung ersetzt.
+    static func needsRefinement(_ doc: IndexedDocument, replacingApple: Bool = false) -> Bool {
+        guard let notes = doc.notes, doc.kind != .organisational, doc.pageCount > 0 else { return false }
+        if notes.aiRefinedAt == nil { return true }
+        return replacingApple && isAppleResult(notes)
+    }
+
+    static func isAppleResult(_ notes: DocumentNotes) -> Bool {
+        notes.aiRefinedAt != nil && (notes.aiModel == nil || notes.aiModel == "Apple Intelligence")
+    }
+
+    /// Abschnitte: Themen der obersten Ebene mit Seitenbereich, sonst Seitenblöcke.
+    static func sectionSpecs(_ doc: IndexedDocument, pagesPerBlock: Int = 4, maxSections: Int = 40) -> [SectionSpec] {
+        let last = max(0, doc.pageCount - 1)
+        let tops = doc.topics.sorted { $0.pageIndex < $1.pageIndex }
+        var specs: [SectionSpec] = []
+        if !tops.isEmpty {
+            for (i, t) in tops.enumerated() {
+                let next = i + 1 < tops.count ? tops[i + 1].pageIndex : nil
+                let fallback = next.map { max(t.pageIndex, $0 - 1) } ?? last
+                let end = min(last, max(t.pageIndex, t.endPageIndex ?? fallback))
+                specs.append(SectionSpec(title: t.title, firstPage: min(t.pageIndex, last), lastPage: end, topicID: t.id))
+            }
+            if tops[0].pageIndex >= 2 { specs.insert(SectionSpec(title: "Einleitung", firstPage: 0, lastPage: tops[0].pageIndex - 1), at: 0) }
+        } else {
+            var p = 0
+            while p <= last {
+                let e = min(last, p + pagesPerBlock - 1)
+                specs.append(SectionSpec(title: doc.pageCount > 1 ? "Seiten \(p + 1)–\(e + 1)" : (doc.displayTitle ?? doc.title), firstPage: p, lastPage: e))
+                p += pagesPerBlock
+            }
+        }
+        guard specs.count > maxSections else { return specs }
+        let per = Int((Double(specs.count) / Double(maxSections)).rounded(.up))
+        return stride(from: 0, to: specs.count, by: per).map { i in
+            let g = specs[i..<min(specs.count, i + per)]
+            return SectionSpec(title: String(g.map(\.title).joined(separator: " · ").prefix(120)),
+                               firstPage: g.first!.firstPage, lastPage: g.last!.lastPage, topicID: g.first!.topicID)
+        }
+    }
+
+    static func fillSections(_ specs: [SectionSpec], pageTexts: [String]) -> [AISection] {
+        specs.map { s in
+            let lo = min(s.firstPage, pageTexts.count), hi = min(s.lastPage + 1, pageTexts.count)
+            return AISection(title: s.title, firstPage: s.firstPage, lastPage: s.lastPage,
+                             text: lo < hi ? pageTexts[lo..<hi].joined(separator: "\n") : "", topicID: s.topicID)
+        }
+    }
+
+    struct Output: Sendable {
+        var sections: [AISection]
+        var results: [LocalAIPrompts.NotesResult]
+        var overview: String?
+        var examFocus: [String]
+        var model: String
+    }
+
+    /// Übernimmt die KI-Ergebnisse in die Notizen (die eingebaute Analyse bleibt vollständig erhalten).
+    static func apply(_ out: Output, to doc: IndexedDocument, now: Date = Date()) -> IndexedDocument {
+        guard var notes = doc.notes else { return doc }
+        var result = doc
+        let summaries = out.results.flatMap(\.summaries)
+        var byTopic: [UUID: String] = [:]
+        for (i, s) in out.sections.enumerated() where i < summaries.count {
+            if let id = s.topicID, let t = summaries[i] { byTopic[id] = t }
+        }
+        for i in notes.digests.indices { if let t = byTopic[notes.digests[i].topicID] { notes.digests[i].aiSummary = t } }
+        let kps = keyPoints(out.results.flatMap(\.keyPoints))
+        let terms = definitions(out.results.flatMap(\.terms))
+        if let o = out.overview { notes.aiOverview = o }
+        if !kps.isEmpty { notes.aiKeyPoints = kps }
+        if !terms.isEmpty { notes.aiTerms = terms }
+        if !out.examFocus.isEmpty { notes.aiExamFocus = out.examFocus }
+        notes.aiModel = out.model
+        notes.aiRefinedAt = now
+        result.notes = notes
+        return result
+    }
+
+    static func clear(_ doc: IndexedDocument) -> IndexedDocument {
+        guard var notes = doc.notes else { return doc }
+        var d = doc
+        notes.aiOverview = nil; notes.aiKeyPoints = nil; notes.aiTerms = nil; notes.aiExamFocus = nil
+        notes.aiModel = nil; notes.aiRefinedAt = nil
+        notes.aiDepth = nil; notes.aiCards = nil; notes.aiCardsModel = nil
+        for i in notes.digests.indices { notes.digests[i].aiSummary = nil }
+        d.notes = notes
+        return d
+    }
+
+    static func progress(_ docs: [IndexedDocument], replacingApple: Bool = false) -> (done: Int, total: Int) {
+        let eligible = docs.filter { $0.notes != nil && $0.kind != .organisational && $0.pageCount > 0 }
+        return (eligible.filter { !needsRefinement($0, replacingApple: replacingApple) }.count, eligible.count)
+    }
+
+    private static func normKey(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    }
+
+    static func keyPoints(_ items: [(text: String, pageIndex: Int)], max: Int = 60) -> [KeyPoint] {
+        var seen = Set<String>(), out: [KeyPoint] = []
+        for it in items {
+            let k = normKey(it.text)
+            guard !k.isEmpty, seen.insert(k).inserted else { continue }
+            out.append(KeyPoint(text: it.text, kind: .keyPoint, pageIndex: it.pageIndex, score: 1 - Double(out.count) / Double(max * 2)))
+            if out.count >= max { break }
+        }
+        return out
+    }
+
+    static func definitions(_ items: [(term: String, explanation: String, pageIndex: Int)], max: Int = 40) -> [DefinitionEntry] {
+        var seen = Set<String>(), out: [DefinitionEntry] = []
+        for it in items {
+            let k = normKey(it.term)
+            guard !k.isEmpty, seen.insert(k).inserted else { continue }
+            out.append(DefinitionEntry(term: it.term, explanation: it.explanation, pageIndex: it.pageIndex))
+            if out.count >= max { break }
+        }
+        return out
+    }
+}
+
+/// Liest Seitentexte und rendert Seitenbilder für die KI (PDFKit, ImageIO). Läuft außerhalb des Main Actors.
+enum AISourceLoader {
+    /// Standard: längste Kante der Seitenbilder (Pixel). Groß genug für Formeln, klein genug für schnelle Modelle.
+    static let maxSide: CGFloat = 1_280
+
+    struct Source: Sendable {
+        var batches: [AIBatch]
+        var images: [Int: Data]
+        var ocrText: String
+    }
+
+    static func load(_ url: URL, type: DocumentFileType, sections: [LocalAIRefinement.SectionSpec], vision: Bool,
+                     tuning: AITuning = .preset(.balanced)) -> Source {
+        let side = CGFloat(tuning.imageMaxSide)
+        var texts: [String] = []
+        var pages: [AIPageInfo] = []
+        switch type {
+        case .pdf:
+            if let pdf = PDFDocument(url: url) {
+                // Abbildungen nur zählen, wenn sie auch als Bild mitgehen können.
+                let graphics = vision ? PDFGraphicsScanner.scan(url: url) : []
+                for i in 0..<pdf.pageCount {
+                    let t = pdf.page(at: i)?.string ?? ""
+                    texts.append(t)
+                    let g = i < graphics.count ? graphics[i] : PageGraphics(imageArea: 0, paths: 0)
+                    pages.append(AIPageInfo(index: i, chars: t.trimmingCharacters(in: .whitespacesAndNewlines).count, ocr: false,
+                                            imageArea: g.imageArea, paths: g.paths))
+                }
+            }
+        case .image:
+            texts = [""]
+            pages = [AIPageInfo(index: 0, chars: 0, ocr: true)]
+        case .pptx, .docx:
+            if let extracted = try? DocumentAnalyzer.extractor(for: type).extract(from: url) {
+                for p in extracted.pages {
+                    let t = p.plainText
+                    while texts.count < p.index { texts.append("") }
+                    texts.append(t)
+                    pages.append(AIPageInfo(index: p.index, chars: t.count, ocr: false))
+                }
+            }
+        }
+        // Ohne Bildverständnis: gescannte PDF-Seiten wenigstens per OCR lesen (Vision-Framework).
+        if !vision, type != .pptx, type != .docx, pages.contains(where: { $0.chars < 25 }),
+           let extracted = try? DocumentAnalyzer.extractor(for: type).extract(from: url) {
+            for p in extracted.pages where p.index < texts.count && pages[p.index].chars < 25 {
+                texts[p.index] = p.plainText
+                pages[p.index].chars = p.plainText.count
+            }
+        }
+        let batches = LocalAIPrompts.planBatches(LocalAIRefinement.fillSections(sections, pageTexts: texts), pages: pages, vision: vision, budget: tuning.budget)
+        var images: [Int: Data] = [:]
+        if vision {
+            let wanted = Array(Set(batches.flatMap(\.imagePages))).sorted()
+            if type == .image {
+                images[0] = imageJPEG(url, maxSide: side)
+            } else if type == .pdf, let pdf = PDFDocument(url: url) {
+                for p in wanted { if let page = pdf.page(at: p), let data = pageJPEG(page, maxSide: side) { images[p] = data } }
+            }
+        }
+        return Source(batches: batches, images: images, ocrText: texts.joined(separator: "\n").prefix(4_000).description)
+    }
+
+    /// Seite als JPEG (weißer Hintergrund, längste Kante `maxSide`).
+    static func pageJPEG(_ page: PDFPage, maxSide: CGFloat = maxSide) -> Data? {
+        autoreleasepool {
+            let bounds = page.bounds(for: .mediaBox)
+            guard bounds.width > 0, bounds.height > 0 else { return nil }
+            let scale = min(3, maxSide / max(bounds.width, bounds.height))
+            let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+            let image = page.thumbnail(of: size, for: .mediaBox)
+            guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+            return jpeg(cg)
+        }
+    }
+
+    /// Bilddatei verkleinert als JPEG (ImageIO-Vorschaubild, beachtet die EXIF-Ausrichtung).
+    static func imageJPEG(_ url: URL, maxSide: CGFloat = maxSide) -> Data? {
+        autoreleasepool {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxSide),
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+            return jpeg(cg)
+        }
+    }
+
+    private static func jpeg(_ image: CGImage) -> Data? {
+        // Auf Weiß zeichnen (transparente PNGs/PDFs würden sonst schwarz).
+        let w = image.width, h = image.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let flat = ctx.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, flat, [kCGImageDestinationLossyCompressionQuality: 0.78] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+}

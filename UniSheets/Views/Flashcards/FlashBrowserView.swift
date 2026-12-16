@@ -31,7 +31,7 @@ struct FlashBrowserView: View {
                 }
                 .labelsHidden().frame(maxWidth: 240)
                 Button("Karte", systemImage: "plus") { onSheet(.card(id: nil, deck: deck.isEmpty ? nil : deck, prefill: nil)) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.accentProminent)
             }
             HStack(alignment: .top, spacing: Theme.Spacing.s) {
                 ScrollView {

@@ -19,6 +19,8 @@ interface Ctx {
   phases: Record<string, AnalysisPhase>;
   scanning: string[];
   overall: AppState["overall"];
+  ai: AppState["ai"];
+  aiCards: { done: number; total: number; file?: string } | null;
   version: string;
   nav: Nav;
   open(id: string, origin?: { x: number; y: number }): void;
@@ -51,6 +53,7 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
   const [alertState, setAlert] = useState<Ctx["alert"]>(null);
   const [timer, setTimer] = useState<TimerState>(() => initialTimer(defaultSettings().timer));
   const [flash, setFlash] = useState(0);
+  const [aiCards, setAICards] = useState<Ctx["aiCards"]>(null);
   const settingsRef = useRef<AppSettings>(defaultSettings());
   const lastToken = useRef(0);
 
@@ -70,6 +73,8 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
       else if (e.type === "index") setIndexVersion((v) => ({ ...v, [e.moduleID]: (v[e.moduleID] ?? 0) + 1 }));
       else if (e.type === "scanning") setState((s) => (s ? { ...s, scanning: e.ids } : s));
       else if (e.type === "alert") setAlert({ title: e.title, message: e.message });
+      else if (e.type === "ai") setState((s) => (s ? { ...s, ai: e.activity } : s));
+      else if (e.type === "aiCards") setAICards(e.done >= e.total ? null : { done: e.done, total: e.total, file: e.file });
     });
   }, []);
 
@@ -150,7 +155,7 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
 
   if (!state || !stack.length) return null;
   const value: Ctx = {
-    ready: true, nodes, rootID: state.graph.rootID, settings, phases: state.phases, scanning: state.scanning, overall: state.overall, version: state.version,
+    ready: true, nodes, rootID: state.graph.rootID, settings, phases: state.phases, scanning: state.scanning, overall: state.overall, ai: state.ai, aiCards, version: state.version,
     nav: stack[stack.length - 1], open, back, canBack: stack.length > 1, node, path, children, sortedChildren, hiddenChildren,
     updateSettings: (p) => { void api.updateSettings(p); }, timer, timerCtl, flash, toast, toasts, indexVersion,
     alert: alertState, dismissAlert: () => setAlert(null),

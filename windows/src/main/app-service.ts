@@ -3,7 +3,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BubbleGraph, makeNode } from "../core/graph";
 import { scanFolder } from "../core/scanner";
-import { mergeScan } from "../core/sync";
+import { readApkg } from "./apkg";
+import { applyExtensionVisibility, mergeScan, syncOptions } from "../core/sync";
 import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
 import { extract } from "./extraction-client";
@@ -18,6 +19,11 @@ import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, ty
 import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
+import { AIService } from "./ai-service";
+import { KnowledgeStore } from "./knowledge-store";
+import { ChatService, type ChatFocus } from "./chat-service";
+import { allowsRefinement, offerable, scheduleTransition, windowEnd, LocalAIClient, type RunningApp, type ClosedApp } from "../core/localai";
+import { FileReliefStore, MemoryReliefRunner, WindowsReliefSystem, ollamaReliefModels, type ReliefSystem } from "./memory-relief";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
 import { addFilesToEvent, buildICS, createEventFolder, eventToIcs, renameEventFolder, undoMoves, type MoveRecord } from "./planner";
@@ -38,8 +44,14 @@ export interface Platform {
   relaunch(): void;
   confirmReport(summary: string): Promise<"issue" | "file" | "no">;
   notify(title: string, message: string): void;
+  /** Rechner wach halten (geplanter KI-Durchlauf) bzw. wieder freigeben. */
+  keepAwake?(on: boolean): void;
   /** Systembenachrichtigung (nicht blockierend). */
   desktopNotification(title: string, body: string): void;
+  /** Sekunden seit der letzten Eingabe (Nachtlauf: Speicher nur freimachen, wenn der Nutzer nichts bedient). */
+  idleSeconds?(): number;
+  /** Ersatz für den Windows-Zugriff auf Programme (Tests). */
+  reliefSystem?: ReliefSystem;
 }
 
 export class AppService implements Omit<Api, never> {
@@ -49,6 +61,9 @@ export class AppService implements Omit<Api, never> {
   scanning = new Set<string>();
   logs = new LogBuffer();
   analysis: AnalysisService;
+  ai: AIService;
+  chat: ChatService;
+  private currentModuleID: string | null = null;
   private watcher: FolderWatcher;
   private saveTimer: NodeJS.Timeout | null = null;
   private moves = new Map<string, MoveRecord[]>();
@@ -57,12 +72,25 @@ export class AppService implements Omit<Api, never> {
   private pendingTimer: NodeJS.Timeout | null = null;
   private detached: DetachedFolders;
   private resetting = false;
+  private scheduleTimer: NodeJS.Timeout | null = null;
+  /** Beginn des Zeitraums, für den der geplante Durchlauf schon gestartet wurde (ms) bzw. null. */
+  private scheduledWindow: number | null = null;
+  private awake = false;
+  /** Speicher freimachen vor und Apps zurückholen nach dem Nachtlauf (nur mit eingeschalteter Option aktiv). */
+  relief: MemoryReliefRunner;
+  private reliefStore: FileReliefStore;
+  private runStarted = false;
+  private redoThisRun = false;
+  private preparing = false;
+  private idleTicks = 0;
   emit: (e: AppEvent) => void = () => {};
 
   constructor(public store: JSONStore, public platform: Platform) {
     this.settings = mergeSettings(store.read("settings.json"));
     this.graph = BubbleGraph.fromJSON(store.read("graph.json"));
     this.graph.adoptSoleLinkedRootIntoDocuments();
+    syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
+    applyExtensionVisibility(this.graph, syncOptions.hideExtensions);
     this.detached = store.read<DetachedFolders>("Detached.json") ?? {};
     this.analysis = new AnalysisService(store, {
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)!.title } : null; },
@@ -70,7 +98,49 @@ export class AppService implements Omit<Api, never> {
       emitIndex: (id) => this.emit({ type: "index", moduleID: id }),
       log: (l, m) => this.logs.add(l, m),
       aiNotes: this.settings.aiNotesEnabled,
+      onModuleDone: (id) => { this.ai.schedule(id); this.chat.scheduleContexts([id]); },
+      saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
     });
+    const knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
+    this.chat = new ChatService(store, {
+      knowledge,
+      settings: () => this.settings.localAI,
+      resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
+      loadIndex: (id) => this.analysis.loadIndex(id),
+      emit: (moduleID, file, st) => this.emit({ type: "aiChat", moduleID, file, ...st }),
+      log: (l, m) => this.logs.add(l, m),
+      analysisBusy: () => this.analysis.isBusy(),
+      currentModule: () => this.currentModuleID,
+    });
+    this.ai = new AIService({
+      settings: () => this.settings.localAI,
+      resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
+      loadIndex: (id) => this.analysis.loadIndex(id),
+      saveIndex: (idx) => this.analysis.saveIndex(idx),
+      emitIndex: (id) => this.emit({ type: "index", moduleID: id }),
+      emitActivity: (activity) => this.emit({ type: "ai", activity }),
+      analysisBusy: () => this.analysis.isBusy(),
+      currentModule: () => this.currentModuleID,
+      log: (l, m) => this.logs.add(l, m),
+      knowledge,
+      saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
+      loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
+    });
+    this.reliefStore = new FileReliefStore(store.root);
+    this.relief = new MemoryReliefRunner(
+      platform.reliefSystem ?? new WindowsReliefSystem(() => platform.idleSeconds?.() ?? 0),
+      ollamaReliefModels(() => new LocalAIClient(this.settings.localAI)),
+      this.reliefStore,
+    );
+    // Wurde die App im Nachtlauf beendet, sind eventuell Apps noch zu: außerhalb des Zeitraums zurückholen.
+    setTimeout(() => { if (this.relief.closed.length && this.scheduledWindow === null) void this.relief.restore(this.settings.localAI, "Nach Neustart von Uni-Sheets"); }, 12_000).unref?.();
+    // Bereits analysierte Module beim Start nachträglich auswerten (nur wenn die KI eingerichtet ist).
+    // Dazu: jedes Modul bekommt seinen Chat-Kontext (Dateien, die vor dieser Version analysiert wurden, werden nachgeholt).
+    setTimeout(() => { this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); }, 8000).unref?.();
+    // Geplanter Durchlauf: alle 30 Sekunden prüfen, ob ein Zeitraum beginnt oder endet.
+    this.scheduleTimer = setInterval(() => this.scheduleTick(), 30_000);
+    this.scheduleTimer.unref?.();
+    setTimeout(() => this.scheduleTick(), 9000).unref?.();
     this.watcher = new FolderWatcher((root) => this.onFolderChanged(root));
     this.restartWatchers();
   }
@@ -98,7 +168,7 @@ export class AppService implements Omit<Api, never> {
       const running = Object.values(this.phases);
       if (!running.length) { this.overall = { running: false, completed: this.overall.total, total: this.overall.total }; }
     }
-    this.emit({ type: "phase", moduleID: id, phase: ph, overall: this.overall });
+    this.emit({ type: "phase", moduleID: id, phase: ph, overall: { ...this.overall, memoryMB: Math.round(process.memoryUsage().rss / 1048576) } });
   }
   private restartWatchers() {
     const roots = this.settings.liveSyncEnabled ? this.graph.linkedRoots().filter((r) => this.graph.get(r.nodeID)?.autoSyncEnabled).map((r) => r.rootPath) : [];
@@ -120,7 +190,7 @@ export class AppService implements Omit<Api, never> {
 
   // ----- Api -----
   async getState(): Promise<AppState> {
-    return { graph: this.graph.toJSON(), settings: this.settings, phases: this.phases, scanning: [...this.scanning], version: this.platform.version, platform: this.platform.platform, overall: this.overall };
+    return { graph: this.graph.toJSON(), settings: this.settings, phases: this.phases, scanning: [...this.scanning], version: this.platform.version, platform: this.platform.platform, overall: this.overall, ai: this.ai.activity };
   }
 
   async addBubble(parentID: string, title: string, kind: BubbleNode["kind"] = "folder") {
@@ -140,7 +210,7 @@ export class AppService implements Omit<Api, never> {
   }
   async removeBubble(id: string) {
     const removed = this.graph.remove(id);
-    for (const r of removed) { this.analysis.deleteIndex(r); this.store.delete(`Plans/${r}.json`); this.store.delete(`Progress/${r}.json`); }
+    for (const r of removed) { this.analysis.deleteIndex(r); this.store.delete(`Plans/${r}.json`); this.store.delete(`Progress/${r}.json`); this.chat.forget(r); }
     this.restartWatchers();
     this.pushGraph();
   }
@@ -275,6 +345,7 @@ export class AppService implements Omit<Api, never> {
   }
   async resetApp() {
     this.resetting = true;
+    this.ai.stop();
     this.watcher.setRoots([]);
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     for (const entry of fs.readdirSync(this.store.root)) {
@@ -384,10 +455,110 @@ export class AppService implements Omit<Api, never> {
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
+    if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); this.scheduleTick(); }
+    if ("hideFileExtensions" in patch) {
+      syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
+      if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
+    }
     return this.settings;
   }
 
-  async getIndex(moduleID: string) { this.analysis.prioritize(moduleID); return this.analysis.loadIndex(moduleID); }
+  async getIndex(moduleID: string) { this.currentModuleID = moduleID; this.analysis.prioritize(moduleID); return this.analysis.loadIndex(moduleID); }
+  private linkedModuleIDs() { return Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link?.target === "folder").map((n) => n.id); }
+
+  // ----- Lokale KI -----
+  /** Geplanter Durchlauf (Spiegel: UniSheets/LocalAI/AIScheduler.swift): Start/Ende des Zeitraums, Wachhalten. */
+  scheduleTick(now = new Date()) {
+    const sched = this.settings.localAI.schedule;
+    const { action, window } = scheduleTransition(sched, now, this.scheduledWindow);
+    this.scheduledWindow = window;
+    if (action === "start" || action === "startRedo") {
+      this.ai.resume();
+      this.ai.setScheduled(windowEnd(sched, now)?.getTime() ?? null);
+      this.logs.add("info", `Geplanter KI-Durchlauf beginnt (${action === "startRedo" ? "alles neu" : "offene Dateien"})`);
+      this.runStarted = false; this.idleTicks = 0;
+      this.redoThisRun = action === "startRedo";
+      if (action === "startRedo") {
+        this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...sched, redoAllNext: false } } });
+        this.emit({ type: "settings", settings: this.settings }); this.saveSoon();
+      }
+    } else if (action === "end") {
+      this.ai.setScheduled(null);
+      this.runStarted = false;
+      this.logs.add("info", "Geplanter KI-Durchlauf beendet");
+      if (sched.enabled && sched.onlyInWindow) this.ai.stop();
+      void this.relief.restore(this.settings.localAI, "Zeitraum beendet").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`));
+    }
+    if (window !== null && !this.runStarted) this.startRun();
+    // Alles ausgewertet: beendete Apps schon vor dem Ende des Zeitraums zurückholen.
+    if (window !== null && this.runStarted && this.relief.closed.length) {
+      this.idleTicks = this.ai.busy ? 0 : this.idleTicks + 1;
+      if (this.idleTicks >= 2) { this.idleTicks = 0; void this.relief.restore(this.settings.localAI, "Alles ausgewertet").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`)); }
+    }
+    const awake = window !== null && sched.keepAwake && this.ai.busy;
+    if (awake !== this.awake) { this.awake = awake; this.platform.keepAwake?.(awake); }
+  }
+  /** Beginn des Durchlaufs: erst (falls gewünscht) Speicher freimachen, dann auswerten. */
+  private startRun() {
+    if (this.preparing) return;
+    if (!this.settings.localAI.schedule.freeMemory.enabled) { this.beginRun(); return; }
+    this.preparing = true;
+    this.relief.prepare(this.settings.localAI).then((outcome) => {
+      this.preparing = false;
+      if (this.scheduledWindow !== null && !this.runStarted && outcome === "proceed") this.beginRun();
+    }).catch((e) => {
+      this.preparing = false;
+      this.logs.add("warn", `Speicher freimachen fehlgeschlagen: ${e?.message ?? e}`);
+      if (this.scheduledWindow !== null && !this.runStarted) this.beginRun();
+    });
+  }
+  private beginRun() {
+    this.runStarted = true;
+    if (this.redoThisRun) { this.redoThisRun = false; for (const id of this.linkedModuleIDs()) this.ai.redo(id); }
+    else this.ai.scheduleAll(this.linkedModuleIDs());
+  }
+  /** Programme, die im Nachtlauf beendet werden dürfen (ohne geschützte), samt Speicher; für die Einstellungen. */
+  async memoryReliefApps(): Promise<RunningApp[]> {
+    try { return offerable(await (this.platform.reliefSystem ?? new WindowsReliefSystem(() => this.platform.idleSeconds?.() ?? 0)).runningApps()); }
+    catch (e: any) { this.logs.add("warn", `Programmliste: ${e?.message ?? e}`); return []; }
+  }
+  /** Beendete Apps und letzte Protokollzeilen des Speicher-Freimachens. */
+  async memoryReliefStatus(): Promise<{ closed: ClosedApp[]; log: string[]; logPath: string }> {
+    return { closed: this.relief.closed, log: this.relief.recentLog(12), logPath: this.reliefStore.logPath };
+  }
+  /** Soll die App beim Schließen des Fensters weiterlaufen (Infobereich)? */
+  keepsRunningForSchedule() { const s = this.settings.localAI; return s.provider !== "off" && s.schedule.enabled; }
+
+  async aiStatus(override?: Partial<AppSettings["localAI"]>) { return this.ai.status(override); }
+  async aiTest() { return this.ai.test(); }
+  async aiPull(model: string) { return this.ai.pull(model); }
+  async aiCancelPull() { this.ai.cancelPull(); }
+  async aiDeleteModel(model: string) { return this.ai.deleteModel(model); }
+  async aiUnloadModel(model: string) { return this.ai.unloadModel(model); }
+  async aiModelInfos() { return this.ai.modelInfos(); }
+  async aiBenchmark(models: string[]) { return this.ai.benchmark(models); }
+  async aiCancelBenchmark() { this.ai.cancelBenchmark(); }
+  async aiRefine(moduleID: string | null, redo: boolean) {
+    this.ai.resume();
+    if (!allowsRefinement(this.settings.localAI.schedule, new Date())) this.ai.setManualRun(true);
+    const ids = moduleID ? [moduleID] : this.linkedModuleIDs();
+    for (const id of ids) { if (redo) this.ai.redo(id); else this.ai.schedule(id); }
+  }
+  async aiStop() { this.ai.stop(); }
+  async aiExplain(moduleID: string, topicID: string) {
+    try { return await this.ai.explain(moduleID, topicID); }
+    catch (e: any) { this.logs.add("warn", `KI-Erklärung: ${e?.message ?? e}`); return null; }
+  }
+  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }) {
+    return this.ai.generateCards(moduleID, opts, (done, total, file) => this.emit({ type: "aiCards", done, total, file }));
+  }
+  async aiCancelCards() { this.ai.cancelCards(); }
+  async chatList(moduleID: string) { return { file: this.chat.list(moduleID), answering: false, preparing: false }; }
+  async chatSend(moduleID: string, chatID: string | null, question: string, focus: ChatFocus) { return this.chat.send(moduleID, chatID, question, focus ?? {}); }
+  async chatRetry(moduleID: string, chatID: string, focus: ChatFocus) { return this.chat.retry(moduleID, chatID, focus ?? {}); }
+  async chatStop() { this.chat.stop(); }
+  async chatDelete(moduleID: string, chatID: string | null) { this.chat.delete(moduleID, chatID); }
+  async chatRemember(moduleID: string, chatID: string, messageID: string) { return this.chat.remember(moduleID, chatID, messageID); }
   async analyze(moduleID: string, full: boolean) { if (this.moduleNode(moduleID)) this.analysis.enqueue(moduleID, { full }); }
   async analyzeEverything() {
     const mods = Object.values(this.graph.nodes).filter((n) => n.kind === "module" && n.link);
@@ -471,7 +642,7 @@ export class AppService implements Omit<Api, never> {
   async getStudyGuide(moduleID: string) {
     const idx = this.analysis.loadIndex(moduleID), n = this.graph.get(moduleID);
     // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
-    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title) : null;
+    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title, this.settings.showAIContent !== false) : null;
   }
   async exportGuide(moduleID: string, kind: "guide" | "collection") {
     const g = await this.getStudyGuide(moduleID);
@@ -555,6 +726,14 @@ export class AppService implements Omit<Api, never> {
     const p = await this.platform.pickFile(title, [{ name: "Text, CSV, JSON", extensions: ["txt", "csv", "tsv", "json", "md"] }]);
     if (!p?.[0]) return null;
     return { name: path.basename(p[0]), text: fs.readFileSync(p[0], "utf8") };
+  }
+  /** Anki-Paket (.apkg) wählen und in Karten umwandeln (Bilder werden zu Platzhaltern). */
+  async readAnkiPackage() {
+    const p = await this.platform.pickFile("Anki-Paket importieren (.apkg)", [{ name: "Anki-Paket", extensions: ["apkg"] }]);
+    if (!p?.[0]) return null;
+    const r = await readApkg(p[0]);
+    if (r.error) this.alert("Anki-Paket nicht importierbar", r.error);
+    return { name: path.basename(p[0]), ...r };
   }
   async saveTextFile(title: string, defaultName: string, content: string, ext: string) { return this.platform.saveFile(title, defaultName, content, [{ name: ext.toUpperCase(), extensions: [ext] }]); }
   /** Gibt es mindestens einen Stapel mit eingeschalteter täglicher Erinnerung? (Dann bleibt die App beim Schließen im Infobereich.) */

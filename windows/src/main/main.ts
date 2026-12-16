@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, nativeImage, Notification, dialog, ipcMain, net, protocol, shell, Menu } from "electron";
+import { app, BrowserWindow, Tray, nativeImage, Notification, dialog, ipcMain, net, powerMonitor, powerSaveBlocker, protocol, shell, Menu } from "electron";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -56,7 +56,14 @@ const platform: Platform = {
   },
   desktopNotification(title, body) { if (Notification.isSupported()) { const n = new Notification({ title, body, silent: false }); n.on("click", () => { win?.show(); win?.focus(); }); n.show(); } },
   notify(title, message) { void dialog.showMessageBox(win!, { type: "info", title, message }); },
+  idleSeconds() { return powerMonitor.getSystemIdleTime(); },
+  keepAwake(on) {
+    // Geplanter KI-Durchlauf: Ruhezustand verhindern, solange noch Dateien ausgewertet werden (Bildschirm darf aus).
+    if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start("prevent-app-suspension");
+    else if (!on && awakeBlocker !== null) { powerSaveBlocker.stop(awakeBlocker); awakeBlocker = null; }
+  },
 };
+let awakeBlocker: number | null = null;
 
 let reporting = false;
 const reported = new Map<string, number>();
@@ -81,7 +88,7 @@ function ensureTray() {
   if (tray) return;
   const img = nativeImage.createFromPath(path.join(__dirname, "..", "..", "build", "icon.png")).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip("Uni-Sheets – läuft für Lernkarten-Erinnerungen");
+  tray.setToolTip("Uni-Sheets – läuft im Hintergrund (Lernkarten-Erinnerungen, geplanter KI-Durchlauf)");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Uni-Sheets öffnen", click: showWindow },
     { type: "separator" },
@@ -101,7 +108,7 @@ function createWindow() {
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("file://")) e.preventDefault(); });
   void win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   win.on("close", (e) => {
-    if (quitting || process.platform === "darwin" || !service?.hasCardReminders()) return;
+    if (quitting || process.platform === "darwin" || !(service?.hasCardReminders() || service?.keepsRunningForSchedule())) return;
     e.preventDefault(); win?.hide(); ensureTray();
   });
   win.on("closed", () => { win = null; });

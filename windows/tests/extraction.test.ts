@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
-import { extract, shutdownOCR, setOcrLangDir } from "../src/main/extraction";
+import { extract, renderForAI, shutdownOCR, setOcrLangDir } from "../src/main/extraction";
 import { buildDocument } from "../src/core/analysis/analyzer";
 import { analyzeFile } from "../src/main/extraction-client";
 import { makePDF } from "./helpers";
@@ -70,4 +70,17 @@ describe("Extraktion", () => {
     expect(r.document.title).toBe("Uebungsblatt 1");
     expect(r.lines.some((l) => /12\.02\.2027/.test(l))).toBe(true);
   }, 30000);
+  it("rendert Seitenbilder für die lokale KI mit sichtbarem Text (Standardschriften)", async () => {
+    const file = path.join(tmp, "Seitenbild.pdf");
+    fs.writeFileSync(file, makePDF([[{ text: "1 Ohmsches Gesetz", size: 20, bold: true }, { text: "Es gilt U = R * I.", size: 11 }]]));
+    const [img] = await renderForAI(file, "pdf", [0]);
+    expect(img.page).toBe(0);
+    const { loadImage, createCanvas } = await import("@napi-rs/canvas");
+    const im = await loadImage(Buffer.from(img.data, "base64"));
+    expect(Math.max(im.width, im.height)).toBeLessThanOrEqual(1280);
+    const c = createCanvas(im.width, im.height); const ctx = c.getContext("2d"); ctx.drawImage(im, 0, 0);
+    const px = ctx.getImageData(0, 0, im.width, Math.round(im.height / 4)).data;
+    let dark = 0; for (let k = 0; k < px.length; k += 4) if (px[k] < 100) dark++;
+    expect(dark).toBeGreaterThan(200); // ohne geladene Schrift bliebe die Seite weiß
+  });
 });

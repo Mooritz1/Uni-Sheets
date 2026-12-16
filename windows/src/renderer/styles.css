@@ -9,8 +9,10 @@
   --bg: #121212; --bg2: #1c1c1c; --fg: #f2f2f2; --fg2: #b4b4b4; --fg3: #7a7a7a;
   --line: rgba(255,255,255,.16); --glass: rgba(40,40,40,.6); --glass-strong: rgba(48,48,48,.85);
   --accent: #f2f2f2; --accent-fg: #111; --shadow: 0 6px 30px rgba(0,0,0,.5);
+  --ok: #5cc98a; --warn: #f0a54a; --danger: #ff6b61;
 }
 :root[data-contrast="soft"] { --line: rgba(128,128,128,.12); --fg2: #707070; }
+:root[data-theme="dark"][data-contrast="soft"] { --fg2: #9a9a9a; }
 :root[data-contrast="high"] { --line: rgba(128,128,128,.5); --fg2: #333; --fg3: #555; }
 :root[data-theme="dark"][data-contrast="high"] { --fg2: #e0e0e0; --fg3: #b0b0b0; }
 * { box-sizing: border-box; }
@@ -18,6 +20,12 @@ html, body, #root { height: 100%; margin: 0; }
 body { font-family: var(--font); color: var(--fg); background: var(--bg); overflow: hidden; -webkit-font-smoothing: antialiased; user-select: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, textarea, select { font: inherit; color: inherit; user-select: text; }
+/* Native Steuerelemente (Auswahllisten, Zeit-/Zahlenfelder, Kontrollkästchen) passend zu Hell/Dunkel zeichnen,
+   sonst stehen im Dunkelmodus helle Schrift auf weißen Standardflächen. */
+:root { color-scheme: light; } :root[data-theme="dark"] { color-scheme: dark; }
+:where(select, textarea, input:not([type=checkbox], [type=radio], [type=range], [type=color])) { background: var(--glass-strong); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; color: var(--fg); }
+:where(select) option { background: var(--bg); color: var(--fg); }
+input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(--accent); }
 .glass { background: var(--glass); backdrop-filter: blur(22px) saturate(1.4); border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--shadow); }
 .glass-card { background: var(--glass); backdrop-filter: blur(22px) saturate(1.3); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 .app { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
@@ -333,3 +341,80 @@ input, textarea { caret-color: var(--fg); }
 .org-row .org-arrow { width: 14px; cursor: pointer; opacity: .6; }
 .org-row select { padding: 3px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--glass-strong); color: var(--fg); font-size: 12px; }
 .org textarea { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--glass-strong); color: var(--fg); resize: vertical; }
+
+/* Einstellungen: Tabs und Lokale KI (Spiegel: SettingsTabBar / LocalAISettingsTab auf macOS) */
+.settings-tabs { position: sticky; top: 0; z-index: 3; max-width: 640px; margin: 0 auto 16px; padding: 4px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; background: var(--glass-strong); }
+.settings-tabs button { display: grid; justify-items: center; gap: 3px; border: 0; background: none; padding: 7px 4px; border-radius: 12px; color: var(--fg2); font-size: 12px; transition: background .15s, color .15s; }
+.settings-tabs button:hover { color: var(--fg); }
+.settings-tabs button.on { background: var(--line); color: var(--fg); }
+.ai-intro { display: flex; gap: 14px; align-items: flex-start; } .ai-intro h3 { margin-bottom: 4px; } .ai-intro > .icon { flex: none; color: var(--fg2); margin-top: 2px; }
+.ai-status { display: inline-flex; align-items: center; gap: 8px; color: var(--fg2); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fg3); } .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.half { background: #d4a514; }
+.ai-step { display: flex; align-items: center; gap: 10px; } .ai-step .num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--line); font-size: 12px; font-weight: 600; color: var(--fg2); }
+.ai-step .num.done { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.ai-model { display: flex; gap: 12px; align-items: flex-start; text-align: left; border: 1px solid transparent; background: none; padding: 8px 10px; border-radius: 12px; }
+.ai-model:hover { background: var(--line); } .ai-model.sel { border-color: var(--line); background: var(--glass-strong); }
+.ai-model .radio { flex: none; width: 14px; height: 14px; margin-top: 3px; border-radius: 50%; border: 1.5px solid var(--fg3); } .ai-model.sel .radio { border: 4px solid var(--accent); }
+.ai-model > span:last-child { display: grid; gap: 2px; }
+.ai-model-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.ai-model-name { display: flex; gap: 10px; align-items: center; } .ai-model-name > span { display: grid; gap: 2px; } .ai-model-name > .icon { color: var(--fg2); flex: none; }
+.ai-badge { font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 999px; background: var(--line); color: var(--fg2); }
+.ai-badge.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+.ai-badge.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+.ai-badge.bad { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+.bad-text { color: var(--danger); }
+.ai-installed .ai-model-name > span { display: flex; flex-direction: column; gap: 2px; }
+.ai-badge.accent { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--fg); }
+.ai-bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; } .ai-bar > div { height: 100%; background: var(--accent); transition: width .3s; }
+.ai-cmd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .ai-cmd code { padding: 2px 6px; border-radius: 6px; background: var(--line); font-family: Consolas, monospace; user-select: text; }
+.settings .row-l { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .settings .row-l .grow { flex: 1; min-width: 180px; }
+.settings input:not([type]), .settings input[type="text"] { border: 1px solid var(--line); background: var(--glass-strong); border-radius: 10px; padding: 6px 10px; }
+.settings a { color: inherit; text-decoration: underline; text-decoration-color: var(--fg3); }
+.warn-text { color: var(--warn); } .ok-text { color: var(--ok); }
+.disclosure { border: 0; background: none; padding: 0; text-align: left; font-weight: 600; color: var(--fg2); }
+.spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--fg2); animation: spin .8s linear infinite; display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.ai-switch button { font-size: 11.5px; padding: 3px 10px; }
+.ai-source { margin: -4px 0 8px; }
+.ai-pill { position: absolute; right: 22px; bottom: 22px; z-index: 6; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; height: 32px; font-size: 12.5px; color: var(--fg2); max-width: 420px; cursor: pointer; }
+.ai-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Modul-Chat (schwebendes Fenster, Spiegel: ModuleChatPanel.swift) */
+.chat-toggle { width: 34px; height: 30px; border-radius: 999px; border: 1px solid var(--line); background: var(--glass); color: var(--fg2); display: grid; place-items: center; }
+.chat-toggle:hover, .chat-toggle.on { color: var(--fg); background: var(--line); }
+.chat-panel { position: absolute; top: 112px; right: 24px; width: 400px; height: 540px; z-index: 40; display: flex; flex-direction: column;
+  background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 18px 48px rgba(0,0,0,.18); overflow: hidden;
+  backdrop-filter: blur(24px) saturate(1.4); }
+.chat-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; position: relative; color: var(--fg2); }
+.chat-head:active { cursor: grabbing; }
+.chat-title { border: 0; background: none; color: var(--fg); font-weight: 600; font-size: 13px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 6px; border-radius: 6px; }
+.chat-title:hover { background: var(--line); }
+.chat-menu { position: absolute; top: 40px; left: 10px; min-width: 240px; max-height: 300px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.16); padding: 4px; display: flex; flex-direction: column; z-index: 2; }
+.chat-menu button { text-align: left; border: 0; background: none; color: var(--fg); padding: 7px 10px; border-radius: 6px; font-size: 13px; }
+.chat-menu button:hover, .chat-menu button.active { background: var(--line); }
+.chat-menu button.danger { color: var(--danger); }
+.chat-list { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.chat-msg.user { display: flex; justify-content: flex-end; padding-left: 40px; }
+.chat-bubble { background: var(--line); color: var(--fg); padding: 7px 11px; border-radius: 12px; font-size: 13px; white-space: pre-wrap; user-select: text; }
+.chat-answer { font-size: 13px; line-height: 1.5; color: var(--fg); user-select: text; }
+.chat-answer p { margin: 0 0 6px; } .chat-answer ul { margin: 0 0 6px; padding-left: 18px; }
+.chat-answer code { font-size: 12px; background: var(--line); padding: 0 4px; border-radius: 4px; }
+.chat-answer .cite { font-size: 10px; color: var(--fg2); margin-left: 1px; }
+.chat-sources { display: flex; gap: 6px; overflow-x: auto; margin-top: 4px; padding-bottom: 2px; }
+.chat-source { flex: none; border: 0; background: var(--line); color: var(--fg); border-radius: 999px; padding: 4px 9px; font-size: 11px; white-space: nowrap; }
+.chat-source:hover { filter: brightness(.95); text-decoration: underline; }
+.chat-meta { display: flex; gap: 10px; align-items: center; font-size: 11px; color: var(--fg2); margin-top: 2px; }
+.chat-link { border: 0; background: none; color: var(--fg2); padding: 0 4px; font-size: 11.5px; }
+.chat-link:hover { color: var(--fg); text-decoration: underline; }
+.chat-error { font-size: 12px; color: var(--fg2); display: flex; gap: 8px; align-items: center; }
+.chat-status { font-size: 12px; color: var(--fg2); display: flex; gap: 6px; align-items: center; }
+.chat-welcome { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.chat-welcome p { margin: 0; color: var(--fg2); font-size: 12px; }
+.chat-suggestion { text-align: left; border: 0; background: var(--line); color: var(--fg); padding: 7px 10px; border-radius: 8px; font-size: 12.5px; }
+.chat-suggestion:hover { filter: brightness(.95); }
+.chat-compose { border-top: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.chat-scope { align-self: stretch; } .chat-scope button { flex: 1; font-size: 12px; padding: 4px 8px; } .chat-scope button:disabled { opacity: .45; }
+.chat-input { display: flex; gap: 8px; align-items: flex-end; }
+.chat-input textarea { flex: 1; resize: none; min-height: 34px; max-height: 120px; border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 13px; field-sizing: content; }
+.chat-input .btn { min-width: 36px; height: 34px; padding: 0 10px; }

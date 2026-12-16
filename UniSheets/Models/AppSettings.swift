@@ -113,12 +113,21 @@ struct AppSettings: Codable, Sendable, Equatable {
     var askToReportErrors: Bool = true
     /// Vor „Aus Uni-Sheets entfernen“ nachfragen (im Dialog mit „Nicht wieder anzeigen“ abschaltbar).
     var confirmBubbleRemoval: Bool = true
+    /// Dateiendungen in Bubble-Titeln ausblenden („Skript“ statt „Skript.pdf“).
+    var hideFileExtensions: Bool = true
     /// Modul-Viewer: Stichpunkt-Karte im Split-Screen neben dem Dokument zeigen.
     var moduleShowsKeyPointCard: Bool = false
     /// Modul-Viewer: Breitenanteil der Stichpunkt-Karte (0,25…0,65).
     var moduleCardFraction: Double = 0.4
     /// Modul-Viewer: Breite der linken Seitenleiste in pt.
     var moduleSidebarWidth: Double = 290
+    /// Optionale KI: Apple Intelligence oder ein lokaler Server (Ollama, LM Studio). Ersetzt die beiden alten
+    /// Schalter `aiNotesEnabled` (→ `localAI.notes`) und `useLocalAIIfAvailable` (→ `localAI.explanations`).
+    var localAI = LocalAISettings()
+    /// Zuletzt geöffneter Tab der Einstellungen.
+    var settingsTab: String?
+    /// Lernnotizen in der KI-Fassung zeigen (sonst nur die eingebaute Analyse).
+    var showAIContent: Bool = true
 
     init() {}
 
@@ -144,8 +153,18 @@ struct AppSettings: Codable, Sendable, Equatable {
         aiNotesEnabled = try c.decodeIfPresent(Bool.self, forKey: .aiNotesEnabled) ?? d.aiNotesEnabled
         askToReportErrors = try c.decodeIfPresent(Bool.self, forKey: .askToReportErrors) ?? d.askToReportErrors
         confirmBubbleRemoval = try c.decodeIfPresent(Bool.self, forKey: .confirmBubbleRemoval) ?? d.confirmBubbleRemoval
+        hideFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .hideFileExtensions) ?? d.hideFileExtensions
         moduleShowsKeyPointCard = try c.decodeIfPresent(Bool.self, forKey: .moduleShowsKeyPointCard) ?? d.moduleShowsKeyPointCard
         moduleCardFraction = try c.decodeIfPresent(Double.self, forKey: .moduleCardFraction) ?? d.moduleCardFraction
         moduleSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .moduleSidebarWidth) ?? d.moduleSidebarWidth
+        if let ai = try? c.decodeIfPresent(LocalAISettings.self, forKey: .localAI) {
+            localAI = ai
+        } else {
+            // Ältere Einstellungen: bisherige Schalter übernehmen.
+            localAI.notes = aiNotesEnabled
+            localAI.explanations = useLocalAIIfAvailable
+        }
+        settingsTab = try? c.decodeIfPresent(String.self, forKey: .settingsTab)
+        showAIContent = (try? c.decodeIfPresent(Bool.self, forKey: .showAIContent)) ?? d.showAIContent
     }
 }

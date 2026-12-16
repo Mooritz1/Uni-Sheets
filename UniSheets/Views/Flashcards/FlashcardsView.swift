@@ -122,7 +122,7 @@ struct FlashTodayView: View {
                     Text("Lege einen Stapel an, importiere Karten aus Anki oder erzeuge Karten aus deinen Unterlagen. Gruppen (z. B. „5. Semester“) bündeln mehrere Stapel.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
                     HStack {
-                        Button("Stapel anlegen") { onSheet(.deck(id: nil, kind: .set, parent: nil)) }.buttonStyle(.borderedProminent)
+                        Button("Stapel anlegen") { onSheet(.deck(id: nil, kind: .set, parent: nil)) }.buttonStyle(.accentProminent)
                         Button("Aus Unterlagen erzeugen") { onSheet(.generate) }
                         Button("Anki-Import") { onSheet(.importFile) }
                     }

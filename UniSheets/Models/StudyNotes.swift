@@ -119,9 +119,28 @@ struct DocumentNotes: Codable, Sendable, Hashable {
     var aiOverview: String? = nil
     /// Zeitpunkt der KI-Verfeinerung (verhindert Wiederholung).
     var aiRefinedAt: Date? = nil
+    /// Lokale KI (optional): prüfungsrelevante Stichpunkte, Begriffe und Klausur-Schwerpunkte. Ergänzen die Analyse.
+    var aiKeyPoints: [KeyPoint]? = nil
+    var aiTerms: [DefinitionEntry]? = nil
+    var aiExamFocus: [String]? = nil
+    /// Modell, das die KI-Notizen erzeugt hat („qwen3.5:4b“, „Apple Intelligence“).
+    var aiModel: String? = nil
+    /// „deep“, wenn der Nachtlauf die Datei als Tiefenanalyse ausgewertet hat.
+    var aiDepth: String? = nil
+    /// Im Nachtlauf vorbereitete, ausführliche Lernkarten (noch nicht in einem Stapel).
+    var aiCards: [LocalAIPrompts.AICard]? = nil
+    var aiCardsModel: String? = nil
 
     static let empty = DocumentNotes(overview: "", digests: [], importantPoints: [], definitions: [], formulas: [],
                                      tasks: [], examHints: [])
 
     var bestOverview: String { aiOverview?.isEmpty == false ? aiOverview! : overview }
+
+    /// KI-Begriffe zuerst, danach Begriffe der eingebauten Analyse, die die KI nicht hat (gleicher Begriff = Dublette).
+    static func mergedTerms(ai: [DefinitionEntry]?, base: [DefinitionEntry]) -> [DefinitionEntry] {
+        guard let ai, !ai.isEmpty else { return base }
+        func key(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let known = Set(ai.map { key($0.term) })
+        return ai + base.filter { !known.contains(key($0.term)) }
+    }
 }

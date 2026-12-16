@@ -136,3 +136,30 @@ export function importCards(s: FlashStore, deckID: string, cards: ImportedCard[]
   }
   return { store, added, duplicates };
 }
+
+// MARK: Anki-Paket (.apkg) ------------------------------------------------------------------------
+
+/** Anki-Feld bereinigen: Bilder → „[Bild: Datei]“, Ton entfernen, HTML zu Text. Medien selbst werden nicht übernommen. */
+export function cleanAnkiField(s: string): string {
+  return cleanHTML(
+    s.replace(/\[sound:[^\]]*\]/gi, "")
+      .replace(/<img\b[^>]*\bsrc\s*=\s*["']?([^"' >]+)["']?[^>]*>/gi, (_m, f: string) => ` [Bild: ${decodeURIComponent(f.split(/[\\/]/).pop() ?? f)}] `),
+  ).replace(/[ \t]+/g, " ").trim();
+}
+
+/** Notizen aus `collection.anki2` (Felder durch U+001F getrennt, Tags durch Leerzeichen) in Karten umwandeln. Bilder werden zu Platzhaltern. */
+export function ankiNotesToCards(notes: { flds: string; tags: string }[]): { cards: ImportedCard[]; withMedia: number; skipped: number } {
+  const cards: ImportedCard[] = []; let withMedia = 0, skipped = 0;
+  for (const n of notes) {
+    const raw = n.flds.split("\x1f");
+    if (/<img\b|\[sound:/i.test(n.flds)) withMedia++;
+    const f = raw.map(cleanAnkiField);
+    const tags = parseTags(n.tags ?? "");
+    const front = f[0] ?? "", back = f[1] ?? "";
+    if (!front) { skipped++; continue; }
+    if (/\{\{c\d+::/.test(front)) cards.push({ type: "cloze", front, back: "", extra: back || undefined, tags });
+    else if (back) cards.push({ type: "basic", front, back, tags });
+    else skipped++;
+  }
+  return { cards, withMedia, skipped };
+}

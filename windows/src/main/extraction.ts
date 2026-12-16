@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
-import type { ExtractedDocument, ExtractedPage, TextLine } from "../core/analysis/extracted";
+import type { ExtractedDocument, ExtractedPage, PageGraphics, TextLine } from "../core/analysis/extracted";
 import type { DocumentFileType } from "../core/types";
 
 // pdfjs-dist 4.x ist ESM: nativer dynamischer Import (Node16-Modulmodus erhält `import()` in CommonJS).
@@ -61,6 +61,37 @@ export function groupItemsIntoLines(items: Item[]): TextLine[] {
   return lines;
 }
 
+/**
+ * Wie viel Grafik eine Seite enthält (Spiegel: `PDFGraphicsScanner` auf dem Mac): Fläche der Rasterbilder als Anteil
+ * der Seite (Bilder unter 4 % = Logos zählen nicht, seitenfüllende Hintergründe über 85 % auch nicht) und Zahl der
+ * gezeichneten Pfade (Linien und Flächen von Diagrammen, Schaltplänen, Tabellen).
+ */
+export function pageGraphics(opList: { fnArray: number[]; argsArray: any[] }, OPS: Record<string, number>, view: number[]): PageGraphics {
+  const pageArea = Math.abs((view[2] - view[0]) * (view[3] - view[1])) || 1;
+  type M = [number, number, number, number, number, number];
+  const mul = (m: M, t: number[]): M => [
+    t[0] * m[0] + t[1] * m[2], t[0] * m[1] + t[1] * m[3], t[2] * m[0] + t[3] * m[2], t[2] * m[1] + t[3] * m[3],
+    t[4] * m[0] + t[5] * m[2] + m[4], t[4] * m[1] + t[5] * m[3] + m[5]];
+  let ctm: M = [1, 0, 0, 1, 0, 0];
+  const stack: M[] = [];
+  const images = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup].filter((x) => x != null));
+  const paints = new Set([OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter((x) => x != null));
+  let imageArea = 0, paths = 0;
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i], args = opList.argsArray[i];
+    if (fn === OPS.save) stack.push(ctm);
+    else if (fn === OPS.restore) ctm = stack.pop() ?? ctm;
+    else if (fn === OPS.transform && args) ctm = mul(ctm, args);
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push(ctm); if (Array.isArray(args?.[0]) && args[0].length === 6) ctm = mul(ctm, args[0]); }
+    else if (fn === OPS.paintFormXObjectEnd) ctm = stack.pop() ?? ctm;
+    else if (images.has(fn)) {
+      const a = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]) / pageArea;
+      if (a >= 0.04 && a <= 0.85) imageArea += a;
+    } else if (paints.has(fn)) paths++;
+  }
+  return { imageArea: Math.min(1, imageArea), paths };
+}
+
 async function extractPDF(filePath: string, opts: ExtractOptions): Promise<ExtractedDocument> {
   const lib = await pdfjs();
   const data = new Uint8Array(fs.readFileSync(filePath));
@@ -75,7 +106,8 @@ async function extractPDF(filePath: string, opts: ExtractOptions): Promise<Extra
   for (let n = 1; n <= doc.numPages; n++) {
     const page = await doc.getPage(n);
     const viewport = page.getViewport({ scale: 1 });
-    try { await page.getOperatorList(); } catch { /* Schriftinfos optional */ }
+    let graphics: PageGraphics | undefined;
+    try { graphics = pageGraphics(await page.getOperatorList(), lib.OPS, page.view); } catch { /* Schriftinfos optional */ }
     const content = await page.getTextContent();
     const fontCache = new Map<string, string>();
     const realFontName = (id: string): string => {
@@ -103,7 +135,7 @@ async function extractPDF(filePath: string, opts: ExtractOptions): Promise<Extra
       const ocr = await ocrPDFPage(doc, page).catch(() => null);
       if (ocr?.length) { lines = ocr; usedOCR = true; }
     }
-    pages.push({ index: n - 1, lines, usedOCR, isLandscape: viewport.width > viewport.height });
+    pages.push({ index: n - 1, lines, usedOCR, isLandscape: viewport.width > viewport.height, ...(graphics ? { graphics } : {}) });
     page.cleanup();
   }
   try { await markOutline(doc, pages); } catch { /* optional */ }
@@ -163,9 +195,17 @@ async function ocrWorker() {
 }
 export async function shutdownOCR() { if (workerPromise) { const w = await workerPromise.catch(() => null); await w?.terminate(); workerPromise = null; } }
 
+/** Höchstdauer für eine OCR-Seite (ms). */
+export const OCR_TIMEOUT_MS = 90_000;
+
 async function recognize(png: Buffer, width: number, height: number): Promise<TextLine[]> {
   const worker = await ocrWorker();
-  const { data } = await worker.recognize(png, {}, { blocks: true });
+  // Höchstdauer je Seite: bei einem Hänger Worker beenden (wird beim nächsten Aufruf neu gestartet) und Seite überspringen.
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { void shutdownOCR(); reject(new Error("OCR-Zeitüberschreitung")); }, OCR_TIMEOUT_MS);
+  });
+  const { data } = await Promise.race([worker.recognize(png, {}, { blocks: true }), timeout]).finally(() => clearTimeout(timer));
   const lines: TextLine[] = [];
   for (const block of data.blocks ?? []) for (const para of block.paragraphs ?? []) for (const line of para.lines ?? []) {
     const text = String(line.text ?? "").replace(/\s+/g, " ").trim();
@@ -190,6 +230,55 @@ async function ocrPDFPage(doc: any, page: any): Promise<TextLine[]> {
   } finally {
     factory.destroy(cc);
   }
+}
+
+// ---------- Lokale KI: Seitenbilder ----------
+/** Längste Kante der Seitenbilder für die KI (Pixel). Groß genug für Formeln, klein genug für schnelle Modelle. */
+export const AI_IMAGE_MAX_SIDE = 1280;
+
+/** JPEG aus einem Canvas (@napi-rs/canvas: `encode`, sonst `toBuffer`). */
+async function jpeg(canvas: any): Promise<Buffer> {
+  if (typeof canvas.encode === "function") return Buffer.from(await canvas.encode("jpeg", 78));
+  return canvas.toBuffer("image/jpeg", 78);
+}
+
+/** Rendert die angegebenen Seiten (0-basiert) einer PDF bzw. eine Bilddatei als JPEG (Base64) für die lokale KI. */
+export async function renderForAI(filePath: string, type: DocumentFileType, pageIndexes: number[], maxSide = AI_IMAGE_MAX_SIDE): Promise<{ page: number; data: string }[]> {
+  if (type === "image") {
+    const { loadImage, createCanvas } = await import("@napi-rs/canvas");
+    const img = await loadImage(fs.readFileSync(filePath));
+    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const c = createCanvas(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return [{ page: 0, data: (await jpeg(c)).toString("base64") }];
+  }
+  if (type !== "pdf" || !pageIndexes.length) return [];
+  const lib = await pdfjs();
+  const doc = await lib.getDocument({
+    data: new Uint8Array(fs.readFileSync(filePath)), useSystemFonts: false, disableFontFace: true, isEvalSupported: false,
+    standardFontDataUrl: path.join(resolveModuleDir("pdfjs-dist"), "standard_fonts") + path.sep,
+    cMapUrl: path.join(resolveModuleDir("pdfjs-dist"), "cmaps") + path.sep, cMapPacked: true,
+  }).promise;
+  const out: { page: number; data: string }[] = [];
+  try {
+    for (const pi of pageIndexes) {
+      if (pi < 0 || pi >= doc.numPages) continue;
+      const page = await doc.getPage(pi + 1);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: Math.min(3, maxSide / Math.max(base.width, base.height)) });
+      // Canvas über die Factory von pdf.js (siehe ocrPDFPage).
+      const factory = doc.canvasFactory;
+      const cc = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
+      try {
+        cc.context.fillStyle = "#fff"; cc.context.fillRect(0, 0, cc.canvas.width, cc.canvas.height);
+        await page.render({ canvasContext: cc.context, viewport }).promise;
+        out.push({ page: pi, data: (await jpeg(cc.canvas)).toString("base64") });
+      } catch { /* Seite überspringen */ } finally { factory.destroy(cc); page.cleanup(); }
+    }
+  } finally { await doc.destroy(); }
+  return out;
 }
 
 async function extractImage(filePath: string, opts: ExtractOptions): Promise<ExtractedDocument> {
