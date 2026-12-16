@@ -1075,7 +1075,7 @@ private struct RolePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Picker(title, selection: Binding(get: { current }, set: onChange)) {
+                Picker(title, selection: Binding(get: { current }, set: { onChange($0) })) {
                     if let sameAsLabel { Text(sameAsLabel).tag("") }
                     if sameAsLabel == nil, selection.isEmpty { Text("Bitte wählen").tag("") }
                     ForEach(choices, id: \.self) { name in
