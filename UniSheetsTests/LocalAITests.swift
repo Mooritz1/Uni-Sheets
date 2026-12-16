@@ -176,9 +176,13 @@ struct LocalAITests {
         #expect(!specs.isEmpty)
         let sections = LocalAIRefinement.fillSections(specs, pageTexts: Array(repeating: "t", count: doc.pageCount))
         let summaries: [String?] = sections.indices.map { "KI \($0)" }
+        let batchResult = LocalAIPrompts.NotesResult(
+            summaries: summaries,
+            keyPoints: [("Punkt A", 1), ("punkt a", 2)],
+            terms: [("R", "Widerstand in Ohm.", 1)])
         let out = LocalAIRefinement.Output(
             sections: sections,
-            results: [.init(summaries: summaries, keyPoints: [("Punkt A", 1), ("punkt a", 2)], terms: [("R", "Widerstand in Ohm.", 1)])],
+            results: [batchResult],
             overview: "Neuer Überblick über alles.", examFocus: ["Knotenregel"], model: "qwen3.5:4b")
         let refined = LocalAIRefinement.apply(out, to: doc, now: Date(timeIntervalSince1970: 1_797_328_000))
         let notes = try #require(refined.notes)
@@ -291,7 +295,8 @@ struct LocalAITests {
         #expect(ModelAssessment.verdict(good, info: ModelInfo(readable: true, capabilities: ["completion"])) == .suitable)
         let tiny = InstalledModel(name: "hf.co/x/lfm3-2b-vl-abliter8-gguf:BF16", sizeBytes: 3_600_000_000, parameterSize: "1.73B", quantization: "BF16")
         let notes = ModelAssessment.notes(tiny, info: ModelInfo(readable: true, capabilities: ["completion", "vision"]), ramGB: 24)
-        #expect(notes.filter { $0.level == .warn }.count == 3)
+        let warnCount: Int = notes.filter { $0.level == .warn }.count
+        #expect(warnCount == 3)
         #expect(ModelAssessment.verdict(notes, info: ModelInfo(readable: true)) == .limited)
         let broken = ModelAssessment.notes(InstalledModel(name: "bonsai:latest"), info: ModelInfo(readable: false), ramGB: 24)
         #expect(ModelAssessment.verdict(broken, info: ModelInfo(readable: false)) == .unusable)
@@ -337,12 +342,20 @@ struct LocalAITests {
         }
         // Optional nur bestimmte Modelle: UNISHEETS_AI_BENCH_MODELS=qwen3.5:4b,gemma4
         let only = ProcessInfo.processInfo.environment["UNISHEETS_AI_BENCH_MODELS"]?.split(separator: ",").map(String.init)
-        for m in status.models where only.map({ $0.contains { LocalAISetup.sameModel($0, m.name) } }) ?? true {
+        for m in status.models {
+            if let only, !only.contains(where: { LocalAISetup.sameModel($0, m.name) }) { continue }
             let info = await client.modelInfo(m.name)
             let notes = ModelAssessment.notes(m, info: info, ramGB: CatalogModel.installedRAMGB)
             print("Einschätzung \(m.name): \(ModelAssessment.verdict(notes, info: info).label) – \(notes.map(\.text))")
             let r = await LocalAIBenchmark.run(model: m.name, settings: settings, keepLoaded: false)
-            print("Vergleich \(m.name): \(r.score.map { "\($0.total) (Aufbau \($0.structure), Inhalt \($0.facts), Bild \($0.image), Tempo \($0.speed))" } ?? "–") · \(r.seconds.map { String(format: "%.1f s", $0) } ?? "–") · \(r.tokensPerSecond.map { String(format: "%.0f tok/s", $0) } ?? "–") · Laden \(r.loadSeconds.map { String(format: "%.1f s", $0) } ?? "–") · Aufgaben \(r.tasks.map { "Antwort \($0.answer), Quellen \($0.citation), Ehrlich \($0.honesty), Karten \($0.cards)" } ?? "–") · Qualität \(r.score.map { LocalAIBenchmark.quality($0, r.tasks) } ?? 0) · \(r.error ?? "ok")")
+            let scoreText: String = r.score.map { "\($0.total) (Aufbau \($0.structure), Inhalt \($0.facts), Bild \($0.image), Tempo \($0.speed))" } ?? "–"
+            let secondsText: String = r.seconds.map { String(format: "%.1f s", $0) } ?? "–"
+            let tokensText: String = r.tokensPerSecond.map { String(format: "%.0f tok/s", $0) } ?? "–"
+            let loadText: String = r.loadSeconds.map { String(format: "%.1f s", $0) } ?? "–"
+            let tasksText: String = r.tasks.map { "Antwort \($0.answer), Quellen \($0.citation), Ehrlich \($0.honesty), Karten \($0.cards)" } ?? "–"
+            let qualityValue: Int = r.score.map { LocalAIBenchmark.quality($0, r.tasks) } ?? 0
+            let errorText: String = r.error ?? "ok"
+            print("Vergleich \(m.name): \(scoreText) · \(secondsText) · \(tokensText) · Laden \(loadText) · Aufgaben \(tasksText) · Qualität \(qualityValue) · \(errorText)")
             // Modul-Chat mit Stream: dieselbe Frage wie in der Probe.
             var chatSettings = settings
             chatSettings.model = m.name
@@ -361,11 +374,16 @@ struct LocalAITests {
         func long(_ t: String) -> [TestDocuments.Line] {
             (1...12).map { TestDocuments.Line(text: "\(t) Zeile \($0): Dieser Text ist lang genug, damit die Seite als Textseite gilt.", size: 12) }
         }
-        try TestDocuments.writePDF(to: url, pages: [long("Nur Text"), long("Mit Foto"), long("Mit Diagramm"), long("Mit Logo"), long("Mit Hintergrund")],
-                                   figures: [1: .init(image: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.4)),
-                                             2: .init(paths: 60),
-                                             3: .init(image: CGRect(x: 0.9, y: 0.9, width: 0.05, height: 0.05)),
-                                             4: .init(image: CGRect(x: 0, y: 0, width: 1, height: 1))])
+        let pages: [[TestDocuments.Line]] = [
+            long("Nur Text"), long("Mit Foto"), long("Mit Diagramm"), long("Mit Logo"), long("Mit Hintergrund"),
+        ]
+        let figures: [Int: TestDocuments.Figure] = [
+            1: TestDocuments.Figure(image: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.4)),
+            2: TestDocuments.Figure(paths: 60),
+            3: TestDocuments.Figure(image: CGRect(x: 0.9, y: 0.9, width: 0.05, height: 0.05)),
+            4: TestDocuments.Figure(image: CGRect(x: 0, y: 0, width: 1, height: 1)),
+        ]
+        try TestDocuments.writePDF(to: url, pages: pages, figures: figures)
         let g = PDFGraphicsScanner.scan(url: url)
         #expect(g.count == 5)
         #expect(g[0] == PageGraphics(imageArea: 0, paths: 0))

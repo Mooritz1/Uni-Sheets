@@ -110,7 +110,9 @@ struct MemoryReliefTests {
 
     @Test func neededMemoryAndDecision() {
         let need = MemoryRelief.neededBytes(modelBytes: 6 * Self.gib)
-        #expect(abs(Double(need) / Double(Self.gib) - (6 * 1.15 + 2.5)) < 0.01)
+        let needGiB: Double = Double(need) / Double(Self.gib)
+        let expectedGiB: Double = 6 * 1.15 + 2.5
+        #expect(abs(needGiB - expectedGiB) < 0.01)
         let big = app("a", 5), small = app("b", 2), huge = app("c", 8)
         #expect(MemoryRelief.decide(needed: 10 * Self.gib, available: 12 * Self.gib, unloadable: 0, physical: 24 * FakeMemorySystem.gib, candidates: [big]) == .enough)
         // Passt auch bei leerem Rechner nicht: gar nichts beenden.
