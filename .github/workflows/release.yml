@@ -18,8 +18,36 @@ env:
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
+  check:
+    name: Vorabprüfung (Tag-Commit muss in der CI grün sein)
+    runs-on: ubuntu-latest
+    steps:
+      - name: CI-Ergebnis des Tag-Commits prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Ein Release baut immer den Commit, auf den der Tag zeigt. Ein erneuter Lauf nach einem Fix auf main
+          # baut deshalb wieder den alten, fehlerhaften Stand (so scheiterte v0.2.0 dreimal). Früh und deutlich abbrechen.
+          SHA="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')"
+          MAIN="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')"
+          echo "Tag $TAG zeigt auf $SHA (main: $MAIN)"
+          RESULT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name | startswith("macOS-App")) | .conclusion] | first // "none"')"
+          echo "CI-Ergebnis macOS für $SHA: $RESULT"
+          if [ "$RESULT" = "failure" ] || [ "$RESULT" = "timed_out" ]; then
+            MSG="Tag $TAG zeigt auf Commit ${SHA:0:10}, dessen macOS-CI rot war. Ein erneuter Lauf baut immer wieder diesen Commit. Fehler auf main beheben und ein NEUES Release (z. B. nächste Version) von main veröffentlichen."
+            echo "::error::$MSG"
+            echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ "$SHA" != "$MAIN" ]; then
+            echo "::warning::Tag $TAG zeigt nicht auf den neuesten Stand von main. Gebaut wird trotzdem der Tag-Commit."
+          fi
+
   windows:
     name: Windows-Installer
+    needs: check
     runs-on: windows-latest
     defaults:
       run:
@@ -58,7 +86,9 @@ jobs:
 
   macos:
     name: macOS-App
+    needs: check
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
         shell: bash
@@ -72,17 +102,21 @@ jobs:
           AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
           git checkout --force FETCH_HEAD
+      - name: Neuestes Xcode wählen (wie in der CI)
+        run: ./scripts/ci/select-xcode.sh
       - name: xcodegen installieren
         run: brew install xcodegen
       - name: Projekt erzeugen und bauen (ad-hoc signiert)
         run: |
+          set -o pipefail
           VERSION="${TAG#v}"
           xcodegen generate
           xcodebuild -project UniSheets.xcodeproj -scheme UniSheets -configuration Release \
             -derivedDataPath build/DerivedData -destination 'generic/platform=macOS' \
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build 2>&1 | tee build.log \
+            || { ./scripts/ci/report-build-errors.sh build.log; exit 1; }
       - name: Archive erstellen (zip + dmg)
         run: |
           VERSION="${TAG#v}"
@@ -99,8 +133,8 @@ jobs:
   notes:
     name: Release Notes
     runs-on: ubuntu-latest
-    needs: [windows, macos]
-    if: ${{ always() && (needs.windows.result == 'success' || needs.macos.result == 'success') }}
+    needs: [check, windows, macos]
+    if: ${{ always() && needs.check.result == 'success' && (needs.windows.result == 'success' || needs.macos.result == 'success') }}
     steps:
       - name: Checkout (Repository mit SHA-256-Objektformat, actions/checkout unterstützt das nicht)
         shell: bash
