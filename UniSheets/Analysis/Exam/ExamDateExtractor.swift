@@ -115,10 +115,12 @@ struct ExamDateExtractor: Sendable {
 
     /// Bester Kandidat, wenn er sicher genug ist und ein Prüfungs-Schlüsselwort in der Nähe steht
     /// (für die automatische Übernahme während der Modul-Analyse). Bei Prüfungsplänen muss der Modulname passen.
+    /// Vergangene Termine stammen meist aus Altklausuren und zählen nicht.
     func confidentCandidate(in lines: [String], moduleName: String, source: ExamDate.Source,
                             referenceDate: Date = Date(), planFile: Bool = false, threshold: Double = 0.6) -> ExamDateCandidate? {
         candidates(in: lines, moduleName: moduleName, source: source, referenceDate: referenceDate, planFile: planFile)
-            .first { $0.confidence >= threshold && $0.examKeyword && (!planFile || $0.moduleMatch) }
+            .first { $0.confidence >= threshold && $0.examKeyword && (!planFile || $0.moduleMatch)
+                && $0.examDate.date > referenceDate.addingTimeInterval(-86_400) }
     }
 
     /// Dateinamen, die auf einen Prüfungsplan hindeuten („Klausurplan“, „Prüfungstermine“, „Exam schedule“ …).

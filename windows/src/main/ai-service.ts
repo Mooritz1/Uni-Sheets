@@ -584,15 +584,16 @@ export class AIService {
   /**
    * Lernkarten aus den Unterlagen eines Moduls. `documentPaths` leer = alle Dateien (ohne Organisatorisches).
    * `perDocument` = ungefähre Kartenzahl je Datei (sonst nach Seitenzahl). Fortschritt über `onProgress`.
+   * `onlyPrepared` = nur Karten aus dem Nachtlauf, ohne Anfrage an das Modell. Abbruch liefert das bis dahin Erzeugte.
    */
-  async generateCards(moduleID: string, o: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }, onProgress: (done: number, total: number, file?: string) => void): Promise<{ cards: AICardResult[]; errors: string[] }> {
+  async generateCards(moduleID: string, o: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }, onProgress: (done: number, total: number, file?: string) => void): Promise<{ cards: AICardResult[]; errors: string[] }> {
     const s = this.host.settings();
     if (!isConfigured(s)) throw new LocalAIError("Lokale KI ist nicht eingerichtet", "model");
     const idx = this.host.loadIndex(moduleID), mod = this.host.resolveModule(moduleID);
     if (!idx || !mod) return { cards: [], errors: ["Modul nicht analysiert"] };
     const docs = idx.documents.filter((d) => !d.failed && d.pageCount > 0 && d.kind !== "organisational" && (!o.documentPaths?.length || o.documentPaths.includes(d.relativePath)));
     const c = this.client(s);
-    const caps = await c.capabilities();
+    const caps = o.onlyPrepared ? [] : await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
     const out: AICardResult[] = []; const errors: string[] = [];
     const fronts = [...(o.existingFronts ?? [])];
@@ -603,14 +604,15 @@ export class AIService {
       const d = docs[i];
       onProgress(i, docs.length, docTitle(d));
       try {
-        const src = await aiSource({ filePath: path.join(mod.dir, ...d.relativePath.split("/")), type: d.fileType, sections: sectionSpecs(d), vision, tuning: tuningOf(this.host.settings()) });
         const wanted = o.perDocument ?? Math.min(30, Math.max(4, Math.round(d.pageCount * 0.6)));
         // Vorbereitete Karten aus dem Nachtlauf kommen ohne Wartezeit (nur ohne Schwerpunkt).
-        const prepared = o.focus?.trim() ? null : unusedPrepared(d, fronts);
+        const prepared = o.focus?.trim() && !o.onlyPrepared ? null : unusedPrepared(d, fronts);
         if (prepared?.length) {
           for (const card of prepared.slice(0, o.perDocument ?? prepared.length)) { out.push({ ...card, documentPath: d.relativePath, documentTitle: docTitle(d) }); fronts.push(card.front); }
           continue;
         }
+        if (o.onlyPrepared) continue;
+        const src = await aiSource({ filePath: path.join(mod.dir, ...d.relativePath.split("/")), type: d.fileType, sections: sectionSpecs(d), vision, tuning: tuningOf(this.host.settings()) });
         for (const b of attachHints(this.annotationsOf(moduleID)(d), src.batches)) {
           const share = Math.max(2, Math.round(wanted * (b.sections.length / Math.max(1, src.batches.reduce((n, x) => n + x.sections.length, 0)))));
           const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
@@ -618,13 +620,14 @@ export class AIService {
           for (const card of new AIGrounding(b).cards(parseCards(text, b))) { out.push({ ...card, documentPath: d.relativePath, documentTitle: docTitle(d) }); fronts.push(card.front); }
         }
       } catch (e: any) {
-        if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "cancelled" || e.kind === "model")) throw e;
+        if (e instanceof LocalAIError && e.kind === "cancelled") break;
+        if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "model")) { errors.push(e.message); break; }
         errors.push(`${docTitle(d)}: ${e?.message ?? e}`);
       }
     }
     } finally { this.cardsRunning = false; if (this.cardsAbort === ctrl) this.cardsAbort = null; }
     onProgress(docs.length, docs.length);
-    if (!this.running) void c.unload().catch(() => {});
+    if (!this.running && !o.onlyPrepared) void c.unload().catch(() => {});
     return { cards: out, errors };
   }
 

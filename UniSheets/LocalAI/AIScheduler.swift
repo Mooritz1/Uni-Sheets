@@ -38,6 +38,8 @@ final class AIScheduler {
 
     func start() {
         guard timer == nil else { return }
+        // Maßgeblich ist, was auf dem Mac eingerichtet ist (z. B. nach zurückgesetzten Einstellungen).
+        if let model, NightWakeInstaller().isInstalled, !model.settings.localAI.schedule.wake.enabled { model.settings.localAI.schedule.wake.enabled = true }
         // Wurde die App im Nachtlauf beendet, sind eventuell Apps noch zu: außerhalb des Zeitraums zurückholen.
         if let model, !relief.closed.isEmpty, !model.settings.localAI.schedule.isActive(at: Date()) {
             Task { await relief.restoreLeftovers(settings: model.settings.localAI) }
@@ -51,7 +53,7 @@ final class AIScheduler {
 
     func tick(now: Date = Date()) {
         guard let model else { return }
-        // Der Test-Host lädt die echten Einstellungen: Dort nie einen Nachtlauf beginnen.
+        // Der Test-Host ist eine laufende App: Dort nie einen Nachtlauf beginnen.
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         let schedule = model.settings.localAI.schedule
         let analysis = model.analysis

@@ -127,7 +127,7 @@ export interface Api {
   aiRefine(moduleID: string | null, redo: boolean): Promise<void>;
   aiStop(): Promise<void>;
   aiExplain(moduleID: string, topicID: string): Promise<string | null>;
-  aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }): Promise<{ cards: AICardResult[]; errors: string[] }>;
+  aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }): Promise<{ cards: AICardResult[]; errors: string[] }>;
   aiCancelCards(): Promise<void>;
   /** Modul-Chat: gespeicherte Chats eines Moduls (Datenordner der App, nicht Modulordner). */
   chatList(moduleID: string): Promise<{ file: ModuleChatFile; answering: boolean; preparing: boolean }>;

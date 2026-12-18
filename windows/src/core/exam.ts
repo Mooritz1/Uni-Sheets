@@ -4,7 +4,7 @@ import { isStopWord } from "./analysis/language";
 const MONTHS: Record<string, number> = { januar: 1, jan: 1, january: 1, februar: 2, feb: 2, february: 2, märz: 3, maerz: 3, mär: 3, mar: 3, march: 3, april: 4, apr: 4, mai: 5, may: 5, juni: 6, jun: 6, june: 6, juli: 7, jul: 7, july: 7, august: 8, aug: 8, september: 9, sep: 9, sept: 9, oktober: 10, okt: 10, oct: 10, october: 10, november: 11, nov: 11, dezember: 12, dez: 12, december: 12, dec: 12 };
 const MON_ALT = Object.keys(MONTHS).sort((a, b) => b.length - a.length).join("|");
 
-export interface ExamCandidate { exam: ExamDate; confidence: number; context: string; moduleMatch: boolean; examKeyword: boolean }
+export interface ExamCandidate { exam: ExamDate; confidence: number; context: string; moduleMatch: boolean; examKeyword: boolean; /** Vergangene Termine stammen meist aus Altklausuren: nie automatisch übernehmen. */ past: boolean }
 interface Found { date: Date; start: number; end: number }
 
 function makeDate(day: number, month: number, year: number | undefined, ref: Date): Date | null {
@@ -140,7 +140,7 @@ export function candidates(lines: string[], moduleName: string, source: ExamDate
       const date = new Date(f.date);
       if (time) date.setHours(time.hour, time.minute, 0, 0);
       const exam: ExamDate = { date: date.toISOString(), hasTime: !!time, durationMinutes: time?.duration ?? findDuration(line) ?? near.map(findDuration).find((x) => x !== undefined), location: findLocation(line) ?? near.map(findLocation).find(Boolean), source };
-      const cand: ExamCandidate = { exam, confidence: Math.min(1, Math.max(0, score)), context: line.trim().slice(0, 140), moduleMatch, examKeyword: ownKw || nearKw || !!opts.planFile };
+      const cand: ExamCandidate = { exam, confidence: Math.min(1, Math.max(0, score)), context: line.trim().slice(0, 140), moduleMatch, examKeyword: ownKw || nearKw || !!opts.planFile, past: date.getTime() <= ref.getTime() - 86400000 };
       const key = `${date.getTime()}-${exam.hasTime}`;
       const prev = best.get(key);
       if (!prev || prev.confidence < cand.confidence) best.set(key, cand);
@@ -151,5 +151,5 @@ export function candidates(lines: string[], moduleName: string, source: ExamDate
 
 /** Bester Kandidat, der sicher genug ist, um ihn automatisch zu übernehmen (Pläne: Modulname muss passen). */
 export function confidentCandidate(list: ExamCandidate[], opts: CandidateOptions = {}, threshold = 0.6): ExamCandidate | null {
-  return list.find((c) => c.confidence >= threshold && c.examKeyword && (!opts.planFile || c.moduleMatch)) ?? null;
+  return list.find((c) => c.confidence >= threshold && c.examKeyword && !c.past && (!opts.planFile || c.moduleMatch)) ?? null;
 }
