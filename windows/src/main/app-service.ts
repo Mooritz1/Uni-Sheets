@@ -105,6 +105,7 @@ export class AppService implements Omit<Api, never> {
     const knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
     this.chat = new ChatService(store, {
       knowledge,
+      annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       settings: () => this.settings.localAI,
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
       loadIndex: (id) => this.analysis.loadIndex(id),
@@ -124,6 +125,7 @@ export class AppService implements Omit<Api, never> {
       currentModule: () => this.currentModuleID,
       log: (l, m) => this.logs.add(l, m),
       knowledge,
+      annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });

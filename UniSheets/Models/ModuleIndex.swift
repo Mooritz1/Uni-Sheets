@@ -98,8 +98,6 @@ enum ContentHash {
         return hex(hasher.finalize())
     }
 
-    static func sha256(_ text: String) -> String { hex(SHA256.hash(data: Data(text.utf8))) }
-
     private static func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
 }
 

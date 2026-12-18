@@ -203,13 +203,14 @@ Das Modul-Wissen (falls mitgeschickt) gibt dir den Überblick über das Modul; E
 
 export interface ChatTurn { fromUser: boolean; text: string }
 
-export function chatUserPrompt(o: { question: string; sources: { n: number; label: string; text: string }[]; history: ChatTurn[]; moduleOutline: string; knowledge?: string }): string {
+export function chatUserPrompt(o: { question: string; sources: { n: number; label: string; text: string }[]; history: ChatTurn[]; moduleOutline: string; knowledge?: string; annotations?: string }): string {
   const parts: string[] = [];
   if (o.knowledge) parts.push(`Modul-Wissen (Zusammenfassung der Unterlagen):\n${o.knowledge}`);
   if (o.moduleOutline) parts.push(`Inhalt des Moduls (Dateien):\n${o.moduleOutline}`);
   parts.push(o.sources.length
     ? "Auszüge aus den Unterlagen:\n" + o.sources.map((s) => `[${s.n}] ${s.label}\n${s.text}`).join("\n\n")
     : "Auszüge: keine passenden Stellen gefunden.");
+  if (o.annotations) parts.push(`Markierungen und Kommentare des Nutzers in der geöffneten Datei (ihm wichtig; als Beleg zählen nur die Auszüge):\n${o.annotations}`);
   const recent = o.history.slice(-6);
   if (recent.length) parts.push("Bisheriges Gespräch:\n" + recent.map((t) => `${t.fromUser ? "Student" : "Assistent"}: ${t.text.slice(0, 700)}`).join("\n"));
   parts.push(`Frage: ${o.question}`);

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import UniSheets
@@ -41,8 +42,9 @@ struct IncrementalAITests {
         try Data("abc".utf8).write(to: file)
         #expect(ContentHash.sha256(of: file) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         // Größer als ein Lesestück.
-        try Data(repeating: 97, count: 1_000_000 * 3).write(to: file)
-        #expect(ContentHash.sha256(of: file) == ContentHash.sha256(String(repeating: "a", count: 3_000_000)))
+        let large = Data(repeating: 97, count: 3_000_000)
+        try large.write(to: file)
+        #expect(ContentHash.sha256(of: file) == SHA256.hash(data: large).map { String(format: "%02x", $0) }.joined())
         #expect(ContentHash.sha256(of: dir.appending(path: "fehlt")) == nil)
     }
 

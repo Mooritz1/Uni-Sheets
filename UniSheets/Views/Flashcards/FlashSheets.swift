@@ -428,7 +428,8 @@ struct GenerateSheet: View {
             let access = SecurityScopedAccess(j.url)
             do {
                 let cards = try await engine.cards(for: j.doc, fileURL: access.url.appending(path: j.doc.relativePath), moduleTitle: j.node.title,
-                                                   wanted: perFile == 0 ? nil : perFile, focus: focus.isEmpty ? nil : focus, existingFronts: existing)
+                                                   wanted: perFile == 0 ? nil : perFile, focus: focus.isEmpty ? nil : focus, existingFronts: existing,
+                                                   annotations: model.annotations.annotations(for: j.moduleID).documents[j.doc.relativePath] ?? DocAnnotations())
                 let now = model.flashcards.nowMs
                 let group = groupTitle(for: j.node)
                 model.flashcards.update { s in

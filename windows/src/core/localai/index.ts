@@ -1,6 +1,7 @@
 export * from "./settings";
 export * from "./client";
 export * from "./prompts";
+export * from "./annotation-hints";
 export * from "./refine";
 export * from "./cards";
 export * from "./benchmark";

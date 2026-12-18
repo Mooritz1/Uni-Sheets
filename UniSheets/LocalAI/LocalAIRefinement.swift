@@ -135,6 +135,34 @@ enum LocalAIRefinement {
         return result
     }
 
+    /// Je Seite mit neuen Hinweisen ein eigener Abschnitt (Titel des Themas, zu dem sie gehört).
+    static func supplementSpecs(_ doc: IndexedDocument, newKeys: [String]) -> [SectionSpec] {
+        let sections = sectionSpecs(doc)
+        return Set(newKeys.compactMap { $0.split(separator: ":").first.flatMap { Int($0) } }).filter { $0 >= 0 && $0 < doc.pageCount }.sorted().map { page in
+            let title = sections.last { $0.firstPage <= page && page <= $0.lastPage }?.title ?? "Seite \(page + 1)"
+            return SectionSpec(title: title, firstPage: page, lastPage: page)
+        }
+    }
+
+    /// Hängt Ergänzungen zu neuen Markierungen an. Vorhandene Fassung, Modell, Tiefe und Datum bleiben unverändert.
+    static func supplement(_ doc: IndexedDocument, results: [LocalAIPrompts.NotesResult], cards: [LocalAIPrompts.AICard], annotationKeys: [String]) -> IndexedDocument {
+        guard var notes = doc.notes else { return doc }
+        var d = doc
+        let points = notes.aiKeyPoints ?? [], terms = notes.aiTerms ?? []
+        let knownPoints = Set(points.map { normKey($0.text) }), knownTerms = Set(terms.map { normKey($0.term) })
+        let newPoints = keyPoints(results.flatMap(\.keyPoints)).filter { !knownPoints.contains(normKey($0.text)) }
+        let newTerms = definitions(results.flatMap(\.terms)).filter { !knownTerms.contains(normKey($0.term)) }
+        if !newPoints.isEmpty { notes.aiKeyPoints = points + newPoints }
+        if !newTerms.isEmpty { notes.aiTerms = terms + newTerms }
+        if let existing = notes.aiCards {
+            var seen = Set(existing.map { CardQuality.genKey("ai", $0.front) })
+            notes.aiCards = existing + cards.filter { seen.insert(CardQuality.genKey("ai", $0.front)).inserted }
+        }
+        notes.aiAnnotationKeys = annotationKeys
+        d.notes = notes
+        return d
+    }
+
     static func clear(_ doc: IndexedDocument) -> IndexedDocument {
         guard var notes = doc.notes else { return doc }
         var d = doc

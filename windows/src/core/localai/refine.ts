@@ -1,6 +1,7 @@
 // Ablauf-Logik der KI-Auswertung je Datei, rein funktional (Spiegel: UniSheets/LocalAI/LocalAIRefinement.swift).
 import type { IndexedDocument, Topic } from "../types";
-import { toDefinitions, toKeyPoints, type AISection, type NotesResult } from "./prompts";
+import { toDefinitions, toKeyPoints, type AICard, type AISection, type NotesResult } from "./prompts";
+import { aiGenKey } from "./cards";
 
 /** Braucht die Datei (noch) eine KI-Auswertung? Fehlerhafte, leere und schon ausgewertete Dateien nicht. */
 export function needsAIRefinement(doc: IndexedDocument): boolean {
@@ -112,6 +113,31 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
       aiSourceHash: doc.contentHash,
     },
   };
+}
+
+/** Je Seite mit neuen Hinweisen ein eigener Abschnitt (Titel des Themas, zu dem sie gehört). */
+export function supplementSpecs(doc: IndexedDocument, newKeys: string[]): SectionSpec[] {
+  const sections = sectionSpecs(doc);
+  return [...new Set(newKeys.map((k) => Number(k.split(":")[0])))].filter((p) => p >= 0 && p < doc.pageCount).sort((a, b) => a - b)
+    .map((p) => ({ title: sections.filter((s) => s.firstPage <= p && p <= s.lastPage).pop()?.title ?? `Seite ${p + 1}`, firstPage: p, lastPage: p }));
+}
+
+const normKey = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Hängt Ergänzungen zu neuen Markierungen an. Vorhandene Fassung, Modell, Tiefe und Datum bleiben unverändert. */
+export function applySupplement(doc: IndexedDocument, results: NotesResult[], cards: AICard[], annotationKeys: string[], newID: () => string): IndexedDocument {
+  if (!doc.notes) return doc;
+  const points = doc.notes.aiKeyPoints ?? [], terms = doc.notes.aiTerms ?? [], existing = doc.notes.aiCards;
+  const knownPoints = new Set(points.map((k) => normKey(k.text))), knownTerms = new Set(terms.map((t) => normKey(t.term)));
+  const newPoints = toKeyPoints(results.flatMap((r) => r.keyPoints), newID).filter((k) => !knownPoints.has(normKey(k.text)));
+  const newTerms = toDefinitions(results.flatMap((r) => r.terms), newID).filter((t) => !knownTerms.has(normKey(t.term)));
+  const seen = new Set((existing ?? []).map((c) => aiGenKey(c.front)));
+  const newCards = cards.filter((c) => { const k = aiGenKey(c.front); if (seen.has(k)) return false; seen.add(k); return true; });
+  return { ...doc, notes: { ...doc.notes,
+    ...(newPoints.length ? { aiKeyPoints: [...points, ...newPoints] } : {}),
+    ...(newTerms.length ? { aiTerms: [...terms, ...newTerms] } : {}),
+    ...(existing ? { aiCards: [...existing, ...newCards] } : {}),
+    aiAnnotationKeys: annotationKeys } };
 }
 
 /** KI-Ergebnisse einer Datei verwerfen (z. B. „Mit neuem Modell neu auswerten“). */

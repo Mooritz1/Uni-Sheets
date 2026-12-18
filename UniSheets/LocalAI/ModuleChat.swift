@@ -270,7 +270,7 @@ enum ChatPrompt {
     struct Turn: Sendable { var fromUser: Bool; var text: String }
 
     static func user(question: String, sources: [(n: Int, label: String, text: String)], history: [Turn], moduleOutline: String,
-                     knowledge: String = "") -> String {
+                     knowledge: String = "", annotations: String = "") -> String {
         var parts: [String] = []
         if !knowledge.isEmpty { parts.append("Modul-Wissen (Zusammenfassung der Unterlagen):\n\(knowledge)") }
         if !moduleOutline.isEmpty { parts.append("Inhalt des Moduls (Dateien):\n\(moduleOutline)") }
@@ -279,6 +279,7 @@ enum ChatPrompt {
         } else {
             parts.append("Auszüge aus den Unterlagen:\n" + sources.map { "[\($0.n)] \($0.label)\n\($0.text)" }.joined(separator: "\n\n"))
         }
+        if !annotations.isEmpty { parts.append("Markierungen und Kommentare des Nutzers in der geöffneten Datei (ihm wichtig; als Beleg zählen nur die Auszüge):\n\(annotations)") }
         let recent = history.suffix(6)
         if !recent.isEmpty {
             parts.append("Bisheriges Gespräch:\n" + recent.map { "\($0.fromUser ? "Student" : "Assistent"): \(String($0.text.prefix(700)))" }.joined(separator: "\n"))

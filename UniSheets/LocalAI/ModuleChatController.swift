@@ -142,9 +142,12 @@ final class ModuleChatController {
                 ChatSource(n: i + 1, documentPath: s.documentPath, page: s.page, label: ChatRetriever.label(title: s.documentTitle, page: s.page))
             }
             let knowledge = self.knowledgeDigest(limit: onlyFocus ? 2_500 : 6_000)
+            await model.annotations.load(self.moduleID)
+            let marks = focusPath.flatMap { model.annotations.annotations(for: self.moduleID).documents[$0] }
+                .map { AnnotationHints.text(AnnotationHints.hints($0), near: focusPage, limit: 1_500) } ?? ""
             let prompt = ChatPrompt.user(question: q, sources: zip(sources, chosen).map { ($0.n, $0.label, $1.text) },
                                          history: history, moduleOutline: onlyFocus || !knowledge.isEmpty ? "" : ChatPrompt.outline(index),
-                                         knowledge: knowledge)
+                                         knowledge: knowledge, annotations: marks)
             self.status = "Denkt nach …"
             let request = AIChatRequest(system: ChatPrompt.system(moduleTitle: moduleTitle), prompt: prompt, maxTokens: 1_200,
                                         temperature: 0.3, contextTokens: max(ai.tuning.contextTokens, 8_192))

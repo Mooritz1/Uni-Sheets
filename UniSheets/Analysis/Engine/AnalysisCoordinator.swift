@@ -266,6 +266,7 @@ final class AnalysisCoordinator {
                 logger.info("Modul analysiert: \(result.analyzedFiles) Datei(en), \(result.failedFiles.count) Fehler")
             }
             phases[moduleID] = queue.contains(moduleID) ? .queued : nil
+            await model.annotations.load(moduleID)
             scheduleRefinement(moduleID)
         } catch is CancellationError {
             phases[moduleID] = nil
@@ -401,7 +402,7 @@ final class AnalysisCoordinator {
         aiLastError = nil
         failedRefinements.removeAll()
         for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
-            Task { await self.loadIndex(for: node.id); self.scheduleRefinement(node.id) }
+            Task { await self.loadIndex(for: node.id); await model.annotations.load(node.id); self.scheduleRefinement(node.id) }
         }
     }
 
@@ -431,6 +432,18 @@ final class AnalysisCoordinator {
         startWorkerIfNeeded()
     }
 
+    private func docAnnotations(_ moduleID: UUID, _ path: String) -> DocAnnotations {
+        model?.annotations.annotations(for: moduleID).documents[path] ?? DocAnnotations()
+    }
+
+    /// Gibt es in einer schon ausgewerteten Datei neue Markierungen, Kommentare oder Lesezeichen? Gilt auch für fertige
+    /// Tiefenanalysen: dort wird nur ergänzt (`LocalAIEngine.supplement`), nichts ersetzt.
+    nonisolated static func needsSupplement(_ document: IndexedDocument, _ annotations: DocAnnotations) -> Bool {
+        guard document.notes?.aiRefinedAt != nil, document.kind != .organisational, document.pageCount > 0,
+              !LocalAIRefinement.needsRefinement(document, replacingApple: true) else { return false }
+        return !AnnotationHints.newKeys(document, annotations).isEmpty
+    }
+
     /// Nächste Datei ohne KI-Feinschliff (geöffnetes Modul zuerst).
     private func nextRefinement() -> (moduleID: UUID, documentID: UUID)? {
         guard refinementEnabled else {
@@ -445,14 +458,15 @@ final class AnalysisCoordinator {
             let documents = indexes[moduleID]?.documents ?? []
             let server = usesServerAI
             let night = nightPlan
+            let extra: (IndexedDocument) -> Bool = { [self] in Self.needsNightWork($0, night) || Self.needsSupplement($0, docAnnotations(moduleID, $0.relativePath)) }
             let candidates = documents.filter {
-                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || Self.needsNightWork($0, night)
+                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || extra($0)
                         : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
             }
             if let next = candidates.first {
                 if server {
                     let p = LocalAIRefinement.progress(documents, replacingApple: true)
-                    let open = night == nil ? 0 : documents.filter { !LocalAIRefinement.needsRefinement($0, replacingApple: true) && Self.needsNightWork($0, night) }.count
+                    let open = documents.filter { !LocalAIRefinement.needsRefinement($0, replacingApple: true) && extra($0) }.count
                     refinement[moduleID] = (done: max(0, p.done - open), total: p.total)
                 } else {
                     let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
@@ -583,12 +597,15 @@ final class AnalysisCoordinator {
             // Notizen neu, wenn noch keine da sind, ein anderes Modell nachgebessert wird oder die Tiefenanalyse fehlt.
             let redoNotes = LocalAIRefinement.needsRefinement(document, replacingApple: true)
                 || (night.map { ($0.upgrade && Self.needsUpgrade(document, to: $0.model)) || ($0.deep && document.notes?.aiDepth != "deep") } ?? false)
+            let annotations = docAnnotations(moduleID, document.relativePath)
+            let title = model.graph[moduleID]?.title ?? ""
             if redoNotes {
-                updated = try await engine.refine(document, fileURL: fileURL, depth: night?.deep == true ? .deep : .standard)
+                updated = try await engine.refine(document, fileURL: fileURL, depth: night?.deep == true ? .deep : .standard, annotations: annotations)
+            } else if Self.needsSupplement(document, annotations) {
+                updated = try await engine.supplement(document, fileURL: fileURL, moduleTitle: title, annotations: annotations)
             }
-            if let night, night.cards, updated.notes != nil, updated.notes?.aiCards == nil || redoNotes {
-                let title = model.graph[moduleID]?.title ?? ""
-                let cards = try await engine.prepareCards(for: updated, fileURL: fileURL, moduleTitle: title)
+            if let night, night.cards, updated.notes != nil, redoNotes || (updated.notes?.aiCards == nil && !LocalAIRefinement.isFinal(document)) {
+                let cards = try await engine.prepareCards(for: updated, fileURL: fileURL, moduleTitle: title, annotations: annotations)
                 updated.notes?.aiCards = cards
                 updated.notes?.aiCardsModel = ai.model
             }
@@ -678,7 +695,9 @@ final class AnalysisCoordinator {
         let source = await Task.detached(priority: .userInitiated) { SourceText.load(fileURL, type: type, pages: pages) }.value
         defer { withExtendedLifetime(access) {} }
         do {
-            let text = try await LocalAIEngine(settings: settings.forRole(.chat)).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type)
+            await model.annotations.load(moduleID)
+            let text = try await LocalAIEngine(settings: settings.forRole(.chat)).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type,
+                                                                                           annotations: docAnnotations(moduleID, document.relativePath))
             guard text.count >= 20 else { return nil }
             _ = try await mutateIndex(moduleID) { $0.updateTopic(topicID) { $0.aiExplanation = text } }
             return text
