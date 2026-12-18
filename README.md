@@ -107,7 +107,9 @@ in dieser Zeit alle offenen Dateien aus. Optional nur in diesem Zeitraum (tagsü
 tagsüber, mit wach gehaltenem Rechner, und einmalig „alles neu auswerten“ (z. B. nach einem Modellwechsel). Mit **Tiefenanalyse**
 wertet das Nachtmodell jede Datei einmal ausführlich aus (längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne
 Organisatorisches, Gliederungsfolien und Wiederholungen). **Ausführliche Lernkarten vorbereiten** legt je Datei Karten mit
-erklärenden Antworten bereit; „Karten erzeugen › Lokale KI“ übernimmt sie dann ohne Wartezeit, in deine Stapel kommen sie erst dort.
+erklärenden Antworten bereit. Unter „Lernkarten › Aus Unterlagen › Lokale KI“ zeigt **Vorbereitete ansehen** sie ohne Wartezeit: Frage,
+Antwort und Seite je Datei, mit Haken zum Abwählen. In deine Stapel kommen sie erst, wenn du auf „übernehmen“ klickst; dasselbe gilt
+für frisch erzeugte KI-Karten.
 **Modul-Wissen verbessern** pflegt nach jedem Modul dessen `Modul.md` (siehe oben). Uni-Sheets muss dafür
 laufen (das Fenster darf zu sein; unter Windows bleibt die App dann im Infobereich) und der Rechner eingeschaltet, am besten am
 Netzteil. Aus dem Ruhezustand aufwecken kann die App ihn nicht. Außerhalb des Zeitraums startet „Jetzt trotzdem auswerten“ sofort.

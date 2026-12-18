@@ -287,13 +287,31 @@ struct GenerateSheet: View {
     @State private var status = ""
     @State private var fraction: Double = 0
     @State private var job: Task<Void, Never>?
+    /// KI-Karten zur Ansicht; in den Stapel kommen sie erst mit „Übernehmen“.
+    @State private var found: [FoundCard] = []
+    @State private var skipped = Set<UUID>()
+    @State private var confirmDiscard = false
+
+    private struct FoundCard: Identifiable {
+        let id = UUID()
+        let moduleID: UUID
+        let generated: LocalAIEngine.GeneratedCard
+    }
 
     private var aiReady: Bool { model.settings.localAI.isServerConfigured && model.settings.localAI.cards }
 
     var body: some View {
+        Group {
+            if found.isEmpty || busy { form } else { review }
+        }
+        .onAppear { if aiReady { method = .localAI } }
+        .onDisappear { job?.cancel() }
+    }
+
+    private var form: some View {
         let modules = model.graph.allNodes.filter { $0.kind == .module }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        sheetFrame(VStack(alignment: .leading, spacing: 12) {
+        return sheetFrame(VStack(alignment: .leading, spacing: 12) {
             Text("Karten aus Unterlagen erzeugen").font(.title3.weight(.semibold))
             Picker("Verfahren", selection: $method) {
                 Text("Eingebaute Analyse").tag(Method.builtIn)
@@ -306,7 +324,7 @@ struct GenerateSheet: View {
                 Text("Erzeugt pro Modul einen Stapel aus erkannten Begriffen mit vollständiger Erklärung und benannten Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernte und von dir gelöschte Karten bleiben unberührt; erneutes Erzeugen ergänzt nur Neues.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if aiReady {
-                Text("Die lokale KI (\(model.settings.localAI.model)) liest jede Datei samt Diagrammen und Scans und schreibt Frage-Antwort- und Lückentext-Karten mit Seitenangabe. Läuft nur auf diesem Mac und dauert je Datei etwa eine halbe bis eine Minute. Vorhandene Fragen werden nicht wiederholt.")
+                Text("Die lokale KI (\(model.settings.localAI.model)) liest jede Datei samt Diagrammen und Scans und schreibt Frage-Antwort- und Lückentext-Karten mit Seitenangabe. Läuft nur auf diesem Mac und dauert je Datei etwa eine halbe bis eine Minute. Vorhandene Fragen werden nicht wiederholt. Du siehst alle Karten, bevor sie in den Stapel kommen.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Picker("Karten je Datei", selection: $perFile) {
@@ -334,9 +352,9 @@ struct GenerateSheet: View {
             }
             .frame(maxHeight: 220)
             .disabled(busy)
-            if busy, method == .localAI {
+            if method == .localAI, !status.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ProgressView(value: fraction)
+                    if busy { ProgressView(value: fraction) }
                     Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
@@ -347,6 +365,11 @@ struct GenerateSheet: View {
                     if busy, let job { job.cancel() } else { dismiss() }
                 }
                 .keyboardShortcut(.cancelAction)
+                if method == .localAI {
+                    Button("Vorbereitete ansehen") { job = Task { await runAI(onlyPrepared: true) } }
+                        .disabled(selected.isEmpty || busy || !aiReady)
+                        .help("Zeigt nur die Karten, die der Nachtlauf schon vorbereitet hat, ohne Wartezeit")
+                }
                 Button(busy ? "Erzeuge …" : "Erzeugen") {
                     if method == .localAI {
                         job = Task { await runAI() }
@@ -358,8 +381,94 @@ struct GenerateSheet: View {
                 .disabled(selected.isEmpty || busy || (method == .localAI && !aiReady))
             }
         }, width: 500)
-        .onAppear { if aiReady { method = .localAI } }
-        .onDisappear { job?.cancel() }
+    }
+
+    // MARK: Ansehen und übernehmen
+
+    private var review: some View {
+        let chosen = found.count - skipped.count
+        // Reihenfolge der Dateien wie erzeugt.
+        var files: [(key: String, title: String, cards: [FoundCard])] = []
+        for c in found {
+            let key = c.moduleID.uuidString + c.generated.documentPath
+            if files.last?.key == key { files[files.count - 1].cards.append(c) } else {
+                files.append((key, "\(model.graph[c.moduleID]?.title ?? "Modul") · \(c.generated.documentTitle)", [c]))
+            }
+        }
+        return sheetFrame(VStack(alignment: .leading, spacing: 12) {
+            Text("\(found.count) Karten ansehen").font(.title3.weight(.semibold))
+            Text("Nimm den Haken bei Karten weg, die du nicht willst. Erst „Übernehmen“ legt die übrigen in die Modul-Stapel.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(files, id: \.key) { file in
+                        Toggle(isOn: keep(file.cards)) { Text("\(file.title) (\(file.cards.count))").font(.headline) }
+                            .padding(.top, 6)
+                        ForEach(file.cards) { c in
+                            Toggle(isOn: keep([c])) { cardText(c.generated.card) }
+                                .padding(.leading, 18)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 440)
+            HStack {
+                Button(skipped.isEmpty ? "Alle abwählen" : "Alle auswählen") { skipped = skipped.isEmpty ? Set(found.map(\.id)) : [] }
+                    .controlSize(.small)
+                Spacer()
+                Button("Verwerfen") { confirmDiscard = true }.keyboardShortcut(.cancelAction)
+                Button("\(chosen) übernehmen") { accept() }
+                    .buttonStyle(.accentProminent)
+                    .disabled(chosen == 0)
+            }
+        }, width: 680)
+        .confirmationDialog("Karten verwerfen?", isPresented: $confirmDiscard) {
+            Button("Verwerfen", role: .destructive) { dismiss() }
+            Button("Weiter ansehen", role: .cancel) {}
+        } message: {
+            Text("Es kommt nichts in deine Stapel. Im Nachtlauf vorbereitete Karten kannst du später wieder ansehen, gerade erzeugte sind weg.")
+        }
+    }
+
+    private func keep(_ cards: [FoundCard]) -> Binding<Bool> {
+        Binding(get: { cards.contains { !skipped.contains($0.id) } },
+                set: { on in if on { skipped.subtract(cards.map(\.id)) } else { skipped.formUnion(cards.map(\.id)) } })
+    }
+
+    private func cardText(_ c: LocalAIPrompts.AICard) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if c.type == .cloze {
+                Text(Cloze.render(c.front, ord: 0, reveal: false).map(\.text).joined()).fontWeight(.medium)
+                Text(Cloze.numbers(c.front).map { n in
+                    Cloze.render(c.front, ord: Cloze.numbers(c.front).firstIndex(of: n) ?? 0, reveal: true).filter { $0.kind == .revealed }.map(\.text).joined(separator: ", ")
+                }.joined(separator: " · "))
+            } else {
+                Text(c.front).fontWeight(.medium)
+                Text(c.back)
+            }
+            if let extra = c.extra, !extra.isEmpty { Text(extra).foregroundStyle(.secondary) }
+            Text("Seite \(c.pageIndex + 1)" + (c.type == .cloze ? " · Lückentext" : c.type == .reversed ? " · beidseitig" : ""))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func accept() {
+        let now = model.flashcards.nowMs
+        var added = 0, duplicates = 0
+        for (id, cards) in Dictionary(grouping: found.filter { !skipped.contains($0.id) }, by: \.moduleID) {
+            guard let node = model.graph[id] else { continue }
+            let key = id.uuidString.lowercased(), group = groupTitle(for: node)
+            model.flashcards.update { s in
+                let deckID = s.ensureModuleDeck(moduleID: key, title: node.title, groupTitle: group, now: now)
+                let r = s.addAICards(cards.map(\.generated), deckID: deckID, moduleID: key, now: now)
+                added += r.added; duplicates += r.duplicates
+            }
+        }
+        onDone("\(added) KI-Karten übernommen" + (duplicates > 0 ? ", \(duplicates) schon vorhandene oder gelöschte übersprungen" : ""))
+        dismiss()
     }
 
     /// Index eines Moduls mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
@@ -403,12 +512,14 @@ struct GenerateSheet: View {
         dismiss()
     }
 
-    /// Karten mit der lokalen KI: Datei für Datei, Ergebnisse landen sofort im Modul-Stapel (Abbrechen behält das Erzeugte).
-    private func runAI() async {
+    /// Karten mit der lokalen KI: Datei für Datei, danach zur Ansicht (Stoppen zeigt das bis dahin Erzeugte).
+    /// `onlyPrepared`: nur Karten aus dem Nachtlauf, ohne neue Anfragen an das Modell.
+    private func runAI(onlyPrepared: Bool = false) async {
         busy = true
+        found = []; skipped = []; status = ""
         defer { busy = false; job = nil }
         let engine = LocalAIEngine(settings: model.settings.localAI)
-        var added = 0, failed = 0
+        var failed = 0
         var stopError: String?
         let ids = model.graph.allNodes.filter { selected.contains($0.id) }.map(\.id)
         var jobs: [(moduleID: UUID, node: BubbleNode, doc: IndexedDocument, url: URL)] = []
@@ -421,20 +532,17 @@ struct GenerateSheet: View {
         for (i, j) in jobs.enumerated() {
             if Task.isCancelled { break }
             fraction = Double(i) / Double(max(1, jobs.count))
-            status = "\(i + 1) von \(jobs.count): \(LocalAIEngine.title(of: j.doc)) · \(added) Karten bisher"
+            status = "\(i + 1) von \(jobs.count): \(LocalAIEngine.title(of: j.doc)) · \(found.count) Karten bisher"
             let moduleKey = j.moduleID.uuidString.lowercased()
             let existing = model.flashcards.store.cards
                 .filter { c in model.flashcards.store.deck(c.deckID)?.moduleID == moduleKey }.map(\.front)
+                + found.filter { $0.moduleID == j.moduleID }.map(\.generated.card.front)
+            if onlyPrepared, LocalAIEngine.unusedPrepared(j.doc, existingFronts: existing)?.isEmpty ?? true { continue }
             let access = SecurityScopedAccess(j.url)
             do {
                 let cards = try await engine.cards(for: j.doc, fileURL: access.url.appending(path: j.doc.relativePath), moduleTitle: j.node.title,
-                                                   wanted: perFile == 0 ? nil : perFile, focus: focus.isEmpty ? nil : focus, existingFronts: existing)
-                let now = model.flashcards.nowMs
-                let group = groupTitle(for: j.node)
-                model.flashcards.update { s in
-                    let deckID = s.ensureModuleDeck(moduleID: moduleKey, title: j.node.title, groupTitle: group, now: now)
-                    added += s.addAICards(cards, deckID: deckID, moduleID: moduleKey, now: now).added
-                }
+                                                   wanted: perFile == 0 ? nil : perFile, focus: focus.isEmpty || onlyPrepared ? nil : focus, existingFronts: existing)
+                found += cards.map { FoundCard(moduleID: j.moduleID, generated: $0) }
             } catch let e as LocalAIError where e.kind == .cancelled {
                 break
             } catch let e as LocalAIError where e.kind == .unreachable || e.kind == .model {
@@ -446,12 +554,11 @@ struct GenerateSheet: View {
             }
             withExtendedLifetime(access) {}
         }
-        await engine.client.unload()
-        var text = "\(added) KI-Karten erzeugt"
-        if failed > 0 { text += ", \(failed) Datei(en) übersprungen" }
-        if let stopError { text = "Lokale KI: \(stopError)" + (added > 0 ? " (\(added) Karten erzeugt)" : "") }
-        onDone(text)
-        dismiss()
+        if !onlyPrepared { await engine.client.unload() }
+        if let stopError { status = "Lokale KI: \(stopError)" }
+        else if failed > 0 { status = "\(failed) Datei(en) übersprungen" }
+        else if found.isEmpty { status = onlyPrepared ? "Für diese Auswahl liegen keine neuen vorbereiteten Karten vor. Der Nachtlauf legt sie an." : "Keine neuen Karten gefunden." }
+        else { status = "" }
     }
 }
 

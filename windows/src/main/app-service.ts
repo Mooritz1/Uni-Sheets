@@ -549,7 +549,7 @@ export class AppService implements Omit<Api, never> {
     try { return await this.ai.explain(moduleID, topicID); }
     catch (e: any) { this.logs.add("warn", `KI-Erklärung: ${e?.message ?? e}`); return null; }
   }
-  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }) {
+  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }) {
     return this.ai.generateCards(moduleID, opts, (done, total, file) => this.emit({ type: "aiCards", done, total, file }));
   }
   async aiCancelCards() { this.ai.cancelCards(); }
