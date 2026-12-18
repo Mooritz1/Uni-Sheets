@@ -130,6 +130,14 @@ struct DocumentNotes: Codable, Sendable, Hashable {
     /// Im Nachtlauf vorbereitete, ausführliche Lernkarten (noch nicht in einem Stapel).
     var aiCards: [LocalAIPrompts.AICard]? = nil
     var aiCardsModel: String? = nil
+    /// KI-Formeln (gleiches Format wie `formulas`); werden bevorzugt angezeigt, siehe `mergedFormulas`.
+    var aiFormulas: [FormulaEntry]? = nil
+    /// Inhalts-Hash (`IndexedDocument.contentHash`), auf dem die KI-Felder beruhen. `aiDepth == "deep"` und gleicher
+    /// Hash = fertig: kein späterer KI-Lauf überschreibt die Datei (außer „Neu auswerten“ bzw. neue Anmerkungen).
+    var aiSourceHash: String? = nil
+    /// Anmerkungen (Markierungen, Kommentare, Lesezeichen), die die KI schon kennt: je Eintrag „Seite:Kurz-Hash“.
+    /// Kommen neue hinzu, ergänzt der nächste Lauf nur die betroffenen Abschnitte.
+    var aiAnnotationKeys: [String]? = nil
 
     static let empty = DocumentNotes(overview: "", digests: [], importantPoints: [], definitions: [], formulas: [],
                                      tasks: [], examHints: [])
@@ -142,5 +150,12 @@ struct DocumentNotes: Codable, Sendable, Hashable {
         func key(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
         let known = Set(ai.map { key($0.term) })
         return ai + base.filter { !known.contains(key($0.term)) }
+    }
+
+    /// KI-Formeln zuerst, danach Formeln der eingebauten Analyse mit anderem Ausdruck (Leerzeichen/Groß-Klein egal).
+    static func mergedFormulas(ai: [FormulaEntry]?, base: [FormulaEntry]) -> [FormulaEntry] {
+        guard let ai, !ai.isEmpty else { return base }
+        let known = Set(ai.map { FormulaExtractor.normalizedKey($0.expression) })
+        return ai + base.filter { !known.contains(FormulaExtractor.normalizedKey($0.expression)) }
     }
 }

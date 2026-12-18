@@ -63,6 +63,17 @@ final class AnnotationsController {
         commit(moduleID, before.updatingLayout(change))
     }
 
+    /// Dateien im Modul umbenannt/verschoben: Ergänzungen und Anordnung ziehen mit um (ältere Rückgängig-Stände kennen nur die alten Pfade).
+    func renamePaths(_ renames: [String: String], in moduleID: UUID) async {
+        await load(moduleID)
+        let before = annotations(for: moduleID)
+        let after = before.renamingPaths(renames)
+        guard after != before else { return }
+        undoStack.removeAll { $0.moduleID == moduleID }
+        canUndo = !undoStack.isEmpty
+        commit(moduleID, after)
+    }
+
     @discardableResult
     func undo(in moduleID: UUID) -> Bool {
         guard let at = undoStack.lastIndex(where: { $0.moduleID == moduleID }) else { return false }

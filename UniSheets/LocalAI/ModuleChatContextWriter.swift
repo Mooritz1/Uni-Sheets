@@ -7,10 +7,10 @@ actor ModuleChatContextWriter {
     init(store: ModuleChatStore) { self.store = store }
 
     /// Neue Kontexte übernehmen, Kontexte entfernter Dateien löschen.
-    func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>, moduleID: UUID) {
+    func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>, moves: [ChatContextMove] = [], moduleID: UUID) {
         var context = store.loadContext(moduleID)
         let before = context
-        context.merge(fresh, keeping: paths)
+        context.merge(fresh, keeping: paths, moves: moves)
         guard context != before else { return }
         try? store.saveContext(context, for: moduleID)
     }
@@ -22,9 +22,9 @@ extension AnalysisCoordinator {
     var chatStore: ModuleChatStore? { model.map { ModuleChatStore(base: $0.paths.base) } }
 
     /// Nach der Analyse: Seitentexte der gelesenen Dateien für den Chat speichern.
-    func saveChatContexts(_ contexts: [String: DocumentChatContext], index: ModuleIndex, moduleID: UUID) async {
+    func saveChatContexts(_ contexts: [String: DocumentChatContext], moves: [ChatContextMove] = [], index: ModuleIndex, moduleID: UUID) async {
         guard let writer = chatContextWriter else { return }
-        await writer.merge(contexts, keeping: Set(index.documents.map(\.relativePath)), moduleID: moduleID)
+        await writer.merge(contexts, keeping: Set(index.documents.map(\.relativePath)), moves: moves, moduleID: moduleID)
     }
 
     /// Kontext für Dateien nachholen, die vor dieser Version analysiert wurden (nur Textebene, ohne Texterkennung;

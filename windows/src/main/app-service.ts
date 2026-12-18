@@ -8,14 +8,14 @@ import { applyExtensionVisibility, mergeScan, syncOptions } from "../core/sync";
 import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
 import { extract } from "./extraction-client";
-import { collectionMarkdown, makeStudyGuide, studyGuideMarkdown } from "../core/studyguide";
+import { collectionMarkdown, makeStudyGuide, renameProgressPaths, studyGuideMarkdown } from "../core/studyguide";
 import { LogBuffer, buildReport, issueURL } from "../core/bugreport";
 import { TRANSFER_EXTENSION, TransferError, buildTransfer, decodeTransfer, encodeTransfer, transferPlan, transferProgress, transferSettings, transferToNodes } from "../core/transfer";
 import { emptyProgress } from "../core/srs";
-import { markNotified, normalizeStore, pendingReminders, type FlashStore } from "../core/cards";
+import { markNotified, normalizeStore, pendingReminders, renameCardPaths, type FlashStore } from "../core/cards";
 import { INDEX_SCHEMA_VERSION } from "../core/types";
 import { parseOutline, sanitizeFolderName, uniqueName, type PlanKind } from "../core/structure";
-import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, type Handnote, type ModuleAnnotations } from "../core/annotations";
+import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, renameAnnotationPaths, type Handnote, type ModuleAnnotations } from "../core/annotations";
 import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
@@ -100,11 +100,13 @@ export class AppService implements Omit<Api, never> {
       log: (l, m) => this.logs.add(l, m),
       aiNotes: this.settings.aiNotesEnabled,
       onModuleDone: (id) => { this.ai.schedule(id); this.chat.scheduleContexts([id]); },
-      saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
+      saveChatContexts: (id, contexts, keep, moves) => { void this.chat.saveContexts(id, contexts, keep, moves); },
+      renamePaths: (id, renames) => this.renamePaths(id, renames),
     });
     const knowledge = this.knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
     this.chat = new ChatService(store, {
       knowledge,
+      annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       settings: () => this.settings.localAI,
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
       loadIndex: (id) => this.analysis.loadIndex(id),
@@ -124,6 +126,7 @@ export class AppService implements Omit<Api, never> {
       currentModule: () => this.currentModuleID,
       log: (l, m) => this.logs.add(l, m),
       knowledge,
+      annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });
@@ -613,6 +616,16 @@ export class AppService implements Omit<Api, never> {
   async saveAnnotations(a: ModuleAnnotations) {
     if (!/^[\w-]+$/.test(a.moduleNodeID)) return;
     this.store.write(`Annotations/${a.moduleNodeID}.json`, a);
+  }
+  /** Dateien im Modul umbenannt/verschoben: Ergänzungen, Lernstand und Kartenquellen hängen am Pfad und ziehen mit um. */
+  private renamePaths(moduleID: string, renames: Record<string, string>) {
+    const ann = this.store.read(`Annotations/${moduleID}.json`);
+    if (ann) this.store.write(`Annotations/${moduleID}.json`, renameAnnotationPaths(normalizeAnnotations(ann, moduleID), renames));
+    const progress = this.store.read<StudyProgress>(`Progress/${moduleID}.json`);
+    if (progress) this.store.write(`Progress/${moduleID}.json`, renameProgressPaths({ ...emptyProgress(moduleID), ...progress }, renames));
+    const cards = this.store.read("flashcards.json");
+    if (cards) { this.store.write("flashcards.json", renameCardPaths(normalizeStore(cards), moduleID, renames)); this.emit({ type: "cards" }); }
+    this.emit({ type: "renamed", moduleID, renames });
   }
   /** Mitschrift-Dateien (Fotos, Scans, PDF) in den App-Ordner kopieren. Ohne `paths` öffnet sich die Dateiauswahl. */
   async importHandnotes(moduleID: string, pageIndex: number | null, markID?: string, paths?: string[]): Promise<Handnote[]> {

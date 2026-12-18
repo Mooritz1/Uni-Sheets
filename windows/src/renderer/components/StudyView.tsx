@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudyGuide } from "../../core/studyguide";
-import { taskKey, topicKey, topicProgress } from "../../core/studyguide";
+import { renameProgressPaths, taskKey, topicKey, topicProgress } from "../../core/studyguide";
 import { counts as cardCounts, createDeck, suggestionsFromGuide, syncModuleDeck } from "../../core/cards";
 import { FlashProvider, tzMin, useFlash } from "./cards/useFlash";
 import { flattenTopic, numbered } from "../../core/outline";
 import { nextStatus } from "../../core/srs";
 import type { StudyProgress, TopicStatus } from "../../core/types";
-import { api } from "../lib/bridge";
+import { api, onEvent } from "../lib/bridge";
 import { useApp } from "../store";
 import { Markdown } from "./ModuleChat";
 
@@ -31,6 +31,8 @@ export function StudyView({ moduleID }: { moduleID: string }) {
     saveTimer.current = setTimeout(() => void api.saveProgress(n), 500);
     return n;
   });
+  // Dateien umbenannt/verschoben: Schlüssel nachziehen, sonst schriebe das nächste Speichern die alten Pfade zurück.
+  useEffect(() => onEvent((e) => { if (e.type === "renamed" && e.moduleID === moduleID) update((p) => renameProgressPaths(p, e.renames)); }), [moduleID]);
   if (!guide || !progress) return <div className="empty"><div className="muted">Lernzettel wird erstellt …</div></div>;
   if (!guide.chapters.length) return <div className="empty"><div><div style={{ fontWeight: 600 }}>Noch keine Inhalte</div><div className="muted">Sobald das Modul analysiert ist, entsteht hier der Lernzettel.</div></div></div>;
   const tp = topicProgress(guide, progress);

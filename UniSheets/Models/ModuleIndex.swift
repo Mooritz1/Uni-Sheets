@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Unterstützte Dateitypen. PDF ist Hauptformat, der Rest sind Fallbacks.
@@ -77,6 +78,29 @@ struct FileFingerprint: Codable, Sendable, Hashable {
     }
 }
 
+/// Inhalts-Fingerabdruck einer Datei: SHA-256 der kompletten Dateibytes, hexadezimal und kleingeschrieben.
+/// Gleicher Hash = gleicher Inhalt, auch wenn iCloud die Datei neu geschrieben oder jemand sie verschoben hat.
+/// Spiegel: `sha256File` in `windows/src/main/hash.ts`.
+enum ContentHash {
+    /// Liest die Datei in 1-MB-Stücken (speicherschonend). `nil`, wenn sie nicht lesbar ist.
+    static func sha256(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        do {
+            // Am Dateiende liefert `read` nil bzw. leere Daten; Lesefehler wirft es.
+            while try autoreleasepool(invoking: {
+                guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
+                hasher.update(data: chunk)
+                return true
+            }) {}
+        } catch { return nil }
+        return hex(hasher.finalize())
+    }
+
+    private static func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
+}
+
 /// Art eines extrahierten Stichpunkts.
 enum KeyPointKind: String, Codable, Sendable {
     case keyPoint
@@ -139,6 +163,8 @@ struct IndexedDocument: Identifiable, Codable, Sendable, Hashable {
     var sequenceNumber: Int? = nil
     /// Lernnotizen (Überblick, Kernpunkte, Formeln, Begriffe, Aufgaben).
     var notes: DocumentNotes? = nil
+    /// SHA-256 der Dateibytes (`ContentHash`). Fehlt bei älteren Indizes; wird beim nächsten Lauf einmalig nachgerechnet.
+    var contentHash: String? = nil
 
     var resolvedKind: DocumentKind { kind ?? .other }
 }

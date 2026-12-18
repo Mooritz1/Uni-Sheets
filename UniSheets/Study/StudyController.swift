@@ -61,6 +61,13 @@ final class StudyController {
         mutate(moduleID) { $0.cards = [:] }
     }
 
+    /// Dateien im Modul umbenannt/verschoben: Lernstand zieht mit um.
+    func renamePaths(_ renames: [String: String], in moduleID: UUID) async {
+        await load(moduleID)
+        let after = progress(for: moduleID).renamingPaths(renames)
+        if after != progress(for: moduleID) { mutate(moduleID) { $0 = after } }
+    }
+
     /// Modul entfernt: Fortschritt verwerfen.
     func forget(_ moduleID: UUID) {
         progress[moduleID] = nil

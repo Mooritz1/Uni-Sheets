@@ -6,7 +6,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
-  applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
+  annotationHints, annotationKeys, applySupplement, attachHints, hintText, newAnnotationKeys, supplementPrompt, supplementSpecs,
+  applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, isFinal, needsAIRefinement, notesPrompt, overviewPrompt,
   parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf, allowsRefinement,
   BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark, forRole,
   BENCHMARK_CHAT_MODULE, BENCHMARK_ANSWER_QUESTION, BENCHMARK_HONESTY_QUESTION, benchmarkChatPrompt, chatSystemPrompt, scoreAnswer, scoreCards, scoreHonesty,
@@ -15,6 +16,7 @@ import {
   type AICard, type AIStatus, type BenchmarkResult, type LocalAISettings, type ModelInfo, type NotesResult,
 } from "../core/localai";
 import { benchmarkSlideJPEG } from "./benchmark-slide";
+import { docOf, emptyAnnotations, emptyDoc, type DocAnnotations, type ModuleAnnotations } from "../core/annotations";
 import type { IndexedDocument, ModuleIndex, Topic } from "../core/types";
 import { aiSource } from "./extraction-client";
 import type { KnowledgeStore } from "./knowledge-store";
@@ -50,6 +52,8 @@ export interface AIHost {
   loadBenchmark?(): unknown;
   /** Modul-Wissen (`Kontext/…/Modul.md`), das der Nachtlauf verbessert. */
   knowledge?: KnowledgeStore;
+  /** Markierungen, Kommentare, Lesezeichen des Moduls. */
+  annotations?(moduleID: string): ModuleAnnotations;
 }
 
 /** Was der geplante Durchlauf an schon ausgewerteten Dateien noch tun soll. Spiegel: `AnalysisCoordinator.NightPlan`. */
@@ -58,11 +62,18 @@ export interface NightPlan { model: string; deep: boolean; cards: boolean; upgra
 /** Hat der Nachtlauf an dieser (schon ausgewerteten) Datei noch etwas zu tun? */
 export function needsNightWork(doc: IndexedDocument, plan: NightPlan | null): boolean {
   const n = doc.notes;
-  if (!plan || !n?.aiRefinedAt || doc.failed || doc.kind === "organisational" || doc.pageCount <= 0) return false;
+  if (!plan || !n?.aiRefinedAt || doc.failed || doc.kind === "organisational" || doc.pageCount <= 0 || isFinal(doc)) return false;
   if (plan.upgrade && needsNightUpgrade(doc, plan.model)) return true;
   if (plan.deep && n.aiDepth !== "deep") return true;
   return plan.cards && n.aiCards === undefined;
 }
+
+/**
+ * Gibt es in einer schon ausgewerteten Datei neue Markierungen, Kommentare oder Lesezeichen? Gilt auch für fertige
+ * Tiefenanalysen: dort wird nur ergänzt (`supplementDocument`), nichts ersetzt. Spiegel: `AnalysisCoordinator.needsSupplement`.
+ */
+export const needsSupplement = (doc: IndexedDocument, a: DocAnnotations): boolean =>
+  !!doc.notes?.aiRefinedAt && !doc.failed && doc.kind !== "organisational" && doc.pageCount > 0 && !needsAIRefinement(doc) && newAnnotationKeys(doc, a).length > 0;
 
 /** Zahl der vorbereiteten Karten je Datei (nach Seitenzahl). Spiegel: `LocalAIEngine.preparedCardCount`. */
 export const preparedCardCount = (d: IndexedDocument) => Math.min(40, Math.max(6, Math.round(d.pageCount * 0.9)));
@@ -77,7 +88,7 @@ export function unusedPrepared(doc: IndexedDocument, existingFronts: string[]): 
 
 /** Datei wurde tagsüber von einem anderen Modell ausgewertet als dem Nachtmodell. */
 export function needsNightUpgrade(doc: IndexedDocument, nightModel: string | null): boolean {
-  if (!nightModel || !doc.notes?.aiRefinedAt || !doc.notes.aiModel || doc.failed) return false;
+  if (!nightModel || !doc.notes?.aiRefinedAt || !doc.notes.aiModel || doc.failed || isFinal(doc)) return false;
   return doc.notes.aiModel !== "Apple Intelligence" && !sameModel(doc.notes.aiModel, nightModel);
 }
 
@@ -118,7 +129,10 @@ export class AIService {
       upgrade: s.schedule.upgradeToNightModel && !!s.nightModel && !sameModel(s.nightModel, s.model),
     };
   }
-  private needsWork(d: IndexedDocument) { return needsAIRefinement(d) || needsNightWork(d, this.nightPlan); }
+  private annotationsOf(moduleID: string): (d: IndexedDocument) => DocAnnotations {
+    const a = this.host.annotations?.(moduleID) ?? emptyAnnotations(moduleID);
+    return (d) => docOf(a, d.relativePath);
+  }
   /** Nachtlauf: Module, deren Modul-Wissen verbessert werden soll, und schon erledigte in diesem Zeitraum. */
   private knowledgeQueue: string[] = [];
   private knowledgeDone = new Set<string>();
@@ -371,11 +385,12 @@ export class AIService {
     const idx = this.host.loadIndex(moduleID);
     const mod = this.host.resolveModule(moduleID);
     if (!idx || !mod) return true;
-    const doc = idx.documents.find((d) => this.needsWork(d) && !this.failed.has(d.id));
-    const plan = this.nightPlan;
+    const plan = this.nightPlan, marks = this.annotationsOf(moduleID);
+    const extra = (d: IndexedDocument) => needsNightWork(d, plan) || needsSupplement(d, marks(d));
+    const doc = idx.documents.find((d) => (needsAIRefinement(d) || extra(d)) && !this.failed.has(d.id));
     const p0 = refinementProgress(idx.documents);
-    // Nachtarbeit an schon ausgewerteten Dateien zählt als noch offen.
-    const open = plan ? idx.documents.filter((d) => !needsAIRefinement(d) && needsNightWork(d, plan)).length : 0;
+    // Nachtarbeit und Ergänzungen an schon ausgewerteten Dateien zählen als noch offen.
+    const open = idx.documents.filter((d) => !needsAIRefinement(d) && extra(d)).length;
     const prog = { done: Math.max(0, p0.done - open), total: p0.total };
     if (!doc) return true;
     while ((this.host.analysisBusy() || this.cardsRunning || this.benchRunning) && !this.stopped) await new Promise((r) => setTimeout(r, 1500));
@@ -383,9 +398,11 @@ export class AIService {
     try {
       // Notizen neu, wenn noch keine da sind, ein anderes Modell nachgebessert wird oder die Tiefenanalyse fehlt.
       const redoNotes = needsAIRefinement(doc) || (!!plan && ((plan.upgrade && needsNightUpgrade(doc, plan.model)) || (plan.deep && doc.notes?.aiDepth !== "deep")));
-      let updated = redoNotes ? await this.refineDocument(doc, mod.dir, plan?.deep ? "deep" : "standard") : doc;
-      if (plan?.cards && updated.notes && (updated.notes.aiCards === undefined || redoNotes)) {
-        const cards = await this.prepareCards(updated, mod.dir, mod.name);
+      const annotations = marks(doc);
+      let updated = redoNotes ? await this.refineDocument(doc, mod.dir, plan?.deep ? "deep" : "standard", annotations)
+        : needsSupplement(doc, annotations) ? await this.supplementDocument(doc, mod.dir, mod.name, annotations) : doc;
+      if (plan?.cards && updated.notes && (redoNotes || (updated.notes.aiCards === undefined && !isFinal(doc)))) {
+        const cards = await this.prepareCards(updated, mod.dir, mod.name, annotations);
         updated = { ...updated, notes: { ...updated.notes!, aiCards: cards, aiCardsModel: forRole(this.host.settings(), "night").model } };
       }
       // Datei könnte sich zwischenzeitlich geändert haben: nur übernehmen, wenn der Fingerabdruck noch passt.
@@ -411,14 +428,48 @@ export class AIService {
     return false;
   }
 
-  /** Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick. */
-  async refineDocument(doc: IndexedDocument, moduleDir: string, depth: Depth = "standard"): Promise<IndexedDocument> {
+  /** Einstellungen und Client für die Hintergrund-Auswertung. */
+  private refineClient(): { s: LocalAISettings; c: LocalAIClient } {
     const configured = this.host.settings();
     // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlich (Zeit spielt nachts keine Rolle).
     const night = this.activity.scheduledUntil !== null;
     const s: LocalAISettings = night ? { ...forRole(configured, "night"), ...(configured.schedule.thorough || configured.schedule.deepAnalysis ? { preset: "thorough" as const } : {}) } : configured;
     // Nachts dürfen große Modelle sich Zeit lassen.
-    const c = new LocalAIClient(s, undefined, night ? 1_800_000 : 300_000);
+    return { s, c: new LocalAIClient(s, undefined, night ? 1_800_000 : 300_000) };
+  }
+
+  /**
+   * Neue Markierungen/Kommentare in einer schon ausgewerteten Datei: nur die betroffenen Seiten ansehen und anhängen,
+   * was dazu fehlt (Stichpunkte, Begriffe und – falls es vorbereitete Karten gibt – Karten). Spiegel: `LocalAIEngine.supplement`.
+   */
+  async supplementDocument(doc: IndexedDocument, moduleDir: string, moduleTitle: string, annotations: DocAnnotations): Promise<IndexedDocument> {
+    const { s, c } = this.refineClient();
+    const caps = await c.capabilities();
+    const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
+    const ctrl = new AbortController(); this.refineAbort = ctrl;
+    const src = await aiSource({ filePath: path.join(moduleDir, ...doc.relativePath.split("/")), type: doc.fileType, sections: supplementSpecs(doc, newAnnotationKeys(doc, annotations)), vision, tuning: tuningOf(s) });
+    const results: NotesResult[] = [], cards: AICard[] = [], prepared = doc.notes?.aiCards;
+    for (const b of attachHints(annotations, src.batches)) {
+      if (this.stopped) throw new LocalAIError("Abgebrochen", "cancelled");
+      const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
+      const pages = new Set(b.sections.map((x) => x.firstPage));
+      // Stichpunkte tragen die erste Seite ihres Abschnitts: die der betroffenen Themen nennen.
+      const starts = new Set([...pages, ...sectionSpecs(doc).filter((x) => [...pages].some((p) => x.firstPage <= p && p <= x.lastPage)).map((x) => x.firstPage)]);
+      const existing = (doc.notes?.aiKeyPoints ?? []).filter((k) => starts.has(k.pageIndex)).map((k) => k.text);
+      results.push(parseNotes(await c.chat({ system: SYSTEM_PROMPT, prompt: supplementPrompt({ documentTitle: docTitle(doc), kind: doc.kind ?? "other", batch: b, existing }), images, schema: NOTES_SCHEMA, maxTokens: 2000 }, ctrl.signal), b));
+      if (!prepared) continue;
+      const fronts = [...prepared.filter((k) => starts.has(k.pageIndex ?? 0)).map((k) => k.front), ...cards.map((k) => k.front)];
+      cards.push(...parseCards(await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle, documentTitle: docTitle(doc), batch: b, count: b.sections.length, existingFronts: fronts, depth: "deep" }), images, schema: CARDS_SCHEMA, maxTokens: 3000, temperature: 0.3 }, ctrl.signal), b));
+    }
+    return applySupplement(doc, results, cards, annotationKeys(annotations), randomUUID);
+  }
+
+  /**
+   * Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick.
+   * Markierungen und Kommentare (`annotations`) gehen als Hinweise mit.
+   */
+  async refineDocument(doc: IndexedDocument, moduleDir: string, depth: Depth = "standard", annotations: DocAnnotations = emptyDoc()): Promise<IndexedDocument> {
+    const { s, c } = this.refineClient();
     const deep = depth === "deep", factor = deep ? 2 : 1;
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
@@ -426,21 +477,23 @@ export class AIService {
     const file = path.join(moduleDir, ...doc.relativePath.split("/"));
     const src = await aiSource({ filePath: file, type: doc.fileType, sections: sectionSpecs(doc), vision, tuning: tuningOf(s) });
     const title = docTitle(doc), kind = doc.kind ?? "other";
+    const batches = attachHints(annotations, src.batches);
+    const finish = (d: IndexedDocument): IndexedDocument => { const x = withDepth(d, depth); return x.notes ? { ...x, notes: { ...x.notes, aiAnnotationKeys: annotationKeys(annotations) } } : x; };
     if (doc.fileType === "image") {
       const img = src.images[0];
-      const r = parseImage(await c.chat({ system: SYSTEM_PROMPT, prompt: imagePrompt({ fileTitle: title, ocrText: src.ocrText }), images: img ? [img] : undefined, schema: IMAGE_SCHEMA, maxTokens: 1200 }, ctrl.signal));
+      const r = parseImage(await c.chat({ system: SYSTEM_PROMPT, prompt: imagePrompt({ fileTitle: title, ocrText: src.ocrText, hints: batches[0]?.sections[0]?.hints }), images: img ? [img] : undefined, schema: IMAGE_SCHEMA, maxTokens: 1200 }, ctrl.signal));
       const results: NotesResult[] = [{ summaries: [r.overview], keyPoints: r.keyPoints.map((text) => ({ text, pageIndex: 0 })), terms: r.terms.map((t) => ({ ...t, pageIndex: 0 })) }];
       const out = applyRefinement(doc, { sections: src.batches.flatMap((b) => b.sections), results, overview: r.overview, examFocus: [], model: s.model }, new Date(), randomUUID);
-      return withDepth(out, depth);
+      return finish(out);
     }
     const results: NotesResult[] = [];
     // Passt die Unterlage in einen Aufruf, kommt der Überblick gleich mit (eine Anfrage weniger, deutlich schneller).
-    const single = src.batches.length === 1;
+    const single = batches.length === 1;
     let overview: string | null = null, examFocus: string[] = [];
-    for (let i = 0; i < src.batches.length; i++) {
-      const b = src.batches[i];
+    for (let i = 0; i < batches.length; i++) {
+      const b = batches[i];
       const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
-      const text = await c.chat({ system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: title, kind, batch: b, part: i + 1, parts: src.batches.length, withOverview: single, depth }), images, schema: single ? NOTES_OVERVIEW_SCHEMA : NOTES_SCHEMA, maxTokens: (single ? 3000 : 2400) * factor }, ctrl.signal);
+      const text = await c.chat({ system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: title, kind, batch: b, part: i + 1, parts: batches.length, withOverview: single, depth }), images, schema: single ? NOTES_OVERVIEW_SCHEMA : NOTES_SCHEMA, maxTokens: (single ? 3000 : 2400) * factor }, ctrl.signal);
       results.push(parseNotes(text, b));
       if (single) { const o = parseOverview(text); overview = o.overview; examFocus = o.examFocus; }
       if (this.stopped) throw new LocalAIError("Abgebrochen", "cancelled");
@@ -451,11 +504,11 @@ export class AIService {
       const o = parseOverview(await c.chat({ system: SYSTEM_PROMPT, prompt: overviewPrompt({ documentTitle: title, kind, summaries, depth }), schema: OVERVIEW_SCHEMA, maxTokens: deep ? 1600 : 900 }, ctrl.signal));
       overview = o.overview; examFocus = o.examFocus;
     }
-    return withDepth(applyRefinement(doc, { sections, results, overview, examFocus, model: s.model }, new Date(), randomUUID), depth);
+    return finish(applyRefinement(doc, { sections, results, overview, examFocus, model: s.model }, new Date(), randomUUID));
   }
 
   /** Nachtlauf: ausführliche Lernkarten einer Datei vorbereiten (landen in `notes.aiCards`, nicht im Stapel). */
-  private async prepareCards(doc: IndexedDocument, moduleDir: string, moduleTitle: string): Promise<AICard[]> {
+  private async prepareCards(doc: IndexedDocument, moduleDir: string, moduleTitle: string, annotations: DocAnnotations): Promise<AICard[]> {
     const s = forRole(this.host.settings(), "night");
     const c = new LocalAIClient(s, undefined, 1_800_000);
     const caps = await c.capabilities();
@@ -465,7 +518,7 @@ export class AIService {
     const wanted = preparedCardCount(doc);
     const total = Math.max(1, src.batches.reduce((n, x) => n + x.sections.length, 0));
     const out: AICard[] = []; const fronts: string[] = [];
-    for (const b of src.batches) {
+    for (const b of attachHints(annotations, src.batches)) {
       if (this.stopped) throw new LocalAIError("Abgebrochen", "cancelled");
       const share = Math.max(2, Math.round(wanted * b.sections.length / total));
       const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
@@ -496,7 +549,8 @@ export class AIService {
       const imagePages = src.batches.flatMap((b) => b.imagePages).filter((p) => src.images[p]).slice(0, tuning.imagesPerCall);
       const text = (await c.chat({
         system: SYSTEM_PROMPT.replace("- Antworte ausschließlich mit JSON im verlangten Format.", ""),
-        prompt: explanationPrompt({ topicTitle: t.title, keyPoints: t.keyPoints.map((k) => k.text), sourceText: src.batches.map((b) => b.sections.map((x) => x.text).join("\n")).join("\n"), imagePages }),
+        prompt: explanationPrompt({ topicTitle: t.title, keyPoints: t.keyPoints.map((k) => k.text), sourceText: src.batches.map((b) => b.sections.map((x) => x.text).join("\n")).join("\n"), imagePages,
+          hints: hintText(annotationHints(this.annotationsOf(moduleID)(d)), { first: t.pageIndex, last: end }) }),
         images: imagePages.length ? imagePages.map((p) => src.images[p]) : undefined, maxTokens: 600,
       })).trim();
       if (text.length < 20) return null;
@@ -538,7 +592,7 @@ export class AIService {
           for (const card of prepared.slice(0, o.perDocument ?? prepared.length)) { out.push({ ...card, documentPath: d.relativePath, documentTitle: docTitle(d) }); fronts.push(card.front); }
           continue;
         }
-        for (const b of src.batches) {
+        for (const b of attachHints(this.annotationsOf(moduleID)(d), src.batches)) {
           const share = Math.max(2, Math.round(wanted * (b.sections.length / Math.max(1, src.batches.reduce((n, x) => n + x.sections.length, 0)))));
           const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
           const text = await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle: mod.name, documentTitle: docTitle(d), batch: b, count: share, focus: o.focus, existingFronts: fronts }), images, schema: CARDS_SCHEMA, maxTokens: 3000, temperature: 0.3 }, ctrl.signal);

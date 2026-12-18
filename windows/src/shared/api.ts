@@ -154,6 +154,8 @@ export type AppEvent =
   | { type: "settings"; settings: AppSettings }
   | { type: "phase"; moduleID: string; phase: AnalysisPhase | null; overall: AppState["overall"] }
   | { type: "index"; moduleID: string }
+  /** Dateien im Modul umbenannt/verschoben (alt → neu): offene Ansichten ziehen ihre Schlüssel nach. */
+  | { type: "renamed"; moduleID: string; renames: Record<string, string> }
   | { type: "scanning"; ids: string[] }
   | { type: "cards" }
   | { type: "alert"; title: string; message: string }

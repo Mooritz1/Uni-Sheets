@@ -17,7 +17,9 @@ struct LocalAIEngine: Sendable {
     }
 
     /// Eine Datei auswerten: Abschnitte (mit Seitenbildern) → Kurzfassungen, Stichpunkte, Begriffe → Überblick.
-    func refine(_ doc: IndexedDocument, fileURL: URL, depth: LocalAIPrompts.Depth = .standard) async throws -> IndexedDocument {
+    /// Markierungen und Kommentare (`annotations`) gehen als Hinweise mit.
+    func refine(_ doc: IndexedDocument, fileURL: URL, depth: LocalAIPrompts.Depth = .standard,
+                annotations: DocAnnotations = DocAnnotations()) async throws -> IndexedDocument {
         let client = self.client
         let tuning = settings.tuning
         let vision = await client.supportsVision()
@@ -28,28 +30,32 @@ struct LocalAIEngine: Sendable {
         }.value
         let title = Self.title(of: doc)
         let kind = doc.resolvedKind
-        let sections = src.batches.flatMap(\.sections)
+        let batches = AnnotationHints.attach(annotations, to: src.batches)
+        let sections = batches.flatMap(\.sections)
 
         if type == .image {
             let images = src.images[0].map { [$0] } ?? []
             let r = LocalAIPrompts.parseImage(try await client.chat(AIChatRequest(
-                system: LocalAIPrompts.system, prompt: LocalAIPrompts.imagePrompt(fileTitle: title, ocrText: src.ocrText),
+                system: LocalAIPrompts.system, prompt: LocalAIPrompts.imagePrompt(fileTitle: title, ocrText: src.ocrText, hints: sections.first?.hints ?? ""),
                 images: images, schema: LocalAIPrompts.imageSchema, maxTokens: 1_200)))
             let result = LocalAIPrompts.NotesResult(summaries: [r.overview], keyPoints: r.keyPoints.map { ($0, 0) },
                                                     terms: r.terms.map { ($0.term, $0.explanation, 0) })
-            return LocalAIRefinement.apply(.init(sections: sections, results: [result], overview: r.overview, examFocus: [], model: settings.model), to: doc)
+            var refined = LocalAIRefinement.apply(.init(sections: sections, results: [result], overview: r.overview, examFocus: [], model: settings.model), to: doc)
+            refined.notes?.aiDepth = depth == .deep ? "deep" : nil
+            refined.notes?.aiAnnotationKeys = AnnotationHints.keys(annotations)
+            return refined
         }
 
         var results: [LocalAIPrompts.NotesResult] = []
         // Passt die Unterlage in einen Aufruf, kommt der Überblick gleich mit (eine Anfrage weniger, deutlich schneller).
-        let single = src.batches.count == 1
+        let single = batches.count == 1
         var overview: String?, focus: [String] = []
-        for (i, batch) in src.batches.enumerated() {
+        for (i, batch) in batches.enumerated() {
             try Task.checkCancellation()
             let images = batch.imagePages.compactMap { src.images[$0] }
             let text = try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system,
-                prompt: LocalAIPrompts.notesPrompt(documentTitle: title, kind: kind, batch: batch, part: i + 1, parts: src.batches.count,
+                prompt: LocalAIPrompts.notesPrompt(documentTitle: title, kind: kind, batch: batch, part: i + 1, parts: batches.count,
                                                    withOverview: single, depth: depth),
                 images: images, schema: single ? LocalAIPrompts.notesOverviewSchema : LocalAIPrompts.notesSchema,
                 maxTokens: (single ? 3_000 : 2_400) * (depth == .deep ? 2 : 1)))
@@ -72,21 +78,62 @@ struct LocalAIEngine: Sendable {
         }
         var refined = LocalAIRefinement.apply(.init(sections: sections, results: results, overview: overview, examFocus: focus, model: settings.model), to: doc)
         refined.notes?.aiDepth = depth == .deep ? "deep" : nil
+        refined.notes?.aiAnnotationKeys = AnnotationHints.keys(annotations)
         return refined
+    }
+
+    /// Neue Markierungen/Kommentare in einer schon ausgewerteten Datei: nur die betroffenen Seiten ansehen und anhängen,
+    /// was dazu fehlt (Stichpunkte, Begriffe und – falls es vorbereitete Karten gibt – Karten).
+    func supplement(_ doc: IndexedDocument, fileURL: URL, moduleTitle: String, annotations: DocAnnotations) async throws -> IndexedDocument {
+        let client = self.client
+        let tuning = settings.tuning
+        let vision = await client.supportsVision()
+        let specs = LocalAIRefinement.supplementSpecs(doc, newKeys: AnnotationHints.newKeys(doc, annotations))
+        let type = doc.fileType
+        let src = await Task.detached(priority: .utility) {
+            AISourceLoader.load(fileURL, type: type, sections: specs, vision: vision, tuning: tuning)
+        }.value
+        let title = Self.title(of: doc)
+        var results: [LocalAIPrompts.NotesResult] = []
+        var cards: [LocalAIPrompts.AICard] = []
+        for batch in AnnotationHints.attach(annotations, to: src.batches) {
+            try Task.checkCancellation()
+            let images = batch.imagePages.compactMap { src.images[$0] }
+            let pages = Set(batch.sections.map(\.firstPage))
+            // Stichpunkte tragen die erste Seite ihres Abschnitts: die der betroffenen Themen zuerst nennen.
+            let starts = Set(LocalAIRefinement.sectionSpecs(doc).filter { s in pages.contains { s.firstPage <= $0 && $0 <= s.lastPage } }.map(\.firstPage)).union(pages)
+            let existing = (doc.notes?.aiKeyPoints ?? []).filter { starts.contains($0.pageIndex) }.map(\.text)
+            let text = try await client.chat(AIChatRequest(
+                system: LocalAIPrompts.system,
+                prompt: LocalAIPrompts.supplementPrompt(documentTitle: title, kind: doc.resolvedKind, batch: batch, existing: existing),
+                images: images, schema: LocalAIPrompts.notesSchema, maxTokens: 2_000))
+            results.append(LocalAIPrompts.parseNotes(text, batch: batch))
+            guard let prepared = doc.notes?.aiCards else { continue }
+            try Task.checkCancellation()
+            let fronts = prepared.filter { starts.contains($0.pageIndex) || pages.contains($0.pageIndex) }.map(\.front) + cards.map(\.front)
+            let reply = try await client.chat(AIChatRequest(
+                system: LocalAIPrompts.system,
+                prompt: LocalAIPrompts.cardsPrompt(moduleTitle: moduleTitle, documentTitle: title, batch: batch, count: batch.sections.count, focus: nil,
+                                                   existingFronts: fronts, depth: .deep),
+                images: images, schema: LocalAIPrompts.cardsSchema, maxTokens: 3_000, temperature: 0.3))
+            cards += LocalAIPrompts.parseCards(reply, batch: batch)
+        }
+        return LocalAIRefinement.supplement(doc, results: results, cards: cards, annotationKeys: AnnotationHints.keys(annotations))
     }
 
     /// Kartenzahl, die der Nachtlauf je Datei vorbereitet (nach Umfang).
     static func preparedCardCount(_ doc: IndexedDocument) -> Int { min(40, max(6, Int((Double(doc.pageCount) * 0.9).rounded()))) }
 
     /// Nachtlauf: ausführliche Lernkarten einer Datei vorbereiten (landen in `notes.aiCards`, nicht im Stapel).
-    func prepareCards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String) async throws -> [LocalAIPrompts.AICard] {
+    func prepareCards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String, annotations: DocAnnotations = DocAnnotations()) async throws -> [LocalAIPrompts.AICard] {
         try await cards(for: doc, fileURL: fileURL, moduleTitle: moduleTitle, wanted: Self.preparedCardCount(doc), focus: nil,
-                        existingFronts: [], depth: .deep, usePrepared: false).map(\.card)
+                        existingFronts: [], depth: .deep, usePrepared: false, annotations: annotations).map(\.card)
     }
 
     /// Erklärung zu einem Thema (Fließtext).
     /// `fileURL`/`type`: Mit Bildverständnis gehen Seiten des Themas mit Abbildungen, Diagrammen oder Scans als Bild mit.
-    func explain(topic: Topic, sourceText: String, fileURL: URL? = nil, type: DocumentFileType = .pdf) async throws -> String {
+    func explain(topic: Topic, sourceText: String, fileURL: URL? = nil, type: DocumentFileType = .pdf,
+                 annotations: DocAnnotations = DocAnnotations()) async throws -> String {
         var images: [Data] = []
         var pages: [Int] = []
         if let fileURL, await client.supportsVision() {
@@ -102,7 +149,8 @@ struct LocalAIEngine: Sendable {
         let text = try await client.chat(AIChatRequest(
             system: LocalAIPrompts.systemPlain,
             prompt: LocalAIPrompts.explanationPrompt(topicTitle: topic.title, keyPoints: topic.keyPoints.map(\.text), sourceText: sourceText,
-                                                     imagePages: images.isEmpty ? [] : pages),
+                                                     imagePages: images.isEmpty ? [] : pages,
+                                                     hints: AnnotationHints.text(AnnotationHints.hints(annotations), pages: topic.pageIndex...max(topic.pageIndex, topic.endPageIndex ?? topic.pageIndex))),
             images: images, maxTokens: 600))
         return LocalAIPrompts.tidy(text, max: 1_600)
     }
@@ -117,7 +165,7 @@ struct LocalAIEngine: Sendable {
     /// Lernkarten aus einer Datei. `wanted` = ungefähre Anzahl (sonst nach Seitenzahl).
     /// Liegen vorbereitete Karten aus dem Nachtlauf vor (und kein Schwerpunkt), kommen sie ohne Wartezeit zurück.
     func cards(for doc: IndexedDocument, fileURL: URL, moduleTitle: String, wanted: Int?, focus: String?, existingFronts: [String],
-               depth: LocalAIPrompts.Depth = .standard, usePrepared: Bool = true) async throws -> [GeneratedCard] {
+               depth: LocalAIPrompts.Depth = .standard, usePrepared: Bool = true, annotations: DocAnnotations = DocAnnotations()) async throws -> [GeneratedCard] {
         if usePrepared, (focus ?? "").trimmingCharacters(in: .whitespaces).isEmpty,
            let fresh = Self.unusedPrepared(doc, existingFronts: existingFronts), !fresh.isEmpty {
             return fresh.prefix(wanted ?? fresh.count).map { GeneratedCard(card: $0, documentPath: doc.relativePath, documentTitle: Self.title(of: doc)) }
@@ -135,7 +183,7 @@ struct LocalAIEngine: Sendable {
         var fronts = existingFronts
         var out: [GeneratedCard] = []
         let title = Self.title(of: doc)
-        for batch in src.batches {
+        for batch in AnnotationHints.attach(annotations, to: src.batches) {
             try Task.checkCancellation()
             let share = max(2, Int((Double(target) * Double(batch.sections.count) / Double(totalSections)).rounded()))
             let images = batch.imagePages.compactMap { src.images[$0] }

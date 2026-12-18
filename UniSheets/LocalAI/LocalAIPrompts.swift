@@ -7,6 +7,8 @@ struct AISection: Sendable, Equatable {
     var lastPage: Int
     var text: String
     var topicID: UUID?
+    /// Markierungen und Kommentare des Nutzers auf diesen Seiten (`AnnotationHints.attach`).
+    var hints = ""
 }
 
 /// Ein Aufruf: Abschnitte plus Seiten, die als Bild mitgehen.
@@ -82,6 +84,15 @@ enum LocalAIPrompts {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Text eines Abschnitts samt Hinweisen des Nutzers.
+    private static func body(_ s: AISection) -> String {
+        (s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text) + (s.hints.isEmpty ? "" : "\nHinweise des Nutzers:\n\(s.hints)")
+    }
+
+    private static func hintRule(_ batch: AIBatch) -> String {
+        batch.sections.contains { !$0.hints.isEmpty } ? AnnotationHints.rule + "\n" : ""
+    }
+
     private static func pages(_ s: AISection) -> String {
         "Seite \(s.firstPage + 1)" + (s.lastPage > s.firstPage ? "–\(s.lastPage + 1)" : "")
     }
@@ -151,7 +162,7 @@ enum LocalAIPrompts {
     static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int, withOverview: Bool = false,
                             depth: Depth = .standard) -> String {
         let secs = batch.sections.enumerated().map { i, s in
-            "[\(i + 1)] \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
+            "[\(i + 1)] \(s.title) (\(pages(s)))\n\(body(s))"
         }.joined(separator: "\n\n")
         let imgs = batch.imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")) (in dieser Reihenfolge). \(figureNote)\n"
         return """
@@ -159,8 +170,29 @@ enum LocalAIPrompts {
             \(imgs)
             Aufgabe für jeden Abschnitt [n] mit Lernstoff:
             \(depth == .deep ? deepSectionTask : sectionTask)
-            \(withOverview ? overviewTask(depth) + "\n" : "")
+            \(withOverview ? overviewTask(depth) + "\n" : "")\(hintRule(batch))
             Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]\(withOverview ? #","overview":"…","examFocus":["…"]"# : "")}
+
+            Abschnitte:
+            \(secs)
+            """
+    }
+
+    /// Neue Markierungen/Kommentare in einer schon ausgewerteten Datei: nur ergänzen, was dazu noch fehlt. Antwort wie `notesSchema`.
+    static func supplementPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, existing: [String]) -> String {
+        let secs = batch.sections.enumerated().map { i, s in "[\(i + 1)] \(s.title) (\(pages(s)))\n\(body(s))" }.joined(separator: "\n\n")
+        let imgs = batch.imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")) (in dieser Reihenfolge).\n"
+        let known = existing.isEmpty ? "" : "\nDas steht schon in den Notizen (nicht wiederholen):\n\(existing.prefix(40).map { "- \($0)" }.joined(separator: "\n"))\n"
+        return """
+            Unterlage: „\(documentTitle)“ (\(kindLabel(kind))). Sie ist schon ausgewertet; neu sind Hinweise des Nutzers.
+            \(imgs)
+            Ergänze je Abschnitt [n] nur, was zu den Hinweisen des Nutzers noch fehlt:
+            - "keyPoints": höchstens 3 Stichpunkte, je höchstens 220 Zeichen: Kernaussage der markierten Stelle oder Antwort auf die Frage im Kommentar. Fehlt nichts, leer lassen.
+            - "summary": immer leer ("").
+            Außerdem "terms": Fachbegriffe aus den markierten Stellen mit Erklärung in 1 bis 2 Sätzen und Seite ("page"), sonst leer.
+            \(AnnotationHints.rule)
+            \(known)
+            Format: {"sections":[{"n":1,"summary":"","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
 
             Abschnitte:
             \(secs)
@@ -203,11 +235,11 @@ enum LocalAIPrompts {
         {"type":"object","properties":{"title":{"type":"string"},"overview":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"}},"required":["term","explanation"]}}},"required":["title","overview","keyPoints","terms"]}
         """
 
-    static func imagePrompt(fileTitle: String, ocrText: String) -> String {
+    static func imagePrompt(fileTitle: String, ocrText: String, hints: String = "") -> String {
         let ocr = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
         return """
             Das Bild „\(fileTitle)“ stammt aus Uni-Unterlagen (z. B. Foto eines Tafelbilds, Screenshot, Scan, Diagramm).
-            \(ocr.isEmpty ? "" : "Automatisch erkannter Text (kann Fehler enthalten):\n\(ocr.prefix(3_000))\n")
+            \(ocr.isEmpty ? "" : "Automatisch erkannter Text (kann Fehler enthalten):\n\(ocr.prefix(3_000))\n")\(hints.isEmpty ? "" : "\(AnnotationHints.rule)\nHinweise des Nutzers:\n\(hints)\n")
             Erstelle:
             - "title": kurzer, aussagekräftiger Titel (höchstens 60 Zeichen).
             - "overview": 2 bis 5 Sätze, was das Bild zeigt und was man daraus lernen soll (Diagramme, Formeln, Tabellen erklären).
@@ -224,10 +256,11 @@ enum LocalAIPrompts {
     static let figureNote = "Sie zeigen Abbildungen, Diagramme, Schaltpläne, Tabellen, Formeln, Handschrift oder Scans, die im Text oben fehlen oder nur unvollständig stehen. Werte sie genau aus und nimm ihre Aussagen (was dargestellt ist, Werte, Achsen, Zusammenhänge, Formeln) in Zusammenfassung, Stichpunkte und Begriffe des passenden Abschnitts auf."
     static let figureCardsNote = "Abbildungen, Diagramme, Tabellen und Formeln darauf sind Lernstoff wie der Text: mache auch dazu Karten."
 
-    static func explanationPrompt(topicTitle: String, keyPoints: [String], sourceText: String, imagePages: [Int] = []) -> String {
+    static func explanationPrompt(topicTitle: String, keyPoints: [String], sourceText: String, imagePages: [Int] = [],
+                                  hints: String = "") -> String {
         """
         Erkläre das Vorlesungsthema „\(topicTitle)“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
-        Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.\(imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(imagePages.map { String($0 + 1) }.joined(separator: ", ")); beziehe Abbildungen, Diagramme und Formeln darauf ein.")
+        Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.\(imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(imagePages.map { String($0 + 1) }.joined(separator: ", ")); beziehe Abbildungen, Diagramme und Formeln darauf ein.")\(hints.isEmpty ? "" : "\n\(AnnotationHints.rule)\n\nHinweise des Nutzers:\n\(hints)")
 
         Stichpunkte:
         \(keyPoints.isEmpty ? "- (keine)" : keyPoints.map { "- \($0)" }.joined(separator: "\n"))
@@ -246,7 +279,7 @@ enum LocalAIPrompts {
     static func cardsPrompt(moduleTitle: String, documentTitle: String, batch: AIBatch, count: Int, focus: String?, existingFronts: [String],
                             depth: Depth = .standard) -> String {
         let secs = batch.sections.map { s in
-            "### \(s.title) (\(pages(s)))\n\(s.text.isEmpty ? "(kein Text – siehe Seitenbild)" : s.text)"
+            "### \(s.title) (\(pages(s)))\n\(body(s))"
         }.joined(separator: "\n\n")
         let imgs = batch.imagePages.isEmpty ? "" : "Beigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")). \(figureCardsNote)\n"
         let focusLine = focus.map { $0.isEmpty ? "" : "Schwerpunkt: \($0)\n" } ?? ""
@@ -260,7 +293,7 @@ enum LocalAIPrompts {
             - Keine Karten zu Organisatorischem, Gliederung, Lernzielen ohne Inhalt oder Folientiteln.
             - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
             - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
-            \(avoid)
+            \(hintRule(batch))\(avoid)
             Format: {"format":"\(CardIO.aiFormat)","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","front":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","back":"","tags":["Thema"],"page":5}]}
 
             Inhalt:

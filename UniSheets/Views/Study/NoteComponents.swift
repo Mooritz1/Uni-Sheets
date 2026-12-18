@@ -18,6 +18,7 @@ struct DocumentNotesView: View {
     private var overviewText: String { useAI ? notes.bestOverview : notes.overview }
     private var keyPoints: [KeyPoint] { useAI ? (notes.aiKeyPoints ?? notes.importantPoints) : notes.importantPoints }
     private var terms: [DefinitionEntry] { useAI ? DocumentNotes.mergedTerms(ai: notes.aiTerms, base: notes.definitions) : notes.definitions }
+    private var formulas: [FormulaEntry] { useAI ? DocumentNotes.mergedFormulas(ai: notes.aiFormulas, base: notes.formulas) : notes.formulas }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {
@@ -79,9 +80,9 @@ struct DocumentNotesView: View {
                     }
                 }
             }
-            if !notes.formulas.isEmpty {
-                CardSection(title: notes.formulas.count == 1 ? "Formel" : "Formeln") {
-                    ForEach(notes.formulas) { formula in
+            if !formulas.isEmpty {
+                CardSection(title: formulas.count == 1 ? "Formel" : "Formeln") {
+                    ForEach(formulas) { formula in
                         FormulaEntryView(formula: formula, source: nil, canJump: canJump, onJump: onJump)
                     }
                 }

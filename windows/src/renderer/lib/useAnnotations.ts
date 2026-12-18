@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { emptyAnnotations, updateDoc, updateLayout, type DocAnnotations, type ModuleAnnotations } from "../../core/annotations";
+import { emptyAnnotations, renameAnnotationPaths, updateDoc, updateLayout, type DocAnnotations, type ModuleAnnotations } from "../../core/annotations";
 import type { ModuleLayout } from "../../core/layout";
-import { api } from "./bridge";
+import { api, onEvent } from "./bridge";
 
 export interface AnnotationsHandle {
   ann: ModuleAnnotations;
@@ -42,6 +42,14 @@ export function useAnnotations(moduleID: string): AnnotationsHandle {
     ref.current = next; setAnn(next); dirty.current = true;
     if (!timer.current) timer.current = setTimeout(flush, 400);
   }, [flush]);
+
+  // Dateien umbenannt/verschoben: eigenen Stand nachziehen, sonst schriebe das nächste Speichern die alten Pfade zurück.
+  useEffect(() => onEvent((e) => {
+    if (e.type !== "renamed" || e.moduleID !== moduleID) return;
+    undoStack.current = []; setCanUndo(false);
+    const next = renameAnnotationPaths(ref.current, e.renames);
+    ref.current = next; setAnn(next);
+  }), [moduleID]);
 
   const change = useCallback((path: string, fn: (d: DocAnnotations) => DocAnnotations, undoable = true) => {
     if (undoable) { undoStack.current = [...undoStack.current.slice(-39), ref.current]; setCanUndo(true); }

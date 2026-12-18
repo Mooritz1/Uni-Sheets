@@ -4,6 +4,7 @@ import type { DefinitionEntry, DocumentKind, KeyPoint } from "../types";
 import { AI_FORMAT, type ImportedCard } from "../cards/cardio";
 import { clozeNumbers } from "../cards/cloze";
 import { parseTags } from "../cards/store";
+import { ANNOTATION_RULE } from "./annotation-hints";
 
 export const SYSTEM_PROMPT = `Du bist ein sorgfältiger Tutor an einer Hochschule und erstellst Lernmaterial für Studierende zur Klausurvorbereitung.
 Regeln:
@@ -19,7 +20,9 @@ export const KIND_LABELS: Record<DocumentKind, string> = {
 };
 
 /** Ein Abschnitt einer Unterlage (meist ein Thema mit Seitenbereich). Seiten 0-basiert. */
-export interface AISection { title: string; firstPage: number; lastPage: number; text: string; topicID?: string }
+export interface AISection { title: string; firstPage: number; lastPage: number; text: string; topicID?: string;
+  /** Markierungen und Kommentare des Nutzers auf diesen Seiten (`attachHints`). */
+  hints?: string }
 
 /** Ein Aufruf an das Modell: Abschnitte plus optionale Seitenbilder. */
 export interface AIBatch { sections: AISection[]; imagePages: number[] }
@@ -130,15 +133,39 @@ const DEEP_SECTION_TASK = `- "summary": 3 bis 6 Sätze. Kernaussage, Begründung
 - "keyPoints": 4 bis 8 prüfungsrelevante Stichpunkte, je höchstens 220 Zeichen, ohne Aufzählungszeichen: Definitionen, Bedingungen, Vorgehen, typische Fehler, Grenzfälle.
 Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, keine Allgemeinwörter.`;
 
+/** Text eines Abschnitts samt Hinweisen des Nutzers. */
+const body = (s: AISection) => (s.text || "(kein Text – siehe Seitenbild)") + (s.hints ? `\nHinweise des Nutzers:\n${s.hints}` : "");
+const pagesOf = (s: AISection) => `Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""}`;
+const hintRule = (b: AIBatch) => (b.sections.some((s) => s.hints) ? ANNOTATION_RULE + "\n" : "");
+
 export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean; depth?: Depth }): string {
-  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
+  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (${pagesOf(s)})\n${body(s)}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). ${FIGURE_NOTE}\n` : "";
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"})${o.parts > 1 ? `, Teil ${o.part} von ${o.parts}` : ""}.
 ${imgs}
 Aufgabe für jeden Abschnitt [n]:
 ${o.depth === "deep" ? DEEP_SECTION_TASK : SECTION_TASK}
-${o.withOverview ? overviewTask(o.depth) + "\n" : ""}
+${o.withOverview ? overviewTask(o.depth) + "\n" : ""}${hintRule(o.batch)}
 Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]${o.withOverview ? `,"overview":"…","examFocus":["…"]` : ""}}
+
+Abschnitte:
+${secs}`;
+}
+
+/** Neue Markierungen/Kommentare in einer schon ausgewerteten Datei: nur ergänzen, was dazu noch fehlt. Antwort wie `NOTES_SCHEMA`. */
+export function supplementPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; existing: string[] }): string {
+  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (${pagesOf(s)})\n${body(s)}`).join("\n\n");
+  const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge).\n` : "";
+  const known = o.existing.length ? `\nDas steht schon in den Notizen (nicht wiederholen):\n${o.existing.slice(0, 40).map((k) => `- ${k}`).join("\n")}\n` : "";
+  return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"}). Sie ist schon ausgewertet; neu sind Hinweise des Nutzers.
+${imgs}
+Ergänze je Abschnitt [n] nur, was zu den Hinweisen des Nutzers noch fehlt:
+- "keyPoints": höchstens 3 Stichpunkte, je höchstens 220 Zeichen: Kernaussage der markierten Stelle oder Antwort auf die Frage im Kommentar. Fehlt nichts, leer lassen.
+- "summary": immer leer ("").
+Außerdem "terms": Fachbegriffe aus den markierten Stellen mit Erklärung in 1 bis 2 Sätzen und Seite ("page"), sonst leer.
+${ANNOTATION_RULE}
+${known}
+Format: {"sections":[{"n":1,"summary":"","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
 
 Abschnitte:
 ${secs}`;
@@ -173,9 +200,9 @@ export const IMAGE_SCHEMA = {
   required: ["title", "overview", "keyPoints", "terms"],
 };
 
-export function imagePrompt(o: { fileTitle: string; ocrText: string }): string {
+export function imagePrompt(o: { fileTitle: string; ocrText: string; hints?: string }): string {
   return `Das Bild „${o.fileTitle}“ stammt aus Uni-Unterlagen (z. B. Foto eines Tafelbilds, Screenshot, Scan, Diagramm).
-${o.ocrText.trim() ? `Automatisch erkannter Text (kann Fehler enthalten):\n${o.ocrText.trim().slice(0, 3000)}\n` : ""}
+${o.ocrText.trim() ? `Automatisch erkannter Text (kann Fehler enthalten):\n${o.ocrText.trim().slice(0, 3000)}\n` : ""}${o.hints ? `${ANNOTATION_RULE}\nHinweise des Nutzers:\n${o.hints}\n` : ""}
 Erstelle:
 - "title": kurzer, aussagekräftiger Titel (höchstens 60 Zeichen).
 - "overview": 2 bis 5 Sätze, was das Bild zeigt und was man daraus lernen soll (Diagramme, Formeln, Tabellen erklären).
@@ -187,9 +214,9 @@ Format: {"title":"…","overview":"…","keyPoints":["…"],"terms":[{"term":"�
 
 // MARK: Erklärung auf Abruf ---------------------------------------------------------------------
 
-export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string; imagePages?: number[] }): string {
+export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string; imagePages?: number[]; hints?: string }): string {
   return `Erkläre das Vorlesungsthema „${o.topicTitle}“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
-Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.${o.imagePages?.length ? `\nBeigefügt sind Bilder der Seiten ${o.imagePages.map((p) => p + 1).join(", ")}; beziehe Abbildungen, Diagramme und Formeln darauf ein.` : ""}
+Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.${o.imagePages?.length ? `\nBeigefügt sind Bilder der Seiten ${o.imagePages.map((p) => p + 1).join(", ")}; beziehe Abbildungen, Diagramme und Formeln darauf ein.` : ""}${o.hints ? `\n${ANNOTATION_RULE}\n\nHinweise des Nutzers:\n${o.hints}` : ""}
 
 Stichpunkte:
 ${o.keyPoints.map((k) => `- ${k}`).join("\n") || "- (keine)"}
@@ -218,7 +245,7 @@ export const DEEP_CARD_RULES = `- Fragen müssen ohne die Folie verständlich se
 - Mische Verständnis-, Rechen- und Vergleichsfragen; Lückentext nur für zentrale Begriffe.`;
 
 export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[]; depth?: Depth }): string {
-  const secs = o.batch.sections.map((s) => `### ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
+  const secs = o.batch.sections.map((s) => `### ${s.title} (${pagesOf(s)})\n${body(s)}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `Beigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")}. ${FIGURE_CARDS_NOTE}\n` : "";
   const avoid = o.existingFronts?.length ? `\nDiese Fragen gibt es schon (nicht wiederholen):\n${o.existingFronts.slice(0, 40).map((f) => `- ${f}`).join("\n")}\n` : "";
   return `Modul: „${o.moduleTitle}“, Unterlage: „${o.documentTitle}“.
@@ -229,7 +256,7 @@ ${o.depth === "deep" ? DEEP_CARD_RULES : "- Fragen müssen ohne die Folie verst�
 - Keine Karten zu Organisatorischem, Gliederung, Lernzielen ohne Inhalt oder Folientiteln.
 - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
 - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
-${avoid}
+${hintRule(o.batch)}${avoid}
 Format: {"format":"${AI_FORMAT}","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","front":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","back":"","tags":["Thema"],"page":5}]}
 
 Inhalt:
