@@ -64,14 +64,15 @@ describe("Geplanter Durchlauf im Service", () => {
     const ai = (svc as any).ai;
     const redo = vi.spyOn(ai, "redo").mockImplementation(() => {}), all = vi.spyOn(ai, "scheduleAll").mockImplementation(() => {}), stop = vi.spyOn(ai, "stop");
     (svc as any).linkedModuleIDs = () => ["m1"];
+    (svc as any).prepareNightModel = async () => "m";   // spricht sonst mit dem echten Ollama
     svc.scheduleTick(at(15, 2));
     expect(ai.activity.scheduledUntil).toBe(at(15, 7).getTime());
-    expect(redo).toHaveBeenCalledWith("m1");
+    await vi.waitFor(() => expect(redo).toHaveBeenCalledWith("m1"));
     expect(svc.settings.localAI.schedule.redoAllNext).toBe(false);
     svc.scheduleTick(at(15, 3));
     expect(redo).toHaveBeenCalledTimes(1);
     svc.scheduleTick(at(16, 1, 5));
-    expect(all).toHaveBeenCalledWith(["m1"]);
+    await vi.waitFor(() => expect(all).toHaveBeenCalledWith(["m1"]));
     svc.scheduleTick(at(16, 8));
     expect(ai.activity.scheduledUntil).toBeNull();
     expect(stop).toHaveBeenCalled();

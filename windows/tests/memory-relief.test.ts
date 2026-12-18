@@ -244,6 +244,7 @@ describe("Nachtlauf im Service mit Speicher freimachen", () => {
     const ai = (svc as any).ai;
     const all = vi.spyOn(ai, "scheduleAll").mockImplementation(() => {});
     (svc as any).linkedModuleIDs = () => ["m1"];
+    (svc as any).prepareNightModel = async () => "qwen3.5:9b";   // spricht sonst mit dem echten Ollama
     const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m);
     svc.scheduleTick(at(15, 2));
     expect(all).not.toHaveBeenCalled();                 // erst Speicher freimachen

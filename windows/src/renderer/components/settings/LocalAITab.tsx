@@ -16,6 +16,7 @@ import type { ModelInfo } from "../../../core/localai/client";
 import { allowsRefinement, clock, parseClock, scheduleStatus, type AISchedule } from "../../../core/localai/schedule";
 import type { AIStatusDTO } from "../../../shared/api";
 import { MemoryReliefSection } from "./MemoryReliefSection";
+import { NightWakeSection } from "./NightWakeSection";
 
 const PROVIDERS: [AIProvider, string][] = [["off", "Aus"], ["ollama", "Ollama (empfohlen)"], ["openai", "LM Studio / OpenAI-kompatibel"]];
 const gb = (b?: number) => (b == null ? "" : b >= 1e9 ? `${(b / 1e9).toFixed(1).replace(".", ",")} GB` : `${Math.round(b / 1e6)} MB`);
@@ -362,12 +363,14 @@ export function LocalAITab() {
             <div className="line"><span>Beim nächsten Durchlauf alles neu auswerten<div className="small muted">Einmalig: verwirft alle KI-Ergebnisse und wertet vollständig neu aus, z. B. nach einem Modellwechsel. Danach wieder nur Offenes.</div></span>
               <input type="checkbox" checked={ai.schedule.redoAllNext} onChange={(e) => setSchedule({ redoAllNext: e.target.checked })} /></div>
             <div className="line"><span>Nächster Durchlauf</span><span className="muted">{scheduleStatus(ai.schedule, now)}</span></div>
-            <div className="small muted">Uni-Sheets muss dafür laufen (beim Schließen des Fensters bleibt es im Infobereich) und der Rechner eingeschaltet, am besten am Netzteil. Aus dem Ruhezustand aufwecken kann die App ihn nicht. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.</div>
+            <div className="small muted">Uni-Sheets muss dafür laufen (beim Schließen des Fensters bleibt es im Infobereich) und der Rechner eingeschaltet, am besten am Netzteil. Soll er dafür aus dem Ruhezustand aufwachen, schalte unten „Rechner zum Nachtlauf wecken“ ein. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.</div>
           </>}
         </div>
 
         {ai.schedule.enabled && ai.provider === "ollama" && <MemoryReliefSection relief={ai.schedule.freeMemory} nightModel={modelFor(ai, "night")}
           onChange={(p) => setSchedule({ freeMemory: { ...ai.schedule.freeMemory, ...p } })} />}
+
+        {server && ai.schedule.enabled && <NightWakeSection schedule={ai.schedule} onChange={(p) => setSchedule({ wake: { ...ai.schedule.wake, ...p } })} />}
 
         {reachable && candidates.length > 0 && <div className="group glass-card">
           <h3>Bestes Modell finden</h3>

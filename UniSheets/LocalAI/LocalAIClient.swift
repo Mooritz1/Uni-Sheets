@@ -5,7 +5,27 @@ struct LocalAIError: LocalizedError, Sendable {
     enum Kind: Sendable { case unreachable, model, server, timeout, cancelled }
     var message: String
     var kind: Kind
+    /// Das Modell passt nicht in den freien Arbeitsspeicher (dann ist `kind == .model`).
+    var outOfMemory = false
     var errorDescription: String? { message }
+
+    /// Fehlerantwort des Servers einordnen. Kann das Modell gar nicht laden, trifft das jede Datei: `.model` hält den Lauf an,
+    /// `.server` überspringt nur die eine Datei. Spiegel: `serverError` in `windows/src/core/localai/client.ts`.
+    static func server(status: Int?, text: String) -> LocalAIError {
+        let lower = text.lowercased()
+        let tooBig = lower.contains("more system memory") || lower.contains("insufficient memory")
+            || (lower.contains("requires") && lower.contains("available") && (lower.contains("gib") || lower.contains("mib")))
+        if tooBig {
+            let sizes = text.matches(of: /([\d.]+) ?([GM]iB)/).prefix(2).map { "\($0.1.replacing(".", with: ",")) \($0.2)" }
+            let detail = sizes.count == 2 ? " (nötig \(sizes[0]), frei \(sizes[1]))" : ""
+            return LocalAIError(message: "Das Modell passt nicht in den freien Arbeitsspeicher\(detail). Andere Programme schließen oder ein kleineres Modell wählen.",
+                                kind: .model, outOfMemory: true)
+        }
+        if ["failed to load", "load failed", "unable to load model"].contains(where: lower.contains) {
+            return LocalAIError(message: "Das Modell lässt sich nicht laden: \(text)", kind: .model)
+        }
+        return LocalAIError(message: status.map { "Server meldet \($0): \(text)" } ?? text, kind: status == 404 ? .model : .server)
+    }
 }
 
 struct InstalledModel: Hashable, Sendable, Identifiable {
@@ -109,7 +129,7 @@ struct LocalAIClient: Sendable {
                 if let e = json["error"] as? String { message = e }
                 if let e = (json["error"] as? [String: Any])?["message"] as? String { message = e }
             }
-            throw LocalAIError(message: "Server meldet \(status): \(message)", kind: status == 404 ? .model : .server)
+            throw LocalAIError.server(status: status, text: message)
         }
         return data
     }
@@ -296,12 +316,12 @@ struct LocalAIClient: Sendable {
                 var raw = ""
                 for try await line in bytes.lines { raw += line; if raw.count > 300 { break } }
                 let message = (json(Data(raw.utf8))["error"] as? String) ?? raw
-                throw LocalAIError(message: "Server meldet \(status): \(message)", kind: status == 404 ? .model : .server)
+                throw LocalAIError.server(status: status, text: message)
             }
             for try await line in bytes.lines {
                 try Task.checkCancellation()
                 let j = json(Data(line.utf8))
-                if let e = j["error"] as? String { throw LocalAIError(message: e, kind: .server) }
+                if let e = j["error"] as? String { throw LocalAIError.server(status: nil, text: e) }
                 if let piece = (j["message"] as? [String: Any])?["content"] as? String, !piece.isEmpty {
                     text += piece
                     onDelta(piece)
