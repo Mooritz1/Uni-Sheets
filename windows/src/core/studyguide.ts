@@ -31,12 +31,36 @@ export function mergedFormulas(ai: FormulaEntry[] | undefined, base: FormulaEntr
 }
 
 export const formulaKey = (s: string) => s.toLowerCase().replace(/\s+/g, "").replace(/·/g, "*").replace(/×/g, "*").replace(/−/g, "-");
+/**
+ * Anzeige einer vollständig ausgewerteten Datei (`aiDepth === "deep"`): Rohfunde der eingebauten Analyse, die die KI
+ * geprüft und weggelassen hat (Termine, „Kurze Pause“, Zahlenbeispiele als Formel), fallen aus Begriffen, Formeln und Themen.
+ * Der Index bleibt unverändert, „Original“ zeigt weiter alles. Spiegel: `IndexedDocument.withoutRawFindings`.
+ */
+export function withoutRawFindings(d: IndexedDocument): IndexedDocument {
+  const n = d.notes;
+  if (!n?.aiRefinedAt || n.aiDepth !== "deep") return d;
+  const summarized = new Set(n.digests.filter((g) => g.aiSummary).map((g) => g.topicID));
+  const worked = (ts: Topic[]): Topic[] => ts.flatMap((t) => {
+    const subtopics = worked(t.subtopics);
+    return t.aiExplanation || summarized.has(t.id) || subtopics.length ? [{ ...t, subtopics }] : [];
+  });
+  const topics = worked(d.topics);
+  // Ohne erklärtes Thema: hat die KI auch keine Stichpunkte, ist die Datei kein Lernstoff (Quelle, Dublette, Orga).
+  const keepAll = !topics.length && !!n.aiKeyPoints?.length;
+  const shown = new Set(topics.flatMap(flattenTopic).map((t) => t.id));
+  return { ...d, topics: keepAll ? d.topics : topics, notes: { ...n,
+    digests: keepAll ? n.digests : n.digests.filter((g) => g.aiSummary || shown.has(g.topicID)),
+    definitions: n.aiTerms ? [] : n.definitions, formulas: n.aiFormulas ? [] : n.formulas } };
+}
+
 const list = (items: string[]) => (items.length <= 1 ? items[0] ?? "" : items.slice(0, -1).join(", ") + " und " + items[items.length - 1]);
 const isLectureLike = (k: DocumentKind | undefined) => k === "lecture" || k === "script" || k === "other" || k === undefined;
+const words = (s: string) => normalize(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(" ");
 const nat = (a: string, b: string) => a.localeCompare(b, "de", { numeric: true, sensitivity: "base" });
 
 /** `useAI`: KI-Fassung (Überblick, Kurzfassungen, Stichpunkte, Begriffe, Schwerpunkte) statt Original, wo vorhanden. Spiegel: `StudyGuide.make(from:moduleName:useAI:)`. */
-export function makeStudyGuide(index: ModuleIndex, moduleName: string, useAI = true): StudyGuide {
+export function makeStudyGuide(rawIndex: ModuleIndex, moduleName: string, useAI = true): StudyGuide {
+  const index = useAI ? { ...rawIndex, documents: rawIndex.documents.map(withoutRawFindings) } : rawIndex;
   const ai = (d: IndexedDocument) => useAI && !!d.notes?.aiRefinedAt;
   const secs = sections(index);
   const byID = new Map(index.documents.map((d) => [d.id, d]));
@@ -66,7 +90,7 @@ export function makeStudyGuide(index: ModuleIndex, moduleName: string, useAI = t
     ...(ai(d) ? (d.notes?.aiExamFocus ?? []).map((text, i): KeyPoint => ({ id: `${d.id}-ai-${i}`, text, kind: "keyPoint", pageIndex: 0, score: 1 })) : []),
     ...(d.notes?.examHints ?? []),
   ].map((p) => ({ point: p, document: ref(d) })));
-  const focus = focusTopics(ordered, hints.map((h) => h.point.text));
+  const focus = focusTopics(ordered, hints.map((h) => h.point.text), 12, useAI);
   const practice = practiceSheets(ordered, chapterOf, ref);
   const flashcards = makeFlashcards(glossary, formulas);
   const lectures = ordered.filter((d) => isLectureLike(d.kind)).length;
@@ -76,15 +100,25 @@ export function makeStudyGuide(index: ModuleIndex, moduleName: string, useAI = t
     lectureCount: lectures, practiceCount, examCount: exams, chapters, formulas, glossary, focus, practice, hints, flashcards };
 }
 
-export function focusTopics(docs: IndexedDocument[], hints: string[], limit = 12): FocusTopic[] {
+export function focusTopics(docs: IndexedDocument[], hints: string[], limit = 12, useAI = false): FocusTopic[] {
+  // Hat die KI Begriffe bestimmt, zählen nur diese (Fachbegriffe statt Einzelwörter wie „Elektrische“ oder „Back“).
+  const vocabulary = new Map<string, string>();
+  if (useAI) for (const d of docs) for (const t of d.notes?.aiRefinedAt ? d.notes.aiTerms ?? [] : []) { const k = normalize(t.term); if (k.length >= 3 && !isNoiseTerm(t.term) && !vocabulary.has(k)) vocabulary.set(k, t.term); }
+  const aiTermsIn = (d: IndexedDocument): [string, number][] => {
+    const n = d.notes;
+    const text = ` ${words([...d.keywords, n?.aiOverview ?? "", ...(n?.aiKeyPoints ?? []).map((p) => p.text), ...(n?.aiTerms ?? []).flatMap((t) => [t.term, t.explanation]), ...(n?.aiExamFocus ?? []), ...(n?.tasks ?? []).flatMap((t) => [t.title, ...t.keywords])].join(" "))} `;
+    return [...vocabulary].filter(([k]) => text.includes(` ${words(k)} `)).map(([, term]) => [term, 1]);
+  };
   const acc = new Map<string, { surface: string; score: number; lecture: number; practice: number; exam: number; docs: string[] }>();
   for (const d of docs) {
     const kind = d.kind ?? "other";
     const weight = kind === "exam" ? 3 : kind === "exercise" || kind === "solution" ? 2 : kind === "organisational" ? 0 : 1;
     if (!weight) continue;
-    const terms: [string, number][] = d.keywords.map((k, i) => [k, 1 / Math.sqrt(i + 1)]);
-    for (const def of d.notes?.definitions ?? []) terms.push([def.term, 0.6]);
-    for (const t of d.notes?.tasks ?? []) for (const k of t.keywords) terms.push([k, 0.5]);
+    const terms: [string, number][] = vocabulary.size ? aiTermsIn(d) : d.keywords.map((k, i) => [k, 1 / Math.sqrt(i + 1)]);
+    if (!vocabulary.size) {
+      for (const def of d.notes?.definitions ?? []) terms.push([def.term, 0.6]);
+      for (const t of d.notes?.tasks ?? []) for (const k of t.keywords) terms.push([k, 0.5]);
+    }
     for (let i = terms.length - 1; i >= 0; i--) if (isNoiseTerm(terms[i][0])) terms.splice(i, 1);
     const seen = new Set<string>();
     for (const [term, w] of terms) {

@@ -167,6 +167,33 @@ struct IndexedDocument: Identifiable, Codable, Sendable, Hashable {
     var contentHash: String? = nil
 
     var resolvedKind: DocumentKind { kind ?? .other }
+
+    /// Anzeige einer vollständig ausgewerteten Datei (`aiDepth == "deep"`): Rohfunde der eingebauten Analyse, die die KI
+    /// geprüft und weggelassen hat (Termine, „Kurze Pause“, Zahlenbeispiele als Formel), fallen aus Begriffen, Formeln
+    /// und Themen. Der Index bleibt unverändert, „Original“ zeigt weiter alles. Spiegel: `withoutRawFindings` (studyguide.ts).
+    var withoutRawFindings: IndexedDocument {
+        guard var n = notes, n.aiRefinedAt != nil, n.aiDepth == "deep" else { return self }
+        let summarized = Set(n.digests.filter { $0.aiSummary?.isEmpty == false }.map(\.topicID))
+        func worked(_ topics: [Topic]) -> [Topic] {
+            topics.compactMap { topic in
+                var t = topic
+                t.subtopics = worked(topic.subtopics)
+                return t.aiExplanation?.isEmpty == false || summarized.contains(t.id) || !t.subtopics.isEmpty ? t : nil
+            }
+        }
+        var copy = self
+        let kept = worked(topics)
+        // Ohne erklärtes Thema: hat die KI auch keine Stichpunkte, ist die Datei kein Lernstoff (Quelle, Dublette, Orga).
+        if !kept.isEmpty || (n.aiKeyPoints ?? []).isEmpty {
+            let shown = Set(kept.flatMap(\.flattened).map(\.id))
+            copy.topics = kept
+            n.digests = n.digests.filter { $0.aiSummary?.isEmpty == false || shown.contains($0.topicID) }
+        }
+        if n.aiTerms != nil { n.definitions = [] }
+        if n.aiFormulas != nil { n.formulas = [] }
+        copy.notes = n
+        return copy
+    }
 }
 
 /// Gruppe in der linken Seitenleiste: entweder eine Vorlesung (strukturiert)

@@ -9,7 +9,7 @@ import { AnalysisService } from "../src/main/analysis-service";
 import { needsNightUpgrade, needsNightWork } from "../src/main/ai-service";
 import { JSONStore } from "../src/main/store";
 import { clearRefinement, isFinal, mergeChatContext, needsAIRefinement, type ChatContextMove } from "../src/core/localai";
-import { mergedFormulas, renameProgressPaths } from "../src/core/studyguide";
+import { makeStudyGuide, mergedFormulas, renameProgressPaths } from "../src/core/studyguide";
 import { renameAnnotationPaths, emptyAnnotations, emptyDoc } from "../src/core/annotations";
 import { emptyLayout } from "../src/core/layout";
 import { addNote, createDeck, emptyStore, renameCardPaths } from "../src/core/cards";
@@ -150,6 +150,29 @@ describe("Inkrementelle Analyse über den Inhalts-Hash", () => {
     const f = (expression: string) => ({ id: expression, expression, symbols: [], pageIndex: 0 });
     expect(mergedFormulas([f("U = R · I")], [f("U=R*I"), f("P = U · I")]).map((x) => x.expression)).toEqual(["U = R · I", "P = U · I"]);
     expect(mergedFormulas(undefined, [f("a")])).toHaveLength(1);
+  });
+
+  it("vollständig ausgewertete Dateien: Lernzettel zeigt nur die KI-Fassung, „Original“ alles", () => {
+    const topic = (title: string, aiExplanation?: string) => ({ id: title, title, level: 0, documentID: "d", pageIndex: 0, keyPoints: [], subtopics: [], aiExplanation });
+    const term = (t: string, explanation: string) => ({ id: t, term: t, explanation, pageIndex: 0 });
+    const f = (expression: string) => ({ id: expression, expression, symbols: [], pageIndex: 0 });
+    const point = { id: "k", text: "Feldschwächung senkt das Moment.", kind: "keyPoint", pageIndex: 0, score: 1 };
+    const d = { id: "d", relativePath: "VL_1.pdf", fileType: "pdf", kind: "lecture", title: "Antrieb", pageCount: 1, keywords: ["Elektrische", "Pause"],
+      topics: [topic("Kurze Pause"), topic("Feldschwächung", "Über der Eckdrehzahl sinkt der Fluss.")],
+      notes: { overview: "", digests: [], importantPoints: [], tasks: [], examHints: [], definitions: [term("Anmeldeschluss", "Anmeldeschluss ist der 14.11.")], formulas: [f("Kosten = 18")],
+        aiTerms: [term("Feldschwächung", "Betrieb oberhalb der Eckdrehzahl.")], aiFormulas: [f("P = M · ω")], aiKeyPoints: [point], aiExamFocus: ["Feldschwächung erklären können"], aiRefinedAt: "x", aiDepth: "deep" } } as unknown as IndexedDocument;
+    const source = { ...d, id: "q", relativePath: "Quelle.pdf", topics: [topic("Impressum")], notes: { ...d.notes!, aiKeyPoints: [], aiTerms: [], aiFormulas: [] } };
+    const index = (documents: IndexedDocument[]) => ({ schemaVersion: 3, moduleNodeID: "m", mode: "unstructured", modeIsUserDefined: false, documents, groups: [], examDate: null, lastAnalyzedAt: null }) as ModuleIndex;
+    const topics = (g: ReturnType<typeof makeStudyGuide>) => g.chapters.flatMap((c) => c.documents).flatMap((x) => x.topics).map((t) => t.title);
+    const g = makeStudyGuide(index([d, source]), "EM");
+    expect(g.glossary.map((x) => x.definition.term)).toEqual(["Feldschwächung"]);
+    expect(g.formulas.map((x) => x.formula.expression)).toEqual(["P = M · ω"]);
+    expect(topics(g)).toEqual(["Feldschwächung"]);
+    expect(g.focus.map((x) => x.term)).toEqual(["Feldschwächung"]);
+    const original = makeStudyGuide(index([d, source]), "EM", false);
+    expect(original.glossary.map((x) => x.definition.term)).toEqual(["Anmeldeschluss"]);
+    expect(topics(original)).toHaveLength(3);
+    expect(makeStudyGuide(index([{ ...d, notes: { ...d.notes!, aiDepth: undefined } }, source]), "EM").glossary).toHaveLength(2);
   });
 
   it("Chat-Kontext, Ergänzungen, Lernstand und Karten ziehen mit um", () => {

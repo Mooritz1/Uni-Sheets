@@ -243,6 +243,46 @@ struct StudyGuideTests {
         #expect(markdown.contains("**Ohmsches Gesetz:** `U = R · I`"))
     }
 
+    /// Vollständig ausgewertete Datei: Rohfunde verschwinden aus dem Lernzettel, „Original“ zeigt sie weiter.
+    @Test func deepDocumentsShowOnlyAIFindings() {
+        let id = UUID()
+        func topic(_ title: String, ai: String? = nil) -> Topic {
+            Topic(title: title, level: 0, documentID: id, pageIndex: 0, keyPoints: [], subtopics: [], aiExplanation: ai)
+        }
+        func term(_ t: String, _ e: String) -> DefinitionEntry { DefinitionEntry(term: t, explanation: e, pageIndex: 0) }
+        var d = doc("VL_1.pdf", kind: .lecture, number: 1, title: "Antrieb", keywords: ["Elektrische", "Pause"])
+        d.topics = [topic("Kurze Pause"), topic("Feldschwächung", ai: "Über der Eckdrehzahl sinkt der Fluss.")]
+        d.notes = .empty
+        d.notes?.definitions = [term("Anmeldeschluss", "Anmeldeschluss ist der 14.11.")]
+        d.notes?.formulas = [FormulaEntry(expression: "Kosten = 18", symbols: [], pageIndex: 0)]
+        d.notes?.aiTerms = [term("Feldschwächung", "Betrieb oberhalb der Eckdrehzahl.")]
+        d.notes?.aiFormulas = [FormulaEntry(expression: "P = M · ω", label: "Leistung", symbols: [], pageIndex: 0)]
+        d.notes?.aiKeyPoints = [KeyPoint(text: "Feldschwächung senkt das Moment.", kind: .keyPoint, pageIndex: 0, score: 1)]
+        d.notes?.aiExamFocus = ["Feldschwächung erklären können"]
+        d.notes?.aiRefinedAt = Date(timeIntervalSince1970: 0)
+        d.notes?.aiDepth = "deep"
+        var source = d
+        source.id = UUID(); source.relativePath = "Quelle.pdf"
+        source.topics = [topic("Impressum")]
+        source.notes?.aiKeyPoints = []; source.notes?.aiTerms = []; source.notes?.aiFormulas = []
+        var index = ModuleIndex(moduleNodeID: UUID(), mode: .unstructured)
+        index.documents = [d, source]
+
+        let guide = StudyGuide.make(from: index, moduleName: "EM")
+        #expect(guide.glossary.map(\.definition.term) == ["Feldschwächung"])
+        #expect(guide.formulas.map(\.formula.expression) == ["P = M · ω"])
+        #expect(guide.chapters.flatMap(\.documents).flatMap(\.topics).map(\.title) == ["Feldschwächung"])
+        #expect(guide.focus.map(\.term) == ["Feldschwächung"])
+
+        let original = StudyGuide.make(from: index, moduleName: "EM", useAI: false)
+        #expect(original.glossary.map(\.definition.term) == ["Anmeldeschluss"])
+        #expect(original.chapters.flatMap(\.documents).flatMap(\.topics).count == 3)
+
+        // Nur teilweise ausgewertet: die eingebaute Analyse bleibt als Ergänzung sichtbar.
+        index.documents[0].notes?.aiDepth = nil
+        #expect(StudyGuide.make(from: index, moduleName: "EM").glossary.count == 2)
+    }
+
     @Test func leitnerScheduling() {
         let start = Date(timeIntervalSince1970: 1_000_000)
         var card = CardState()

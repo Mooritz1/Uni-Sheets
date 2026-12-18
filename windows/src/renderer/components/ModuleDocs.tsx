@@ -48,6 +48,7 @@ export function KeyPointCard({ moduleID, doc, topic, onJump }: { moduleID: strin
         {useAI && !!notes?.aiExamFocus?.length && <><div className="sectionhead">Klausur-Schwerpunkte</div>{notes.aiExamFocus.map((f, i) => <div className="kp" key={i}><span>★</span><span>{f}</span></div>)}</>}
         {!!points.length && <><div className="sectionhead">{useAI ? "Stichpunkte" : "Wichtige Punkte"}</div>{points.slice(0, useAI ? 14 : 8).map((p) => <div className="kp" key={p.id}><span>•</span><span>{p.text}</span><button className="jump" onClick={() => onJump(p.pageIndex)}>S. {p.pageIndex + 1}</button></div>)}</>}
         {useAI && !!notes?.aiTerms?.length && <><div className="sectionhead">Begriffe</div>{notes.aiTerms.slice(0, 12).map((d, i) => <div className="def" key={i}><b>{d.term}</b>: {d.explanation} <button className="jump" onClick={() => onJump(d.pageIndex)}>S. {d.pageIndex + 1}</button></div>)}</>}
+        {useAI && !!notes?.aiFormulas?.length && <><div className="sectionhead">Formeln</div>{notes.aiFormulas.map((f) => <div key={f.id} style={{ margin: "6px 0" }}>{f.label && <b>{f.label}: </b>}<span className="formula">{f.expression}</span> <button className="jump" onClick={() => onJump(f.pageIndex)}>S. {f.pageIndex + 1}</button>{!!f.symbols.length && <div className="small muted">{f.symbols.join(" · ")}</div>}</div>)}</>}
         {!!doc.keywords.length && <><div className="sectionhead">Schlüsselbegriffe</div><div className="chips">{doc.keywords.map((k) => <span key={k} className="chip">{k}</span>)}</div></>}
       </div>
     );

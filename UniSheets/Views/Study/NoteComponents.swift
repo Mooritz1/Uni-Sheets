@@ -12,7 +12,9 @@ struct DocumentNotesView: View {
 
     @Environment(AppModel.self) private var model
 
-    private var notes: DocumentNotes { document.notes ?? .empty }
+    private var notes: DocumentNotes {
+        (model.settings.showAIContent ? document.withoutRawFindings.notes : document.notes) ?? .empty
+    }
     /// KI-Fassung zeigen (global umschaltbar, Standard an). Die eingebaute Analyse bleibt immer erhalten.
     private var useAI: Bool { model.settings.showAIContent && notes.aiRefinedAt != nil }
     private var overviewText: String { useAI ? notes.bestOverview : notes.overview }

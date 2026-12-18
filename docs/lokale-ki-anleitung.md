@@ -25,6 +25,8 @@ System-Prompt“ lässt sich auch direkt in andere Werkzeuge kopieren.
 | Kontrollfragen der Dozenten mit Musterantwort | Aussagen über das Dokument selbst („Die Folie zeigt …“) |
 | Künftige Klausur-, Abgabe- und Praktikumstermine | Vermutungen und selbst aufgelöste Abkürzungen |
 
+Uni-Sheets prüft die Antworten nach: Begriffe, Stichpunkte, Karten und Formeln, die offensichtlich nicht im Quelltext stehen, fallen weg.
+
 Eine leere Antwort ist richtig, wenn ein Abschnitt keinen Lernstoff enthält.
 
 ## 3. Belegpflicht
@@ -94,6 +96,9 @@ Die Felder der eingebauten Analyse (`overview`, `definitions`, `formulas` …) b
 - `zusammenfassung`: Zeile `**Umfang:** …`, Zeile `**Themen:** A · B · C`, danach je Vorlesung ein Abschnitt `### VL n – Titel` mit Stichpunkten.
 - `notizen`: einzelne Aussagen mit Datei und Seite.
 
+`contentHash` steht am Dokument selbst (`documents[].contentHash`), nicht in `notes`. Fertig ist eine Datei, wenn `aiRefinedAt` gesetzt,
+`aiDepth` gleich `"deep"` und `aiSourceHash` gleich `contentHash` ist. Zeitangaben ohne Millisekunden (`2026-12-18T08:00:00Z`).
+
 Die Statuszeile `_Status: von KI geprüft, …_` erlaubt späteren Läufen, die Kurzbeschreibung zu verbessern. `_Status: geprüft, …_` schützt sie.
 
 ## 8. Wann eine Datei neu ausgewertet wird
@@ -110,6 +115,7 @@ Die Statuszeile `_Status: von KI geprüft, …_` erlaubt späteren Läufen, die 
 
 Entscheidend ist, dass das Modell **samt Kontext in den Grafikspeicher passt**. Auf einem Mac stehen dafür etwa drei Viertel des
 Arbeitsspeichers bereit (bei 24 GB rund 17 GB). Ein Modell, das nicht passt, liefert kein langsames, sondern gar kein Ergebnis.
+Uni-Sheets prüft das vor jedem Nachtlauf und nimmt sonst für diese Nacht das nächstkleinere geeignete Modell.
 
 | Arbeitsspeicher | Tagsüber und Chat | Nachtlauf |
 |---|---|---|

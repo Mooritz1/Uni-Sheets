@@ -67,6 +67,8 @@ export class AnalysisService {
 
   loadIndex(moduleID: string): ModuleIndex | null {
     const idx = this.store.read<ModuleIndex>(`Indexes/${moduleID}.json`);
+    // Vom Mac geschriebene Indizes lassen leere Werte weg („undefined. Vorlesungen“).
+    if (idx) idx.groups = idx.groups.map((g) => ({ ...g, number: g.number ?? null }));
     return idx;
   }
   saveIndex(idx: ModuleIndex) { this.store.write(`Indexes/${idx.moduleNodeID}.json`, idx); }
