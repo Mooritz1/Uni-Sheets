@@ -388,6 +388,13 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-18 – Release-Pipeline gehärtet (dmg-Probelauf schon in der CI)**:
+  - **`release.yml`:** Vorabprüfung liest nur noch die CI-Jobs mit genauem Namen (der Release-Job heißt ebenfalls „macOS-App“ und hätte nach einem gescheiterten Release jeden Neustart blockiert), prüft macOS und Windows, bricht ab, wenn zum Tag kein Release existiert, und hat die nötigen Rechte (`checks: read`, `actions: read`). Alle Jobs holen genau den Tag (`refs/tags/<Tag>`), auch beim manuellen Start (vorher baute der manuelle Start `main`). `concurrency` je Tag.
+  - **macOS-Verpackung** in `scripts/ci/package-macos.sh` (neu): ad-hoc signieren mit den Berechtigungen aus `project.yml`, `codesign --verify`, arm64 prüfen, zip, dmg mit Wiederholung bei „Resource busy“, `hdiutil verify`. Die CI ruft dasselbe Skript nach dem Release-Build als Probelauf auf, Fehler beim Verpacken fallen damit schon im PR auf.
+  - **Hinweis zum Öffnen:** Seit macOS 15 reicht Rechtsklick › Öffnen bei unsignierten Apps nicht mehr; README und Release Notes nennen jetzt Systemeinstellungen › Datenschutz & Sicherheit › „Dennoch öffnen“ bzw. `xattr -dr com.apple.quarantine`.
+  - **Release v0.2.0:** Das Release existiert nicht mehr, der Tag zeigt weiter auf den defekten Commit `cf582b2`. Nach dem Merge von #37 ein **neues** Release (z. B. `v0.3.0`, Ziel `main`) veröffentlichen; der Tag `v0.2.0` kann gelöscht werden.
+  - **Verifiziert:** Vorabprüfung lokal gegen die echte API (v0.1.1 grün, v0.2.0 rot erkannt), YAML gültig, Tag-Checkout im SHA-256-Repo lokal geprüft; CI-Ergebnis siehe PR #37. **Nicht verifiziert:** ein echter Release-Lauf (geht erst nach dem Merge).
+
 - **2026-12-18 – CI-Fix Nachtmodell-Test**: `NightWakeTests.runStopsOnLoadErrorAndContinuesWithSubstitute` wählte auf dem CI-Rechner (wenig Arbeitsspeicher) „klein:4b“ statt „mittel:9b“, weil `NightRun.prepareModel` den echten RAM las. `prepareModel` nimmt jetzt `ramGB` als Parameter (Standard: echter RAM), der Test übergibt 32. Verhalten der App unverändert. Verifiziert nur durch CI (kein Swift im Container).
 
 - **2026-12-18 – KI-Auswertung überarbeitet, Nachtlauf abgesichert, Release-Fehler behoben (macOS + Windows)**:

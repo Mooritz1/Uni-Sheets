@@ -88,6 +88,8 @@ jobs:
             -derivedDataPath build/DerivedDataRelease -destination 'generic/platform=macOS' \
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build 2>&1 | tee release.log \
             || { ./scripts/ci/report-build-errors.sh release.log; exit 1; }
+      - name: Verpacken wie im Release (Signatur, zip, dmg; Probelauf ohne Upload)
+        run: ./scripts/ci/package-macos.sh build/DerivedDataRelease/Build/Products/Release/Uni-Sheets.app 0.0.0-ci dist
 
   pflege:
     name: Pflege (Parität, PROGRESS, README)
