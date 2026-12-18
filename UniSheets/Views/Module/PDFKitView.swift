@@ -72,6 +72,7 @@ struct PDFKitView: NSViewRepresentable {
         private var appliedDocument: PDFDocument?
         private var applied: [(page: PDFPage, annotation: PDFAnnotation)] = []
         private var isApplyingZoom = false
+        private var appliedFit: ViewerFit?
         private var lastNewCommentToken: Int?
         private var popover: NSPopover?
         private var editorSession: CommentEditorSession?
@@ -145,6 +146,7 @@ struct PDFKitView: NSViewRepresentable {
             view.tool = config.tool
             view.penColor = config.color.nsColor
             view.penWidth = 0.0034
+            applyFit(view, config.fit)
             applyZoom(view, config.zoom)
             if appliedData != config.data || appliedDocument !== view.document {
                 rebuildAnnotations(view, data: config.data)
@@ -155,7 +157,22 @@ struct PDFKitView: NSViewRepresentable {
             }
         }
 
-        // MARK: Zoom (1 = Seitenbreite)
+        // MARK: Anzeigemodus (Füllen / Ganze Seite)
+
+        /// „Ganze Seite“ = PDFKit-Einzelseitenmodus (`autoScales` passt dort die ganze Seite in den Rahmen ein),
+        /// „Füllen“ = fortlaufend, Seitenbreite. Die aktuelle Seite bleibt beim Wechsel stehen.
+        private func applyFit(_ view: AnnotatingPDFView, _ fit: ViewerFit) {
+            guard appliedFit != fit else { return }
+            appliedFit = fit
+            let page = view.currentPage
+            isApplyingZoom = true
+            view.displayMode = fit == .page ? .singlePage : .singlePageContinuous
+            view.autoScales = true
+            isApplyingZoom = false
+            if let page { view.go(to: page) }
+        }
+
+        // MARK: Zoom (1 = Einpassung des Modus)
 
         private func applyZoom(_ view: AnnotatingPDFView, _ zoom: Double) {
             guard view.document != nil else { return }

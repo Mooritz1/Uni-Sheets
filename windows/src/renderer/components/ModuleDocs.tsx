@@ -9,6 +9,7 @@ import { applyAnnotations, countIn, docOf, newID, nowISO, topicKey, topicRange, 
 import type { AnnotationsHandle } from "../lib/useAnnotations";
 import { HandnotePanel } from "./HandnotePanel";
 import { ViewerToolbar } from "./ViewerToolbar";
+import { FIT_KEY, parseFit, type FitMode } from "../lib/pdffit";
 import { confirmDialog, promptText, showMenu } from "../ui";
 
 /** Umschalter „KI-Fassung | Original“ (global, Einstellung `showAIContent`). Spiegel: `AIContentSwitch` (macOS). */
@@ -94,6 +95,8 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocu
   const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState<MarkColor>("yellow");
   const [zoom, setZoom] = useState(1);
+  const [fit, setFitState] = useState<FitMode>(() => parseFit(localStorage.getItem(FIT_KEY)));
+  const setFit = (f: FitMode) => { setFitState(f); setZoom(1); try { localStorage.setItem(FIT_KEY, f); } catch { /* egal */ } };
   const [page, setPage] = useState(0);
   const [pageCount, setPageCount] = useState(0);
   const [handID, setHandID] = useState<string | null>(null);
@@ -451,7 +454,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocu
           <button className={`btn small ${showCard ? "primary" : ""}`} onClick={() => setShowCard((v) => !v)} title="Strg+K">Stichpunkte</button>
         </div>
         {doc && isPdf && (
-          <ViewerToolbar tool={tool} setTool={setTool} color={color} setColor={setColor} zoom={zoom} setZoom={(z) => setZoom(clampZoom(z))}
+          <ViewerToolbar tool={tool} setTool={setTool} color={color} setColor={setColor} zoom={zoom} setZoom={(z) => setZoom(clampZoom(z))} fit={fit} setFit={setFit}
             page={page} pageCount={pageCount || doc.pageCount} goto={(p) => { pendingJump.current = p; setJump({ page: p, token: Date.now() }); }}
             bookmarked={dAnn.bookmarks.some((b) => b.pageIndex === page)} onBookmark={() => toggleBookmark(page)}
             onHandnote={() => void addHandnotes(page)} canUndo={ann.canUndo} onUndo={() => ann.undo()} />
@@ -460,7 +463,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocu
           <div style={{ flex: 1, minWidth: 0 }}>
             {doc && isPdf && (
               <ViewerPdf moduleID={moduleID} rel={doc.relativePath} jump={jump} onPage={onPage} onPageCount={setPageCount}
-                zoom={zoom} onZoom={(z) => setZoom(clampZoom(z))} tool={tool} color={color} annotations={dAnn}
+                zoom={zoom} onZoom={(z) => setZoom(clampZoom(z))} fit={fit} tool={tool} color={color} annotations={dAnn}
                 onAddMark={(m) => ann.change(doc.relativePath, (x) => ({ ...x, marks: [...x.marks, m] }))}
                 onRemoveMark={(id) => ann.change(doc.relativePath, (x) => ({ ...x, marks: x.marks.filter((m) => m.id !== id), handnotes: x.handnotes.map((h) => (h.markID === id ? { ...h, markID: undefined } : h)) }))}
                 onSaveComment={saveComment}

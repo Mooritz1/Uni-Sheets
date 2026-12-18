@@ -180,4 +180,15 @@ struct AnnotationTests {
         #expect(rows.first { $0.title == "Grundlagen" }?.bookmarkCount == 1)
         #expect(rows.first { $0.title == "Einleitung" }?.bookmarkCount == 0)
     }
+
+    // MARK: Anzeigemodi (Füllen / Ganze Seite)
+
+    @Test("Gespeicherter Anzeigemodus: unbekannt oder leer ergibt Füllen")
+    func viewerFitStoredValue() {
+        #expect(ViewerFit.stored("page") == .page)
+        #expect(ViewerFit.stored("width") == .width)
+        #expect(ViewerFit.stored(nil) == .width)
+        #expect(ViewerFit.stored("quatsch") == .width)
+        #expect(ViewerFit.allCases.map(\.label) == ["Füllen", "Ganze Seite"])
+    }
 }
