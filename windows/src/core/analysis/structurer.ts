@@ -1,4 +1,5 @@
 import { sentences } from "./language";
+import { isNoiseLine } from "./noise";
 import { type ExtractedDocument, type ExtractedPage, type TextLine, type TextPosition, looksLikeSlides, posEq, posKey, posLess, posLE } from "./extracted";
 
 export interface DetectedHeading { title: string; level: number; position: TextPosition; isIgnored: boolean }
@@ -87,6 +88,8 @@ function continues(prev: string, next: string, slides: boolean): boolean {
   if (".!?:;".includes(last)) return false;
   if (last === "-" || last === ",") return true;
   if (/^\p{Ll}/u.test(next)) return true;
+  // Bildunterschriften, Quellen und Fristen nicht mit dem Lernstoff daneben verschmelzen (sie fallen unten weg).
+  if (isNoiseLine(prev) || isNoiseLine(next)) return false;
   return !slides && words(prev) >= 6;
 }
 
@@ -207,7 +210,7 @@ function buildUnits(lines: Entry[], slides: boolean): ContentUnit[] {
     if (words(p.text) > 40) for (const s of sentences(p.text)) units.push({ text: s, position: p.position });
     else units.push(p);
   }
-  return units.filter((u) => isMeaningful(u.text));
+  return units.filter((u) => isMeaningful(u.text) && !isNoiseLine(u.text));
 }
 
 export { posLess, posLE };

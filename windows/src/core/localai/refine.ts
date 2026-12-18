@@ -1,6 +1,7 @@
 // Ablauf-Logik der KI-Auswertung je Datei, rein funktional (Spiegel: UniSheets/LocalAI/LocalAIRefinement.swift).
 import type { IndexedDocument, Topic } from "../types";
 import { toDefinitions, toKeyPoints, type AICard, type AISection, type NotesResult } from "./prompts";
+import { formulaKey } from "../studyguide";
 import { aiGenKey } from "./cards";
 
 /** Braucht die Datei (noch) eine KI-Auswertung? Fehlerhafte, leere und schon ausgewertete Dateien nicht. */
@@ -99,6 +100,9 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
   const digests = doc.notes.digests.map((d) => (byTopic.has(d.topicID) ? { ...d, aiSummary: byTopic.get(d.topicID) } : d));
   const keyPoints = toKeyPoints(out.results.flatMap((r) => r.keyPoints), newID);
   const terms = toDefinitions(out.results.flatMap((r) => r.terms), newID);
+  const seen = new Set<string>();
+  const formulas = out.results.flatMap((r) => r.formulas ?? []).filter((f) => { const k = formulaKey(f.expression); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 60).map((f) => ({ id: newID(), ...f }));
   return {
     ...doc,
     notes: {
@@ -107,6 +111,7 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
       ...(out.overview ? { aiOverview: out.overview } : {}),
       ...(keyPoints.length ? { aiKeyPoints: keyPoints } : {}),
       ...(terms.length ? { aiTerms: terms } : {}),
+      ...(formulas.length ? { aiFormulas: formulas } : {}),
       ...(out.examFocus.length ? { aiExamFocus: out.examFocus } : {}),
       aiModel: out.model,
       aiRefinedAt: now.toISOString(),

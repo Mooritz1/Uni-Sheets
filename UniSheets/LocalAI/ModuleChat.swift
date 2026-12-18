@@ -177,14 +177,14 @@ enum ChatRetriever {
     /// Seiten mit weniger Text gelten als dünn: Dort ergänzt der Index (Texterkennung, Themen, KI-Notizen).
     static let thinPage = 200
 
-    /// Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans,
-    /// Themen, Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je
-    /// Datei ein Überblick mit Klausur-Schwerpunkten.
     /// Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `formulaLine` in chat.ts.
     static func formulaLine(_ f: FormulaEntry) -> String {
         (f.label.map { "\($0): " } ?? "") + f.expression + (f.symbols.isEmpty ? "" : " (\(f.symbols.joined(separator: "; ")))")
     }
 
+    /// Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans,
+    /// Themen, Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je
+    /// Datei ein Überblick mit Klausur-Schwerpunkten.
     static func snippets(index: ModuleIndex, context: ModuleChatContext) -> [ChatSnippet] {
         var out: [ChatSnippet] = []
         for doc in index.documents {

@@ -208,7 +208,7 @@ struct DocumentStructurer: Sendable {
                 units.append(paragraph)
             }
         }
-        return units.filter { Self.isMeaningful($0.text) }
+        return units.filter { Self.isMeaningful($0.text) && !TermNoise.isNoiseLine($0.text) }
     }
 
     /// Zeilenumbruch innerhalb eines Absatzes?
@@ -217,6 +217,8 @@ struct DocumentStructurer: Sendable {
         if ".!?:;".contains(lastChar) { return false }
         if lastChar == "-" || lastChar == "," { return true }
         if next.first?.isLowercase == true { return true }
+        // Bildunterschriften, Quellen und Fristen nicht mit dem Lernstoff daneben verschmelzen (sie fallen unten weg).
+        if TermNoise.isNoiseLine(previous) || TermNoise.isNoiseLine(next) { return false }
         // In Fließtext-Dokumenten ist ein Zeilenende ohne Satzzeichen fast immer ein Umbruch
         // (deutsche Nomen beginnen groß, daher reicht Kleinschreibung als Signal nicht).
         return !slides && previous.split(separator: " ").count >= 6

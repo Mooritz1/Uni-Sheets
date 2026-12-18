@@ -57,9 +57,8 @@ enum LocalAIPrompts {
         - Nutze ausschließlich die gelieferten Unterlagen (Text und Seitenbilder). Erfinde keine Fakten, Zahlen oder Formeln.
         - Formeln in Klartext, z. B. U = R · I oder F = m · a.
         - Keine Verweise wie „siehe Abbildung“, „Folie 12“ oder „im Skript“. Kein Markdown.
-        - Lass Überflüssiges weg: Organisatorisches (Termine, Räume, Sprechstunden, Anmeldung, Literaturlisten, Kontakt, Impressum), \
-        Agenda- und Gliederungsfolien, Lernziel-Listen ohne Inhalt, Folientitel ohne Inhalt und bloße Wiederholungen. \
-        Hat ein Abschnitt keinen Lernstoff, lass "summary" und "keyPoints" leer.
+        - Nur Belegtes: Jede Aussage muss in den Unterlagen stehen. Bist du unsicher, lass sie weg. Lieber wenige gute Punkte als viele schwache.
+        - Lass Überflüssiges weg: Organisatorisches (vergangene Termine und Fristen, Räume, Sprechstunden, Anmeldung, Kontakt, Impressum), Bildunterschriften, Bild- und Quellenangaben, Copyright-Hinweise, Fußzeilen, Logos, Literaturlisten, Inhaltsverzeichnisse, Agenda- und Gliederungsfolien, Wiederholungsfolien, Lernziel-Listen und Folientitel ohne Inhalt. Hat ein Abschnitt keinen Lernstoff, lass "summary" und "keyPoints" leer.
         - Antworte ausschließlich mit JSON im verlangten Format.
         """
 
@@ -82,6 +81,11 @@ enum LocalAIPrompts {
         s.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Damit das Modell vergangene Termine erkennt.
+    private static func todayLine(_ today: String) -> String {
+        "Heute ist der \(today) (JJJJ-MM-TT). Termine und Fristen davor sind vorbei und gehören nicht ins Ergebnis; künftige Klausur- und Abgabetermine dürfen in den Notizen stehen."
     }
 
     /// Text eines Abschnitts samt Hinweisen des Nutzers.
@@ -138,12 +142,12 @@ enum LocalAIPrompts {
     // MARK: Lernnotizen
 
     static let notesSchema = """
-        {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}}},"required":["sections","terms"]}
+        {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}},"formulas":{"type":"array","items":{"type":"object","properties":{"expression":{"type":"string"},"label":{"type":"string"},"symbols":{"type":"array","items":{"type":"string"}},"page":{"type":"integer"}},"required":["expression","label","symbols","page"]}}},"required":["sections","terms","formulas"]}
         """
 
     /// Notizen samt Überblick in einem Aufruf (Unterlagen, die in einen Aufruf passen: spart eine Anfrage).
     static let notesOverviewSchema = """
-        {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}},"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["sections","terms","overview","examFocus"]}
+        {"type":"object","properties":{"sections":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"summary":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}}},"required":["n","summary","keyPoints"]}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"},"page":{"type":"integer"}},"required":["term","explanation"]}},"formulas":{"type":"array","items":{"type":"object","properties":{"expression":{"type":"string"},"label":{"type":"string"},"symbols":{"type":"array","items":{"type":"string"}},"page":{"type":"integer"}},"required":["expression","label","symbols","page"]}},"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["sections","terms","formulas","overview","examFocus"]}
         """
 
     /// Wie ausführlich die KI auswertet: `standard` tagsüber, `deep` im Nachtlauf (größeres Modell, Zeit egal).
@@ -160,18 +164,19 @@ enum LocalAIPrompts {
     }
 
     static func notesPrompt(documentTitle: String, kind: DocumentKind, batch: AIBatch, part: Int, parts: Int, withOverview: Bool = false,
-                            depth: Depth = .standard) -> String {
+                            depth: Depth = .standard, today: String = ModuleKnowledge.today()) -> String {
         let secs = batch.sections.enumerated().map { i, s in
             "[\(i + 1)] \(s.title) (\(pages(s)))\n\(body(s))"
         }.joined(separator: "\n\n")
         let imgs = batch.imagePages.isEmpty ? "" : "\nBeigefügt sind Bilder der Seiten \(batch.imagePages.map { String($0 + 1) }.joined(separator: ", ")) (in dieser Reihenfolge). \(figureNote)\n"
         return """
             Unterlage: „\(documentTitle)“ (\(kindLabel(kind)))\(parts > 1 ? ", Teil \(part) von \(parts)" : "").
+            \(todayLine(today))
             \(imgs)
             Aufgabe für jeden Abschnitt [n] mit Lernstoff:
             \(depth == .deep ? deepSectionTask : sectionTask)
             \(withOverview ? overviewTask(depth) + "\n" : "")\(hintRule(batch))
-            Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]\(withOverview ? #","overview":"…","examFocus":["…"]"# : "")}
+            Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}],"formulas":[{"expression":"…","label":"…","symbols":["…"],"page":3}]\(withOverview ? #","overview":"…","examFocus":["…"]"# : "")}
 
             Abschnitte:
             \(secs)
@@ -192,7 +197,7 @@ enum LocalAIPrompts {
             Außerdem "terms": Fachbegriffe aus den markierten Stellen mit Erklärung in 1 bis 2 Sätzen und Seite ("page"), sonst leer.
             \(AnnotationHints.rule)
             \(known)
-            Format: {"sections":[{"n":1,"summary":"","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]}
+            Format: {"sections":[{"n":1,"summary":"","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}],"formulas":[]}
 
             Abschnitte:
             \(secs)
@@ -202,24 +207,28 @@ enum LocalAIPrompts {
     private static let sectionTask = """
         - "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
         - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
-        Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.
+        Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe, deren Erklärung in den Unterlagen steht; im Zweifel weglassen.
+        Außerdem "formulas": die Formeln dieses Teils ("expression" genau wie in den Unterlagen, "label" kurze Bezeichnung, "symbols" je Größe „Zeichen: Bedeutung [Einheit]“, "page"). Keine Zahlenbeispiele; ohne Formeln leer.
         """
 
     /// Nachtlauf: gründlicher und ausführlicher, aber weiterhin nur Lernstoff.
     private static let deepSectionTask = """
         - "summary": 3 bis 6 Sätze. Kernaussage, Begründung oder Herleitung, Zusammenhang mit den anderen Abschnitten und – falls vorhanden – die wichtigsten Formeln mit Bedeutung und Einheit jeder Größe.
         - "keyPoints": 4 bis 8 prüfungsrelevante Stichpunkte, je höchstens 220 Zeichen, ohne Aufzählungszeichen: Definitionen, Bedingungen, Vorgehen, typische Fehler, Grenzfälle.
-        Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, keine Allgemeinwörter.
+        Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, deren Erklärung in den Unterlagen steht, keine Allgemeinwörter; im Zweifel weglassen.
+        Außerdem "formulas": die Formeln dieses Teils ("expression" genau wie in den Unterlagen, "label" kurze Bezeichnung, "symbols" je Größe „Zeichen: Bedeutung [Einheit]“, "page"). Keine Zahlenbeispiele; ohne Formeln leer.
         """
 
     static let overviewSchema = """
         {"type":"object","properties":{"overview":{"type":"string"},"examFocus":{"type":"array","items":{"type":"string"}}},"required":["overview","examFocus"]}
         """
 
-    static func overviewPrompt(documentTitle: String, kind: DocumentKind, summaries: [(title: String, summary: String)], depth: Depth = .standard) -> String {
+    static func overviewPrompt(documentTitle: String, kind: DocumentKind, summaries: [(title: String, summary: String)], depth: Depth = .standard,
+                               today: String = ModuleKnowledge.today()) -> String {
         let list = String(summaries.map { "- \($0.title): \($0.summary)" }.joined(separator: "\n").prefix(depth == .deep ? 16_000 : 9_000))
         return """
             Unterlage: „\(documentTitle)“ (\(kindLabel(kind))).
+            \(todayLine(today))
             \(overviewTask(depth).replacingOccurrences(of: "Außerdem \"overview\"", with: "Schreibe \"overview\""))
 
             Format: {"overview":"…","examFocus":["…"]}
@@ -235,10 +244,11 @@ enum LocalAIPrompts {
         {"type":"object","properties":{"title":{"type":"string"},"overview":{"type":"string"},"keyPoints":{"type":"array","items":{"type":"string"}},"terms":{"type":"array","items":{"type":"object","properties":{"term":{"type":"string"},"explanation":{"type":"string"}},"required":["term","explanation"]}}},"required":["title","overview","keyPoints","terms"]}
         """
 
-    static func imagePrompt(fileTitle: String, ocrText: String, hints: String = "") -> String {
+    static func imagePrompt(fileTitle: String, ocrText: String, hints: String = "", today: String = ModuleKnowledge.today()) -> String {
         let ocr = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
         return """
             Das Bild „\(fileTitle)“ stammt aus Uni-Unterlagen (z. B. Foto eines Tafelbilds, Screenshot, Scan, Diagramm).
+            \(todayLine(today))
             \(ocr.isEmpty ? "" : "Automatisch erkannter Text (kann Fehler enthalten):\n\(ocr.prefix(3_000))\n")\(hints.isEmpty ? "" : "\(AnnotationHints.rule)\nHinweise des Nutzers:\n\(hints)\n")
             Erstelle:
             - "title": kurzer, aussagekräftiger Titel (höchstens 60 Zeichen).
@@ -277,7 +287,7 @@ enum LocalAIPrompts {
         """
 
     static func cardsPrompt(moduleTitle: String, documentTitle: String, batch: AIBatch, count: Int, focus: String?, existingFronts: [String],
-                            depth: Depth = .standard) -> String {
+                            depth: Depth = .standard, today: String = ModuleKnowledge.today()) -> String {
         let secs = batch.sections.map { s in
             "### \(s.title) (\(pages(s)))\n\(body(s))"
         }.joined(separator: "\n\n")
@@ -286,11 +296,15 @@ enum LocalAIPrompts {
         let avoid = existingFronts.isEmpty ? "" : "\nDiese Fragen gibt es schon (nicht wiederholen):\n\(existingFronts.prefix(40).map { "- \($0)" }.joined(separator: "\n"))\n"
         return """
             Modul: „\(moduleTitle)“, Unterlage: „\(documentTitle)“.
+            \(todayLine(today))
             \(imgs)\(focusLine)
             Erstelle etwa \(count) hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
             - Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
-            \(depth == .deep ? deepCardRules : "- Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext.")
-            - Keine Karten zu Organisatorischem, Gliederung, Lernzielen ohne Inhalt oder Folientiteln.
+            \(depth == .deep ? deepCardRules : "- Antworten vollständig, aber knapp (1 bis 3 Sätze).")
+            - Fragen im Stil einer Klausur und ohne die Folie verständlich: „Erklären Sie …“, „Berechnen Sie …“, „Nennen Sie …“, „Worin unterscheiden sich …?“. Nie „Was zeigt die Folie?“ oder Fragen, deren Antwort schon in der Frage steht.
+            - Formeln in Klartext mit Bedeutung und Einheit jeder Größe. Rechenfragen enthalten alle nötigen Werte, die Antwort den Rechenweg.
+            - Frage und Antwort müssen durch den Inhalt unten belegt sein. Gibt er weniger her, mach weniger Karten.
+            - Keine Karten zu Organisatorischem, Terminen, Gliederung, Lernzielen ohne Inhalt, Folientiteln, Bildunterschriften oder Quellenangaben.
             - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
             - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
             \(hintRule(batch))\(avoid)
@@ -303,8 +317,7 @@ enum LocalAIPrompts {
 
     /// Nachtlauf: ausführliche Antworten, die erklären statt nur zu nennen.
     static let deepCardRules = """
-        - Fragen müssen ohne die Folie verständlich sein und genau eine Sache abfragen.
-        - Antworten ausführlich (2 bis 5 Sätze): die Aussage, warum sie gilt oder wie man vorgeht, und – wo passend – ein kurzes Beispiel oder typischer Fehler. Formeln in Klartext mit Bedeutung und Einheit jeder Größe.
+        - Antworten vollständig, aber ohne Füllsätze (2 bis 5 Sätze): die Aussage, warum sie gilt oder wie man vorgeht, und – wenn die Unterlagen es hergeben – ein kurzes Beispiel oder typischer Fehler.
         - Mische Verständnis-, Rechen- und Vergleichsfragen; Lückentext nur für zentrale Begriffe.
         """
 
@@ -392,6 +405,7 @@ enum LocalAIPrompts {
         var summaries: [String?]
         var keyPoints: [(text: String, pageIndex: Int)]
         var terms: [(term: String, explanation: String, pageIndex: Int)]
+        var formulas: [FormulaEntry] = []
 
         static func == (a: NotesResult, b: NotesResult) -> Bool {
             a.summaries == b.summaries && a.keyPoints.map(\.text) == b.keyPoints.map(\.text) && a.keyPoints.map(\.pageIndex) == b.keyPoints.map(\.pageIndex)
@@ -424,6 +438,15 @@ enum LocalAIPrompts {
             var page = first
             if let p = int(t["page"]), p - 1 >= first, p - 1 <= last { page = p - 1 }
             out.terms.append((term, explanation, page))
+        }
+        for f in ((j["formulas"] as? [[String: Any]]) ?? []).prefix(15) {
+            let expression = tidy(str(f["expression"]), max: 180), label = tidy(str(f["label"]), max: 80)
+            guard expression.count >= 3, expression.contains(where: { "=≈≤≥≠∝<>".contains($0) }) else { continue }
+            let symbols = ((f["symbols"] as? [Any]) ?? []).map { tidy(str($0), max: 120) }.filter { $0.count >= 3 }.prefix(10)
+            var page = first
+            if let p = int(f["page"]), p - 1 >= first, p - 1 <= last { page = p - 1 }
+            out.formulas.append(FormulaEntry(expression: expression, label: label.isEmpty ? nil : label, symbols: Array(symbols), pageIndex: page,
+                                             topicTitle: batch.sections.last { $0.firstPage <= page && page <= $0.lastPage }?.title))
         }
         return out
     }
