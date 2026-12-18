@@ -6,7 +6,7 @@ import Foundation
 
 // MARK: - Datei-Kontext
 
-/// Text einer Seite für den Chat (gekürzt, ohne Leerzeilen).
+/// Text einer Seite (oder eines Teils einer langen Seite) für den Chat, ohne Leerzeilen.
 struct ChatPassage: Codable, Sendable, Hashable {
     /// 0-basierter Seitenindex.
     var page: Int
@@ -19,9 +19,11 @@ struct DocumentChatContext: Codable, Sendable, Hashable {
     /// Änderungsdatum der Datei in ms seit 1970 (wie unter Windows).
     var modifiedAt: Double
     var passages: [ChatPassage]
+    /// Lange Seiten in Teile zerlegt statt abgeschnitten. Fehlt bei Kontexten älterer Versionen.
+    var complete: Bool?
 
-    static let maxCharsPerPage = 1_400
-    static let maxChars = 90_000
+    static let maxCharsPerPassage = 1_400
+    static let maxChars = 400_000
 
     init(size: Int64, modifiedAt: Double, passages: [ChatPassage]) {
         self.size = size
@@ -37,11 +39,33 @@ struct DocumentChatContext: Codable, Sendable, Hashable {
         for page in pages {
             let cleaned = Self.clean(page.text)
             guard cleaned.count >= 12, total < Self.maxChars else { continue }
-            let text = String(cleaned.prefix(min(Self.maxCharsPerPage, Self.maxChars - total)))
-            total += text.count
-            out.append(ChatPassage(page: page.index, text: text))
+            for text in Self.split(cleaned) where total < Self.maxChars {
+                total += text.count
+                out.append(ChatPassage(page: page.index, text: text))
+            }
         }
+        complete = true
         passages = out
+    }
+
+    /// Teilt langen Text an Zeilen- oder Wortgrenzen in Teile bis `maxCharsPerPassage`. Spiegel: `splitPassage` in chat.ts.
+    static func split(_ text: String) -> [String] {
+        var out: [String] = []
+        var rest = Substring(text)
+        while rest.count > maxCharsPerPassage {
+            let head = rest.prefix(maxCharsPerPassage)
+            let tail = head.suffix(maxCharsPerPassage / 2)
+            let cut = tail.lastIndex(of: "\n") ?? tail.lastIndex(of: " ") ?? head.endIndex
+            out.append(String(rest[..<cut]))
+            rest = rest[cut...].drop { $0 == "\n" || $0 == " " }
+        }
+        if !rest.isEmpty { out.append(String(rest)) }
+        return out
+    }
+
+    /// Von einer älteren Version abgeschnitten (je Seite 1400, je Datei 90 000 Zeichen)?
+    var wasTruncated: Bool {
+        complete != true && (passages.contains { $0.text.count >= Self.maxCharsPerPassage } || passages.reduce(0) { $0 + $1.text.count } >= 90_000)
     }
 
     func matches(_ fingerprint: FileFingerprint) -> Bool {
@@ -87,7 +111,8 @@ struct ModuleChatContext: Codable, Sendable, Equatable {
     func missing(in index: ModuleIndex) -> [IndexedDocument] {
         index.documents.filter { doc in
             guard doc.pageCount > 0 else { return false }
-            return !(documents[doc.relativePath]?.matches(doc.fingerprint) ?? false)
+            guard let context = documents[doc.relativePath] else { return true }
+            return !context.matches(doc.fingerprint) || context.wasTruncated
         }
     }
 }

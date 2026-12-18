@@ -4,7 +4,7 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
-  LocalAIClient, LocalAIError, annotationHints, hintText, chatOutline, chatSnippets, chatSourceLabel, chatSystemPrompt, chatTitleFrom, chatUserPrompt, citedNumbers,
+  LocalAIClient, LocalAIError, annotationHints, hintText, chatOutline, chatSnippets, chatSourceLabel, chatSystemPrompt, chatTitleFrom, chatUserPrompt, citedNumbers, contextMatches,
   emptyChatContext, forRole, isConfigured, mergeChatContext, missingChatContext, normalizeChatContext, normalizeChatFile, selectChatSnippets, tuningOf,
   budgetFor, appendingNotes, chatNoteText, knowledgeDigest, knowledgeSkeleton, noteLine, today, type ChatContextMove, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
 } from "../core/localai";
@@ -76,10 +76,12 @@ export class ChatService {
       for (const d of missing) {
         try {
           const passages = await chatPages(path.join(mod.dir, ...d.relativePath.split("/")), d.fileType);
-          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages };
+          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages, complete: true };
         } catch (e: any) {
           // Nicht lesbar: leeren Kontext merken, damit die Datei nicht bei jedem Start erneut versucht wird.
-          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages: [] };
+          // Einen vorhandenen (gekürzten) Kontext dabei behalten.
+          const old = ctx.documents[d.relativePath];
+          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages: contextMatches(old, d.fingerprint) ? old.passages : [], complete: true };
           this.host.log("warn", `Chat-Kontext nicht lesbar: ${e?.message ?? e}`);
         }
       }

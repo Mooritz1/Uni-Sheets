@@ -5,20 +5,42 @@ import type { FormulaEntry, IndexedDocument, ModuleIndex, Topic } from "../types
 
 // ----- Datei-Kontext -----
 
-/** Text einer Seite für den Chat (gekürzt, ohne Leerzeilen). `page` 0-basiert. */
+/** Text einer Seite (oder eines Teils einer langen Seite) für den Chat, ohne Leerzeilen. `page` 0-basiert. */
 export interface ChatPassage { page: number; text: string }
-/** Kontext einer Datei: Seitentexte für die Suche nach passenden Stellen. `modifiedAt` in ms. */
-export interface DocumentChatContext { size: number; modifiedAt: number; passages: ChatPassage[] }
+/**
+ * Kontext einer Datei: Seitentexte für die Suche nach passenden Stellen. `modifiedAt` in ms.
+ * `complete`: lange Seiten in Teile zerlegt statt abgeschnitten; fehlt bei Kontexten älterer Versionen.
+ */
+export interface DocumentChatContext { size: number; modifiedAt: number; passages: ChatPassage[]; complete?: boolean }
 /** Alle Datei-Kontexte eines Moduls, Schlüssel = relativer Pfad. Datei `ChatContext/<modul-id>.json`. */
 export interface ModuleChatContext { version: 1; documents: Record<string, DocumentChatContext> }
 
-export const CHAT_MAX_CHARS_PER_PAGE = 1400;
-export const CHAT_MAX_CHARS = 90_000;
+export const CHAT_MAX_CHARS_PER_PASSAGE = 1400;
+export const CHAT_MAX_CHARS = 400_000;
 
 /** Zeilen zusammenfassen, Mehrfach-Leerzeichen entfernen. */
 export function cleanChatText(text: string): string {
   return text.split(/\r?\n/).map((l) => l.split(/[ \t]+/).filter(Boolean).join(" ")).filter(Boolean).join("\n");
 }
+
+/** Teilt langen Text an Zeilen- oder Wortgrenzen in Teile. Spiegel: `DocumentChatContext.split`. */
+export function splitPassage(text: string): string[] {
+  const max = CHAT_MAX_CHARS_PER_PASSAGE, out: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const head = rest.slice(0, max), half = max / 2;
+    const line = head.lastIndexOf("\n"), word = head.lastIndexOf(" ");
+    const cut = line >= half ? line : word >= half ? word : max;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^[\n ]+/, "");
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/** Von einer älteren Version abgeschnitten (je Seite 1400, je Datei 90 000 Zeichen)? */
+export const wasTruncated = (c: DocumentChatContext) =>
+  !c.complete && (c.passages.some((p) => p.text.length >= CHAT_MAX_CHARS_PER_PASSAGE) || c.passages.reduce((n, p) => n + p.text.length, 0) >= 90_000);
 
 export function buildChatPassages(pages: { index: number; text: string }[]): ChatPassage[] {
   let total = 0;
@@ -26,9 +48,11 @@ export function buildChatPassages(pages: { index: number; text: string }[]): Cha
   for (const p of pages) {
     const cleaned = cleanChatText(p.text);
     if (cleaned.length < 12 || total >= CHAT_MAX_CHARS) continue;
-    const text = cleaned.slice(0, Math.min(CHAT_MAX_CHARS_PER_PAGE, CHAT_MAX_CHARS - total));
-    total += text.length;
-    out.push({ page: p.index, text });
+    for (const text of splitPassage(cleaned)) {
+      if (total >= CHAT_MAX_CHARS) break;
+      total += text.length;
+      out.push({ page: p.index, text });
+    }
   }
   return out;
 }
@@ -57,7 +81,10 @@ export function mergeChatContext(ctx: ModuleChatContext, fresh: Record<string, D
 
 /** Dateien des Index ohne (aktuellen) Kontext. */
 export const missingChatContext = (ctx: ModuleChatContext, idx: ModuleIndex): IndexedDocument[] =>
-  idx.documents.filter((d) => d.pageCount > 0 && !d.failed && !contextMatches(ctx.documents[d.relativePath], d.fingerprint));
+  idx.documents.filter((d) => {
+    const c = ctx.documents[d.relativePath];
+    return d.pageCount > 0 && !d.failed && (!contextMatches(c, d.fingerprint) || wasTruncated(c));
+  });
 
 // ----- Passende Stellen finden -----
 

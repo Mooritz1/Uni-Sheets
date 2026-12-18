@@ -194,7 +194,7 @@ export class AnalysisService {
         const r = await analyzeFile({ filePath: f.abs, type: f.type, build: { fileName: path.basename(f.rel), relativePath: f.rel, fileType: f.type, fingerprint, documentID, moduleName: mod.name } });
         const fresh: IndexedDocument = { ...r.document, ...(hash ? { contentHash: hash } : {}) };
         documents.push(old ? carryAI(old, fresh) : fresh);
-        chatContexts[f.rel] = { size: f.size, modifiedAt: f.mtime, passages: r.chatPages ?? [] };
+        chatContexts[f.rel] = { size: f.size, modifiedAt: f.mtime, passages: r.chatPages ?? [], complete: true };
         examLines.push({ lines: r.lines, source: f.type === "image" ? "extractedFromImage" : "extractedFromPDF", planFile: isExamPlanName(path.basename(f.rel)) });
       } catch (e: any) {
         // Fehlerhafte Dateien erscheinen ohne Themen (kein Endlos-Retry).

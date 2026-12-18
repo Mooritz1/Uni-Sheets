@@ -48,7 +48,10 @@ extension AnalysisCoordinator {
                 // Nicht lesbar: leeren Kontext merken, damit die Datei nicht bei jedem Start erneut versucht wird
                 // (der Chat nutzt dann Themen und Notizen aus dem Index).
                 guard let extracted = try? autoreleasepool(invoking: { try extractor.extract(from: url) }) else {
-                    out[doc.relativePath] = DocumentChatContext(fingerprint: doc.fingerprint, pages: [])
+                    // Einen vorhandenen (gekürzten) Kontext dabei behalten.
+                    var kept = DocumentChatContext(fingerprint: doc.fingerprint, pages: [])
+                    if let old = current.documents[doc.relativePath], old.matches(doc.fingerprint) { kept.passages = old.passages }
+                    out[doc.relativePath] = kept
                     continue
                 }
                 out[doc.relativePath] = DocumentChatContext(fingerprint: doc.fingerprint,
