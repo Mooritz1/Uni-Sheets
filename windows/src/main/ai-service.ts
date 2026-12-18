@@ -53,13 +53,17 @@ export interface AIHost {
 }
 
 /** Was der geplante Durchlauf an schon ausgewerteten Dateien noch tun soll. Spiegel: `AnalysisCoordinator.NightPlan`. */
-export interface NightPlan { model: string; deep: boolean; cards: boolean; upgrade: boolean }
+export interface NightPlan {
+  model: string; deep: boolean; cards: boolean; upgrade: boolean;
+  /** Mit Ersatzmodell: nur Dateien dieses Modells (Tagesmodell) nachbessern, nie Ergebnisse eines größeren überschreiben. */
+  upgradeOnlyFrom?: string;
+}
 
 /** Hat der Nachtlauf an dieser (schon ausgewerteten) Datei noch etwas zu tun? */
 export function needsNightWork(doc: IndexedDocument, plan: NightPlan | null): boolean {
   const n = doc.notes;
   if (!plan || !n?.aiRefinedAt || doc.failed || doc.kind === "organisational" || doc.pageCount <= 0) return false;
-  if (plan.upgrade && needsNightUpgrade(doc, plan.model)) return true;
+  if (needsPlanUpgrade(doc, plan)) return true;
   if (plan.deep && n.aiDepth !== "deep") return true;
   return plan.cards && n.aiCards === undefined;
 }
@@ -74,6 +78,9 @@ export function unusedPrepared(doc: IndexedDocument, existingFronts: string[]): 
   const known = new Set(existingFronts.map(aiGenKey));
   return prepared.filter((c) => !known.has(aiGenKey(c.front)));
 }
+
+const needsPlanUpgrade = (doc: IndexedDocument, plan: NightPlan) =>
+  plan.upgrade && needsNightUpgrade(doc, plan.model) && (plan.upgradeOnlyFrom === undefined || sameModel(doc.notes!.aiModel!, plan.upgradeOnlyFrom));
 
 /** Datei wurde tagsüber von einem anderen Modell ausgewertet als dem Nachtmodell. */
 export function needsNightUpgrade(doc: IndexedDocument, nightModel: string | null): boolean {
@@ -103,6 +110,11 @@ export class AIService {
   /** Läuft eine Kartenerzeugung, pausiert die Hintergrund-Auswertung (eine Anfrage nach der anderen). */
   private cardsRunning = false;
   private failed = new Set<string>();
+  /** Nur für den laufenden Nachtlauf: Ersatz, wenn das Nachtmodell nicht lädt (siehe `core/localai/night-model.ts`). */
+  nightModelOverride: string | null = null;
+  /** Vom Nachtlauf ausgewertete bzw. fehlgeschlagene Dateien (setzt `AppService` zu Beginn zurück). */
+  runStats = { refined: 0, failed: 0 };
+  private nightSettings(s = this.host.settings()): LocalAISettings { const n = forRole(s, "night"); return this.nightModelOverride ? { ...n, model: this.nightModelOverride } : n; }
 
   constructor(private host: AIHost) {
     const saved = host.loadBenchmark?.();
@@ -113,9 +125,11 @@ export class AIService {
   get nightPlan(): NightPlan | null {
     if (this.activity.scheduledUntil === null) return null;
     const s = this.host.settings();
+    const model = this.nightSettings(s).model;
     return {
-      model: forRole(s, "night").model, deep: s.schedule.deepAnalysis, cards: s.schedule.prepareCards,
-      upgrade: s.schedule.upgradeToNightModel && !!s.nightModel && !sameModel(s.nightModel, s.model),
+      model, deep: s.schedule.deepAnalysis, cards: s.schedule.prepareCards,
+      upgrade: s.schedule.upgradeToNightModel && !!s.nightModel && !sameModel(model, s.model),
+      ...(this.nightModelOverride ? { upgradeOnlyFrom: s.model } : {}),
     };
   }
   private needsWork(d: IndexedDocument) { return needsAIRefinement(d) || needsNightWork(d, this.nightPlan); }
@@ -319,7 +333,7 @@ export class AIService {
     }
     const material = knowledgeMaterial(idx);
     if (!material) return false;
-    const s: LocalAISettings = { ...forRole(this.host.settings(), "night"), preset: "thorough" };
+    const s: LocalAISettings = { ...this.nightSettings(), preset: "thorough" };
     this.emit({ refining: { moduleID, done: 0, total: 0, currentFile: `Modul-Wissen: ${mod.name}` } });
     const ctrl = new AbortController(); this.refineAbort = ctrl;
     try {
@@ -341,6 +355,8 @@ export class AIService {
     } finally { if (this.refineAbort === ctrl) this.refineAbort = null; }
   }
   resume() { this.stopped = false; }
+  /** Neuer Anlauf: frühere Fehler vergessen (Spiegel: `scheduleAllRefinements` auf dem Mac). */
+  clearErrors() { this.failed.clear(); this.emit({ lastError: null }); }
 
   private async drain() {
     if (this.running) return;
@@ -382,17 +398,18 @@ export class AIService {
     this.emit({ refining: { moduleID, done: prog.done, total: prog.total, currentFile: docTitle(doc) } });
     try {
       // Notizen neu, wenn noch keine da sind, ein anderes Modell nachgebessert wird oder die Tiefenanalyse fehlt.
-      const redoNotes = needsAIRefinement(doc) || (!!plan && ((plan.upgrade && needsNightUpgrade(doc, plan.model)) || (plan.deep && doc.notes?.aiDepth !== "deep")));
+      const redoNotes = needsAIRefinement(doc) || (!!plan && (needsPlanUpgrade(doc, plan) || (plan.deep && doc.notes?.aiDepth !== "deep")));
       let updated = redoNotes ? await this.refineDocument(doc, mod.dir, plan?.deep ? "deep" : "standard") : doc;
       if (plan?.cards && updated.notes && (updated.notes.aiCards === undefined || redoNotes)) {
         const cards = await this.prepareCards(updated, mod.dir, mod.name);
-        updated = { ...updated, notes: { ...updated.notes!, aiCards: cards, aiCardsModel: forRole(this.host.settings(), "night").model } };
+        updated = { ...updated, notes: { ...updated.notes!, aiCards: cards, aiCardsModel: this.nightSettings().model } };
       }
       // Datei könnte sich zwischenzeitlich geändert haben: nur übernehmen, wenn der Fingerabdruck noch passt.
       const fresh = this.host.loadIndex(moduleID);
       if (!fresh) return true;
       const k = fresh.documents.findIndex((d) => d.id === doc.id && d.fingerprint.size === doc.fingerprint.size && d.fingerprint.modifiedAt === doc.fingerprint.modifiedAt);
       if (k >= 0) { fresh.documents[k] = updated; this.host.saveIndex(fresh); this.host.emitIndex(moduleID); }
+      this.runStats.refined++;
       this.emit({ lastError: null });
     } catch (e: any) {
       if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "model")) {
@@ -406,6 +423,7 @@ export class AIService {
       if (e instanceof LocalAIError && e.kind === "cancelled" && this.benchRunning) return false;
       if (e instanceof LocalAIError && e.kind === "cancelled") { this.queue = []; return true; }
       this.failed.add(doc.id);
+      this.runStats.failed++;
       this.host.log("warn", `KI-Auswertung übersprungen: ${e?.message ?? e}`);
     }
     return false;
@@ -416,7 +434,7 @@ export class AIService {
     const configured = this.host.settings();
     // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlich (Zeit spielt nachts keine Rolle).
     const night = this.activity.scheduledUntil !== null;
-    const s: LocalAISettings = night ? { ...forRole(configured, "night"), ...(configured.schedule.thorough || configured.schedule.deepAnalysis ? { preset: "thorough" as const } : {}) } : configured;
+    const s: LocalAISettings = night ? { ...this.nightSettings(configured), ...(configured.schedule.thorough || configured.schedule.deepAnalysis ? { preset: "thorough" as const } : {}) } : configured;
     // Nachts dürfen große Modelle sich Zeit lassen.
     const c = new LocalAIClient(s, undefined, night ? 1_800_000 : 300_000);
     const deep = depth === "deep", factor = deep ? 2 : 1;
@@ -456,7 +474,7 @@ export class AIService {
 
   /** Nachtlauf: ausführliche Lernkarten einer Datei vorbereiten (landen in `notes.aiCards`, nicht im Stapel). */
   private async prepareCards(doc: IndexedDocument, moduleDir: string, moduleTitle: string): Promise<AICard[]> {
-    const s = forRole(this.host.settings(), "night");
+    const s = this.nightSettings();
     const c = new LocalAIClient(s, undefined, 1_800_000);
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));

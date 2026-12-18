@@ -64,20 +64,23 @@ describe("Geplanter Durchlauf im Service", () => {
     const ai = (svc as any).ai;
     const redo = vi.spyOn(ai, "redo").mockImplementation(() => {}), all = vi.spyOn(ai, "scheduleAll").mockImplementation(() => {}), stop = vi.spyOn(ai, "stop");
     (svc as any).linkedModuleIDs = () => ["m1"];
+    (svc as any).prepareNightModel = async () => "m";   // spricht sonst mit dem echten Ollama
     svc.scheduleTick(at(15, 2));
     expect(ai.activity.scheduledUntil).toBe(at(15, 7).getTime());
-    expect(redo).toHaveBeenCalledWith("m1");
+    await vi.waitFor(() => expect(redo).toHaveBeenCalledWith("m1"));
     expect(svc.settings.localAI.schedule.redoAllNext).toBe(false);
     svc.scheduleTick(at(15, 3));
     expect(redo).toHaveBeenCalledTimes(1);
     svc.scheduleTick(at(16, 1, 5));
-    expect(all).toHaveBeenCalledWith(["m1"]);
+    await vi.waitFor(() => expect(all).toHaveBeenCalledWith(["m1"]));
     svc.scheduleTick(at(16, 8));
     expect(ai.activity.scheduledUntil).toBeNull();
     expect(stop).toHaveBeenCalled();
     expect(svc.keepsRunningForSchedule()).toBe(true);
     // Außerhalb des Zeitraums: „Jetzt trotzdem auswerten“ übergeht den Zeitplan.
+    vi.useFakeTimers({ now: at(16, 12), toFake: ["Date"] });   // sonst schlägt der Test nachts zwischen 1 und 7 Uhr fehl
     await svc.aiRefine(null, false);
+    vi.useRealTimers();
     expect(ai.activity.manualRun).toBe(true);
     await svc.aiStop();
     expect(ai.activity.manualRun).toBe(false);

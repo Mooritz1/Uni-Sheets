@@ -25,7 +25,25 @@ export interface ChatRequest {
 }
 
 export class LocalAIError extends Error {
-  constructor(message: string, public kind: "unreachable" | "model" | "server" | "timeout" | "cancelled" = "server") { super(message); }
+  /** `outOfMemory`: Das Modell passt nicht in den freien Arbeitsspeicher (dann ist `kind` „model“). */
+  constructor(message: string, public kind: "unreachable" | "model" | "server" | "timeout" | "cancelled" = "server", public outOfMemory = false) { super(message); }
+}
+
+/**
+ * Fehlerantwort des Servers einordnen. Kann das Modell gar nicht laden, trifft das jede Datei: „model“ hält den Lauf an,
+ * „server“ überspringt nur die eine Datei. Spiegel: `LocalAIError.server` in `UniSheets/LocalAI/LocalAIClient.swift`.
+ */
+export function serverError(status: number | null, text: string): LocalAIError {
+  const lower = text.toLowerCase();
+  const tooBig = lower.includes("more system memory") || lower.includes("insufficient memory")
+    || (lower.includes("requires") && lower.includes("available") && /[gm]ib/.test(lower));
+  if (tooBig) {
+    const sizes = [...text.matchAll(/([\d.]+) ?([GM]iB)/g)].slice(0, 2).map((m) => `${m[1].replace(".", ",")} ${m[2]}`);
+    const detail = sizes.length === 2 ? ` (nötig ${sizes[0]}, frei ${sizes[1]})` : "";
+    return new LocalAIError(`Das Modell passt nicht in den freien Arbeitsspeicher${detail}. Andere Programme schließen oder ein kleineres Modell wählen.`, "model", true);
+  }
+  if (["failed to load", "load failed", "unable to load model"].some((x) => lower.includes(x))) return new LocalAIError(`Das Modell lässt sich nicht laden: ${text}`, "model");
+  return new LocalAIError(status === null ? text : `Server meldet ${status}: ${text}`, status === 404 ? "model" : "server");
 }
 
 const trimSlash = (s: string) => s.replace(/\/+$/, "");
@@ -65,7 +83,7 @@ export class LocalAIClient {
       if (!res.ok) {
         let msg = text.slice(0, 300);
         try { const j = JSON.parse(text); msg = j?.error?.message ?? j?.error ?? msg; } catch { /* Klartext */ }
-        throw new LocalAIError(`Server meldet ${res.status}: ${msg}`, res.status === 404 ? "model" : "server");
+        throw serverError(res.status, String(msg));
       }
       return text;
     } catch (e: any) {
@@ -193,7 +211,7 @@ export class LocalAIClient {
     const handle = (line: string) => {
       const j = parseLine(line.trim());
       if (!j) return;
-      if (j.error) throw new LocalAIError(String(j.error), "server");
+      if (j.error) throw serverError(null, String(j.error));
       const piece = j.message?.content;
       if (typeof piece === "string" && piece) { text += piece; onDelta(piece); }
       if (j.done) { count = typeof j.eval_count === "number" ? j.eval_count : undefined; nanos = j.eval_duration; }
@@ -206,7 +224,7 @@ export class LocalAIClient {
         const raw = await res.text();
         let msg = raw.slice(0, 300);
         try { msg = JSON.parse(raw)?.error ?? msg; } catch { /* Klartext */ }
-        throw new LocalAIError(`Server meldet ${res.status}: ${msg}`, res.status === 404 ? "model" : "server");
+        throw serverError(res.status, String(msg));
       }
       const stream = res.body;
       if (stream && typeof stream.getReader === "function") {
