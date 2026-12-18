@@ -109,15 +109,24 @@ struct NightWakeTests {
         try installer.install(s)
         #expect(calls.admin.count == 1)
         #expect(calls.launchctl.map { $0[0] } == ["bootout", "bootstrap"])
-        try NightWake.guardScript(NightWake.config(for: s))!.write(to: installer.scriptFile, atomically: true, encoding: .utf8)
+        func writeScript() throws {
+            try NightWake.guardScript(NightWake.config(for: s, app: installer.appPath))!.write(to: installer.scriptFile, atomically: true, encoding: .utf8)
+        }
+        try writeScript()
         #expect(installer.status(for: s) == .current)
-        // Nur der App-Pfad hat sich geändert: ohne Passwort.
-        installer.appPath = "/Applications/Neu.app"
+        // Nur der LaunchAgent fehlt: ohne Passwort.
+        try FileManager.default.removeItem(at: installer.agentFile)
         #expect(installer.status(for: s) == .outdated)
         try installer.install(s)
         #expect(calls.admin.count == 1 && installer.status(for: s) == .current)
+        // Anderer App-Pfad: Der Wächter muss ihn kennen, sonst hielte er die App für gelöscht.
+        installer.appPath = "/Applications/Neu.app"
+        #expect(installer.status(for: s) == .outdated)
+        try installer.install(s)
+        try writeScript()
+        #expect(calls.admin.count == 2 && installer.status(for: s) == .current)
         try installer.install(schedule(90, 420))
-        #expect(calls.admin.count == 2)
+        #expect(calls.admin.count == 3)
         // Abgebrochene Passwort-Abfrage: nichts geändert.
         let before = try Data(contentsOf: installer.agentFile)
         installer.runAdmin = { _ in throw NightWakeInstaller.Failure(errorDescription: "Abgebrochen", cancelled: true) }
@@ -139,7 +148,7 @@ struct NightWakeTests {
         func signal(_ name: String) { FileManager.default.createFile(atPath: dir.appending(path: "Signal/\(name)").path, contents: nil) }
     }
 
-    private func makeGuard(_ s: AISchedule) throws -> Guard {
+    private func makeGuard(_ s: AISchedule, app: String = Bundle.main.bundlePath) throws -> Guard {
         let dir = try tempDir(), bin = dir.appending(path: "bin")
         for sub in ["bin", "Signal"] { try FileManager.default.createDirectory(at: dir.appending(path: sub), withIntermediateDirectories: true) }
         let tools = [
@@ -166,6 +175,7 @@ struct NightWakeTests {
               *) echo "2026-12-17 $FAKE_TIME:00";;
             esac
             """,
+            "launchctl": "#!/bin/bash\necho \"launchctl $*\" >> \"$FAKE_CALLS\"\n",
         ]
         for (name, text) in tools {
             let file = bin.appending(path: name)
@@ -173,7 +183,7 @@ struct NightWakeTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         }
         let script = dir.appending(path: "nightwake.sh")
-        try #require(NightWake.guardScript(NightWake.config(for: s))).write(to: script, atomically: true, encoding: .utf8)
+        try #require(NightWake.guardScript(NightWake.config(for: s, app: app))).write(to: script, atomically: true, encoding: .utf8)
         return Guard(dir: dir, script: script)
     }
 
@@ -182,7 +192,7 @@ struct NightWakeTests {
         let calls = g.dir.appending(path: "calls")
         try? FileManager.default.removeItem(at: calls)
         let result = try run("/bin/bash", [g.script.path] + args, env: [
-            "UNISHEETS_NIGHTWAKE_DIR": g.dir.path, "UNISHEETS_NIGHTWAKE_PATH": "\(g.dir.path)/bin:/usr/bin:/bin",
+            "UNISHEETS_NIGHTWAKE_DIR": g.dir.path, "UNISHEETS_NIGHTWAKE_PLIST": g.dir.appending(path: "daemon.plist").path, "UNISHEETS_NIGHTWAKE_PATH": "\(g.dir.path)/bin:/usr/bin:/bin",
             "FAKE_TIME": time, "FAKE_POWER": power, "FAKE_DISABLED": disabled, "FAKE_LID": lid, "FAKE_LID_SLEEPS": lidSleeps, "FAKE_CALLS": calls.path,
         ])
         #expect(result.code == 0 && result.output.isEmpty, "\(result.output)")
@@ -249,6 +259,26 @@ struct NightWakeTests {
         #expect(try tick(g, "21:00").contains("-a disablesleep 1"))
         #expect(try tick(g, "00:00", args: ["uninstall"]) == ["-a disablesleep 0", "schedule cancel wake 12/18/26 21:00:00"])
         #expect(!g.exists("armed-wake") && !g.exists("sleep-disabled"))
+    }
+
+    /// App gelöscht: nicht mehr wecken, kurz gefehlt (Update) zählt nicht, nach einem Tag verschwindet der Wächter.
+    @Test func guardRemovesItselfWhenAppIsGone() throws {
+        let app = try tempDir().appending(path: "Uni ' Sheets.app")
+        let g = try makeGuard(schedule(60, 420), app: app.path)
+        defer { try? FileManager.default.removeItem(at: g.dir); try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        #expect(try tick(g, "01:00").contains("-a disablesleep 1"))
+        try FileManager.default.removeItem(at: app)
+        #expect(try tick(g, "01:01") == ["-a disablesleep 0", "schedule cancel wake 12/18/26 00:58:00"])
+        #expect(try tick(g, "01:02").isEmpty && g.exists("app-missing"))
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        #expect(try tick(g, "01:03").contains("-a disablesleep 1") && !g.exists("app-missing"))
+        try FileManager.default.removeItem(at: app)
+        _ = try tick(g, "01:04")
+        FileManager.default.createFile(atPath: g.dir.appending(path: "daemon.plist").path, contents: nil)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -90_000)], ofItemAtPath: g.dir.appending(path: "app-missing").path)
+        _ = try tick(g, "01:05")
+        #expect(!FileManager.default.fileExists(atPath: g.dir.path))
     }
 
     // MARK: Protokoll

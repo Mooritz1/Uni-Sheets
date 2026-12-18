@@ -23,7 +23,7 @@ struct NightWakeInstaller {
     var isInstalled: Bool { FileManager.default.fileExists(atPath: scriptFile.path) || FileManager.default.fileExists(atPath: agentFile.path) }
 
     func status(for schedule: AISchedule) -> NightWake.Status {
-        NightWake.status(installedScript: installedScript, agent: agent, expected: NightWake.config(for: schedule), appPath: appPath)
+        NightWake.status(installedScript: installedScript, agent: agent, expected: NightWake.config(for: schedule, app: appPath), appPath: appPath)
     }
 
     /// Nächstes geplantes Wecken laut Wächter („MM/TT/JJ hh:mm:ss“).
@@ -37,7 +37,7 @@ struct NightWakeInstaller {
 
     /// Einrichten oder aktualisieren. Die Admin-Abfrage kommt nur, wenn die Systemteile fehlen oder abweichen.
     func install(_ schedule: AISchedule) throws {
-        let config = NightWake.config(for: schedule)
+        let config = NightWake.config(for: schedule, app: appPath)
         if !NightWake.onlyAgentOutdated(installedScript: installedScript, expected: config) {
             guard let command = NightWake.installCommand(config: config, uid: uid) else { throw Failure(errorDescription: "Ungültige Uhrzeit.") }
             try runAdmin(command)

@@ -40,7 +40,7 @@ enum NightWake {
     static let armedFile = dir + "/armed-wake"
     static let guardLog = dir + "/nightwake.log"
     static let daemonPlistPath = "/Library/LaunchDaemons/\(daemonLabel).plist"
-    static let scriptVersion = 1
+    static let scriptVersion = 2
     /// So lange nach Beginn wartet der Wächter auf Uni-Sheets, bevor er den Ruhezustand wieder erlaubt.
     static let startGraceMinutes = 20
 
@@ -49,29 +49,32 @@ enum NightWake {
         var start: Int
         var end: Int
         var begin: Int
+        /// Pfad der App: Fehlt sie länger als einen Tag (gelöscht), entfernt sich der Wächter selbst.
+        var app = Bundle.main.bundlePath
     }
 
     /// Wecken 2 Minuten vor Beginn bzw. `leadMinutes` vorher (über Mitternacht).
     static func beginMinutes(start: Int, lead: Int) -> Int { ((start - max(lead, 2)) % 1_440 + 1_440) % 1_440 }
 
-    static func config(for schedule: AISchedule) -> Config {
+    static func config(for schedule: AISchedule, app: String = Bundle.main.bundlePath) -> Config {
         Config(start: schedule.startMinutes, end: schedule.endMinutes,
-               begin: beginMinutes(start: schedule.startMinutes, lead: schedule.wake.leadMinutes))
+               begin: beginMinutes(start: schedule.startMinutes, lead: schedule.wake.leadMinutes), app: app)
     }
 
     private static func valid(_ c: Config) -> Bool { [c.start, c.end, c.begin].allSatisfy { (0..<1_440).contains($0) } }
 
     // MARK: Wächter-Skript (root)
 
-    /// Aus festen Bausteinen; eingesetzt werden nur geprüfte Zahlen. Pfad und PATH sind nur für Tests überschreibbar
+    /// Aus festen Bausteinen; eingesetzt werden nur geprüfte Zahlen und Base64. Pfad und PATH sind nur für Tests überschreibbar
     /// (launchd startet den Wächter mit leerer Umgebung).
     static func guardScript(_ c: Config) -> String? {
         guard valid(c) else { return nil }
+        let app = Data(c.app.utf8).base64EncodedString()
         return """
         #!/bin/bash
         # Uni-Sheets Nachtlauf-Wächter. Von Uni-Sheets erzeugt (nicht bearbeiten), läuft als root über launchd.
         # Führt nie Inhalte aus Dateien aus: Die Signal-Dateien zählen nur, wenn es sie gibt.
-        # unisheets-nightwake VERSION=\(scriptVersion) START=\(c.start) END=\(c.end) BEGIN=\(c.begin)
+        # unisheets-nightwake VERSION=\(scriptVersion) START=\(c.start) END=\(c.end) BEGIN=\(c.begin) APP=\(app)
         PATH="${UNISHEETS_NIGHTWAKE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
         START=\(c.start)
         END=\(c.end)
@@ -82,6 +85,9 @@ enum NightWake {
         MARK="$DIR/sleep-disabled"
         ARMED="$DIR/armed-wake"
         LOG="$DIR/nightwake.log"
+        APP="$(echo '\(app)' | base64 -D)"
+        GONE="$DIR/app-missing"
+        PLIST="${UNISHEETS_NIGHTWAKE_PLIST:-\(daemonPlistPath)}"
 
         log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
         # Nur zurücksetzen, was der Wächter selbst gesetzt hat (eigenes `disablesleep 1` des Nutzers bleibt).
@@ -107,6 +113,19 @@ enum NightWake {
           cancel_wake
           exit 0
         fi
+
+        # Uni-Sheets gelöscht: nicht mehr wecken, nach einem Tag alles entfernen (kürzer fehlt die App auch bei einem Update).
+        if [ ! -d "$APP" ]; then
+          release "Uni-Sheets fehlt"
+          cancel_wake
+          if [ ! -e "$GONE" ]; then touch "$GONE"; log "Uni-Sheets fehlt: $APP"; fi
+          if [ -n "$(find "$GONE" -mmin +1440)" ]; then
+            rm -f "$PLIST"; rm -rf "$DIR"
+            launchctl bootout system/\(daemonLabel) >/dev/null 2>&1
+          fi
+          exit 0
+        fi
+        rm -f "$GONE"
 
         now=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
         span=$(( (END - BEGIN + 1440) % 1440 )); [ "$span" -eq 0 ] && span=1440
@@ -151,12 +170,15 @@ enum NightWake {
     static func parseConfig(script: String) -> Config? {
         guard let line = script.split(separator: "\n").first(where: { $0.contains("# unisheets-nightwake ") }) else { return nil }
         var values: [String: Int] = [:]
+        var app: String?
         for part in line.split(separator: " ") {
             let kv = part.split(separator: "=", maxSplits: 1)
-            if kv.count == 2, let n = Int(kv[1]) { values[String(kv[0])] = n }
+            guard kv.count == 2 else { continue }
+            if kv[0] == "APP" { app = Data(base64Encoded: String(kv[1])).map { String(decoding: $0, as: UTF8.self) } }
+            else if let n = Int(kv[1]) { values[String(kv[0])] = n }
         }
-        guard values["VERSION"] == scriptVersion, let s = values["START"], let e = values["END"], let b = values["BEGIN"] else { return nil }
-        return Config(start: s, end: e, begin: b)
+        guard values["VERSION"] == scriptVersion, let s = values["START"], let e = values["END"], let b = values["BEGIN"], let app else { return nil }
+        return Config(start: s, end: e, begin: b, app: app)
     }
 
     // MARK: launchd
