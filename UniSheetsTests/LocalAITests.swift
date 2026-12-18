@@ -67,6 +67,24 @@ struct LocalAITests {
         #expect(CatalogModel.autoChoice(installed: [], recommended: "qwen3.5:4b") == nil)
     }
 
+    /// Spiegel: „lange Themen: Unterthemen und Teilung an Seitengrenzen“ in `windows/tests/localai.test.ts`.
+    @Test func longTopicsAreSplitAndNothingIsLost() async throws {
+        var (doc, _) = try await Self.analyzedLecture()
+        func topic(_ title: String, _ page: Int, _ subs: [Topic] = []) -> Topic {
+            Topic(title: title, level: 0, documentID: doc.id, pageIndex: page, keyPoints: [], subtopics: subs)
+        }
+        doc.pageCount = 50
+        doc.topics = [topic("Alles", 0, [topic("A", 2), topic("B", 20), topic("C", 20)])]
+        let specs = LocalAIRefinement.sectionSpecs(doc)
+        #expect(specs.map(\.title) == ["Alles", "A", "B"])
+        #expect(specs.map(\.lastPage) == [1, 19, 49])
+        let texts = (0..<50).map { "S\($0);".padding(toLength: 900, withPad: "x", startingAt: 0) }
+        let batches = LocalAIPrompts.planBatches(LocalAIRefinement.fillSections(specs, pageTexts: texts, maxChars: 3_200),
+                                                 pages: texts.enumerated().map { AIPageInfo(index: $0.offset, chars: $0.element.count, ocr: false) }, vision: false)
+        let all = batches.flatMap(\.sections).map(\.text).joined()
+        #expect((0..<50).allSatisfy { all.contains("S\($0);") })
+    }
+
     @Test func batchesFollowBudgetAndPickImagePages() {
         let texts = (0..<10).map { i in i == 3 ? "" : String(repeating: "x", count: i == 7 ? 100 : 2_000) }
         let specs = [

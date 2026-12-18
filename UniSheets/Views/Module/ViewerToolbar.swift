@@ -6,6 +6,7 @@ struct ViewerToolbar: View {
     @Binding var tool: ViewerTool
     @Binding var color: MarkColor
     @Binding var zoom: Double
+    @Binding var fit: ViewerFit
     let page: Int
     let pageCount: Int
     let bookmarked: Bool
@@ -32,6 +33,11 @@ struct ViewerToolbar: View {
                     iconButton("chevron.right", help: "Nächste Seite (→)", disabled: page >= pageCount - 1) { onGoto(page + 1) }
                 }
                 group {
+                    ForEach(ViewerFit.allCases, id: \.self) { mode in
+                        fitButton(mode)
+                    }
+                }
+                group {
                     iconButton("minus", help: "Verkleinern (⌘−)") { zoom = ViewerZoom.clamp(zoom / 1.15) }
                         .keyboardShortcut("-", modifiers: [.command])
                     Button { zoom = 1 } label: {
@@ -42,7 +48,7 @@ struct ViewerToolbar: View {
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut("0", modifiers: [.command])
-                    .help("Auf Seitenbreite (⌘0)")
+                    .help(fit == .page ? "Ganze Seite einpassen (⌘0)" : "Auf Seitenbreite (⌘0)")
                     iconButton("plus", help: "Vergrößern (⌘+)") { zoom = ViewerZoom.clamp(zoom * 1.15) }
                         .keyboardShortcut("+", modifiers: [.command])
                     // ⌘= ist auf vielen Tastaturen dieselbe Taste wie ⌘+
@@ -130,6 +136,23 @@ struct ViewerToolbar: View {
         .buttonStyle(.plain)
         .help("\(item.label): \(item.hint)")
         .accessibilityLabel(item.label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func fitButton(_ mode: ViewerFit) -> some View {
+        let isOn = fit == mode
+        return Button { fit = mode } label: {
+            Text(mode.label)
+                .font(.system(size: 11.5, weight: isOn ? .semibold : .regular))
+                .foregroundStyle(isOn ? .primary : .secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(Capsule().fill(.primary.opacity(isOn ? 0.09 : 0)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("\(mode.label): \(mode.hint)")
+        .accessibilityLabel(mode.label)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 

@@ -100,9 +100,10 @@ struct LocalAIEngine: Sendable {
             try Task.checkCancellation()
             let images = batch.imagePages.compactMap { src.images[$0] }
             let pages = Set(batch.sections.map(\.firstPage))
-            // Stichpunkte tragen die erste Seite ihres Abschnitts: die der betroffenen Themen zuerst nennen.
-            let starts = Set(LocalAIRefinement.sectionSpecs(doc).filter { s in pages.contains { s.firstPage <= $0 && $0 <= s.lastPage } }.map(\.firstPage)).union(pages)
-            let existing = (doc.notes?.aiKeyPoints ?? []).filter { starts.contains($0.pageIndex) }.map(\.text)
+            // Vorhandene Stichpunkte der betroffenen Themen nennen.
+            let touched = LocalAIRefinement.sectionSpecs(doc).filter { s in pages.contains { s.firstPage <= $0 && $0 <= s.lastPage } }
+            func near(_ page: Int) -> Bool { pages.contains(page) || touched.contains { $0.firstPage <= page && page <= $0.lastPage } }
+            let existing = (doc.notes?.aiKeyPoints ?? []).filter { near($0.pageIndex) }.map(\.text)
             let text = try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system,
                 prompt: LocalAIPrompts.supplementPrompt(documentTitle: title, kind: doc.resolvedKind, batch: batch, existing: existing),
@@ -110,7 +111,7 @@ struct LocalAIEngine: Sendable {
             results.append(AIGrounding(batch).notes(LocalAIPrompts.parseNotes(text, batch: batch)))
             guard let prepared = doc.notes?.aiCards else { continue }
             try Task.checkCancellation()
-            let fronts = prepared.filter { starts.contains($0.pageIndex) || pages.contains($0.pageIndex) }.map(\.front) + cards.map(\.front)
+            let fronts = prepared.filter { near($0.pageIndex) }.map(\.front) + cards.map(\.front)
             let reply = try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system,
                 prompt: LocalAIPrompts.cardsPrompt(moduleTitle: moduleTitle, documentTitle: title, batch: batch, count: batch.sections.count, focus: nil,

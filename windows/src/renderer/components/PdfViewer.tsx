@@ -6,6 +6,7 @@ import {
   type Comment, type DocAnnotations, type Handnote, type Mark, type MarkColor, type NPoint, type NRect,
 } from "../../core/annotations";
 import { pathForFile } from "../lib/bridge";
+import { clampPage, pageWidthPx, type FitMode } from "../lib/pdffit";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -25,6 +26,8 @@ export interface PdfViewerProps {
   /** 1 = Seitenbreite. */
   zoom?: number;
   onZoom?: (zoom: number) => void;
+  /** „width“ = Breite füllt den Rahmen (Standard), „page“ = immer genau eine Seite vollständig sichtbar. */
+  fit?: FitMode;
   /** Pfeiltasten blättern, Strg +/−/0 zoomt. */
   keyboard?: boolean;
   tool?: Tool;
@@ -87,12 +90,15 @@ const strokePath = (pts: NPoint[], W: number, H: number): string => {
 };
 
 export function PdfViewer(props: PdfViewerProps) {
-  const { url, jump, onPage, onPageCount, zoom = 1, onZoom, keyboard = false, tool = "select", color = "yellow", annotations } = props;
+  const { url, jump, onPage, onPageCount, zoom = 1, onZoom, fit = "width", keyboard = false, tool = "select", color = "yellow", annotations } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const [doc, setDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [base, setBase] = useState<Size[]>([]);
   const [fitWidth, setFitWidth] = useState(600);
+  const [fitHeight, setFitHeight] = useState(500);
+  /** Im Modus „Ganze Seite“ die einzig angezeigte Seite (0-basiert). */
+  const [shown, setShown] = useState(0);
   const pageEls = useRef<HTMLElement[]>([]);
   const current = useRef(0);
   const anchor = useRef({ page: 0, frac: 0 });
@@ -102,7 +108,7 @@ export function PdfViewer(props: PdfViewerProps) {
   // ---- Dokument laden ----
   useEffect(() => {
     let cancelled = false, loaded: pdfjs.PDFDocumentProxy | null = null;
-    setDoc(null); setError(null); setBase([]); setEditing(null);
+    setDoc(null); setError(null); setBase([]); setEditing(null); setShown(0);
     pdfjs.getDocument({ url }).promise.then(async (d) => {
       if (cancelled) { void d.destroy(); return; }
       loaded = d;
@@ -116,7 +122,7 @@ export function PdfViewer(props: PdfViewerProps) {
   // ---- Breite des Bereichs ----
   useLayoutEffect(() => {
     const el = scroller.current; if (!el) return;
-    const measure = () => setFitWidth(Math.max(300, el.clientWidth - 34));
+    const measure = () => { setFitWidth(Math.max(300, el.clientWidth - 34)); setFitHeight(Math.max(200, el.clientHeight - 28)); };
     measure();
     const ro = new ResizeObserver(measure); ro.observe(el);
     return () => ro.disconnect();
@@ -124,9 +130,10 @@ export function PdfViewer(props: PdfViewerProps) {
 
   const widthPx = useCallback((i: number) => {
     const b = base[i]; if (!b) return 0;
-    // Hochformat nimmt die Fensterbreite, Querformat (Folien) dieselbe Breite – einheitlich und ruhig.
-    return Math.floor(fitWidth * zoom);
-  }, [base, fitWidth, zoom]);
+    // „Füllen“: Hoch- und Querformat (Folien) nehmen dieselbe Breite – einheitlich und ruhig.
+    // „Ganze Seite“: die Seite passt in Breite und Höhe in den Rahmen.
+    return pageWidthPx(b, { w: fitWidth, h: fitHeight }, fit, zoom);
+  }, [base, fitWidth, fitHeight, fit, zoom]);
 
   const pageTop = (i: number) => {
     const el = pageEls.current[i], sc = scroller.current;
@@ -135,13 +142,14 @@ export function PdfViewer(props: PdfViewerProps) {
   };
   const scrollToPage = useCallback((i: number, smooth = true) => {
     const sc = scroller.current; if (!sc || !pageEls.current[i]) return false;
+    if (p.current.fit === "page") { setShown(clampPage(i, pageEls.current.length)); sc.scrollTop = 0; return true; }
     sc.scrollTo({ top: pageTop(i) - 14, behavior: smooth ? "smooth" : "auto" });
     return true;
   }, []);
 
   // ---- aktuelle Seite beim Scrollen ----
   useEffect(() => {
-    const sc = scroller.current; if (!sc) return;
+    const sc = scroller.current; if (!sc || fit === "page") return;
     const onScroll = () => {
       const mid = sc.scrollTop + sc.clientHeight * 0.3;
       let cur = 0;
@@ -152,15 +160,32 @@ export function PdfViewer(props: PdfViewerProps) {
     };
     sc.addEventListener("scroll", onScroll, { passive: true });
     return () => sc.removeEventListener("scroll", onScroll);
-  }, [doc, onPage]);
+  }, [doc, onPage, fit]);
 
   // ---- Zoom: Position halten ----
   useLayoutEffect(() => {
-    const sc = scroller.current; if (!sc || !pageEls.current.length) return;
+    const sc = scroller.current; if (!sc || !pageEls.current.length || fit === "page") return;
     const { page, frac } = anchor.current;
     const el = pageEls.current[page]; if (!el) return;
     sc.scrollTop = pageTop(page) + frac * el.offsetHeight;
   }, [zoom, fitWidth]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- Moduswechsel: dieselbe Seite bleibt stehen ----
+  const lastFit = useRef(fit);
+  useLayoutEffect(() => {
+    if (lastFit.current === fit) return;
+    lastFit.current = fit;
+    const sc = scroller.current; if (!sc) return;
+    if (fit === "page") { setShown(clampPage(current.current, pageEls.current.length)); sc.scrollTop = 0; }
+    else requestAnimationFrame(() => scrollToPage(current.current, false));
+  }, [fit, scrollToPage]);
+
+  // ---- „Ganze Seite“: gezeigte Seite melden ----
+  useEffect(() => {
+    if (fit !== "page" || !doc) return;
+    current.current = shown;
+    onPage?.(shown);
+  }, [fit, shown, doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Sprung ----
   useEffect(() => {
@@ -220,11 +245,11 @@ export function PdfViewer(props: PdfViewerProps) {
 
   if (error) return <div className="empty"><div>PDF konnte nicht geladen werden.<div className="small muted">{error}</div></div></div>;
   return (
-    <div className={`pdf-scroll tool-${tool}`} ref={scroller} style={{ height: "100%" }} onMouseUp={onMouseUp}>
+    <div className={`pdf-scroll tool-${tool}${fit === "page" ? " fit-page" : ""}`} ref={scroller} style={{ height: "100%" }} onMouseUp={onMouseUp}>
       {!doc && <div className="muted" style={{ textAlign: "center", padding: 30 }}>Lade …</div>}
       {doc && base.map((b, i) => (
         <PageView key={i} doc={doc} index={i} width={widthPx(i)} height={Math.floor(widthPx(i) * (b.h / b.w))} scroller={scroller}
-          register={(el) => { if (el) pageEls.current[i] = el; }}
+          register={(el) => { if (el) pageEls.current[i] = el; }} hidden={fit === "page" && i !== shown}
           props={props} tool={tool} color={color} data={annotations} editing={editing} setEditing={setEditing} />
       ))}
     </div>
@@ -235,11 +260,11 @@ export function PdfViewer(props: PdfViewerProps) {
 
 interface PageProps {
   doc: pdfjs.PDFDocumentProxy; index: number; width: number; height: number; scroller: React.RefObject<HTMLDivElement>;
-  register: (el: HTMLElement | null) => void; props: PdfViewerProps; tool: Tool; color: MarkColor; data?: DocAnnotations;
+  register: (el: HTMLElement | null) => void; hidden?: boolean; props: PdfViewerProps; tool: Tool; color: MarkColor; data?: DocAnnotations;
   editing: (CommentDraft & { text: string }) | null; setEditing: (e: (CommentDraft & { text: string }) | null) => void;
 }
 
-function PageView({ doc, index, width, height, scroller, register, props, tool, color, data, editing, setEditing }: PageProps) {
+function PageView({ doc, index, width, height, scroller, register, hidden, props, tool, color, data, editing, setEditing }: PageProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const textHost = useRef<HTMLDivElement>(null);
@@ -358,7 +383,7 @@ function PageView({ doc, index, width, height, scroller, register, props, tool, 
   };
 
   return (
-    <div ref={wrap} className={`pg${drop ? " drop" : ""}`} style={{ width, height }} data-page={index}
+    <div ref={wrap} className={`pg${drop ? " drop" : ""}`} style={{ width, height, display: hidden ? "none" : undefined }} data-page={index}
       onMouseDown={onMouseDown} onClick={onClick} onContextMenu={onContextMenu}
       onDragOver={(e) => { if (props.onFiles && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrop(true); } }}
       onDragLeave={() => setDrop(false)} onDrop={onDrop}>

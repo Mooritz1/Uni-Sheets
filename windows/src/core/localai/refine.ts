@@ -45,6 +45,15 @@ export function carryAI(old: IndexedDocument, fresh: IndexedDocument): IndexedDo
 /** Abschnitts-Gerüst einer Datei: Themen der obersten Ebene mit Seitenbereich, sonst Seitenblöcke. */
 export interface SectionSpec { title: string; firstPage: number; lastPage: number; topicID?: string }
 
+/** Lange Themen (z. B. ein einziges Thema über die ganze Vorlesung) zerfallen in ihre Unterthemen. */
+function withSubtopics(t: Topic, first: number, end: number, maxPages: number): SectionSpec[] {
+  const subs = end - first + 1 > maxPages ? t.subtopics.filter((x) => x.pageIndex >= first && x.pageIndex <= end).sort((a, b) => a.pageIndex - b.pageIndex)
+    .filter((x, i, all) => i === 0 || x.pageIndex > all[i - 1].pageIndex) : [];
+  if (!subs.length) return [{ title: t.title, firstPage: first, lastPage: end, topicID: t.id }];
+  const head = subs[0].pageIndex > first ? [{ title: t.title, firstPage: first, lastPage: subs[0].pageIndex - 1, topicID: t.id }] : [];
+  return [...head, ...subs.flatMap((x, i) => withSubtopics(x, x.pageIndex, i + 1 < subs.length ? subs[i + 1].pageIndex - 1 : end, maxPages))];
+}
+
 export function sectionSpecs(doc: IndexedDocument, pagesPerBlock = 4, maxSections = 40): SectionSpec[] {
   const last = Math.max(0, doc.pageCount - 1);
   const tops: Topic[] = [...doc.topics].sort((a, b) => a.pageIndex - b.pageIndex);
@@ -53,7 +62,7 @@ export function sectionSpecs(doc: IndexedDocument, pagesPerBlock = 4, maxSection
     tops.forEach((t, i) => {
       const next = tops[i + 1]?.pageIndex;
       const end = Math.min(last, Math.max(t.pageIndex, t.endPageIndex ?? (next !== undefined ? Math.max(t.pageIndex, next - 1) : last)));
-      specs.push({ title: t.title, firstPage: Math.min(t.pageIndex, last), lastPage: end, topicID: t.id });
+      specs.push(...withSubtopics(t, Math.min(t.pageIndex, last), end, pagesPerBlock * 2));
     });
     // Seiten vor dem ersten Thema (Einleitung) mitnehmen, wenn es mehr als die Titelseite ist.
     if (tops[0].pageIndex >= 2) specs.unshift({ title: "Einleitung", firstPage: 0, lastPage: tops[0].pageIndex - 1 });
@@ -74,9 +83,20 @@ export function sectionSpecs(doc: IndexedDocument, pagesPerBlock = 4, maxSection
   return merged;
 }
 
-/** Text der Abschnitte aus Seitentexten zusammensetzen. */
-export function fillSections(specs: SectionSpec[], pageTexts: string[]): AISection[] {
-  return specs.map((s) => ({ ...s, text: pageTexts.slice(s.firstPage, s.lastPage + 1).join("\n") }));
+/**
+ * Text der Abschnitte aus Seitentexten zusammensetzen. Was nicht in `maxChars` passt, wird an Seitengrenzen geteilt:
+ * `planBatches` kürzt jeden Abschnitt auf dieses Maß, der Rest ginge sonst still verloren.
+ */
+export function fillSections(specs: SectionSpec[], pageTexts: string[], maxChars = Infinity): AISection[] {
+  return specs.flatMap((s) => {
+    const parts: AISection[] = [];
+    for (let p = s.firstPage; p <= s.lastPage; p++) {
+      const text = pageTexts[p] ?? "", cur = parts[parts.length - 1];
+      if (cur && cur.text.length + text.length < maxChars) { cur.text += `\n${text}`; cur.lastPage = p; }
+      else parts.push({ ...s, firstPage: p, lastPage: p, text });
+    }
+    return parts;
+  });
 }
 
 export interface RefinementOutput {
@@ -96,7 +116,7 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
   if (!doc.notes) return doc;
   const summaries = out.results.flatMap((r) => r.summaries);
   const byTopic = new Map<string, string>();
-  out.sections.forEach((s, i) => { const t = summaries[i]; if (s.topicID && t) byTopic.set(s.topicID, t); });
+  out.sections.forEach((s, i) => { const t = summaries[i]; if (s.topicID && t) byTopic.set(s.topicID, [byTopic.get(s.topicID), t].filter(Boolean).join("\n")); });
   const digests = doc.notes.digests.map((d) => (byTopic.has(d.topicID) ? { ...d, aiSummary: byTopic.get(d.topicID) } : d));
   const keyPoints = toKeyPoints(out.results.flatMap((r) => r.keyPoints), newID);
   const terms = toDefinitions(out.results.flatMap((r) => r.terms), newID);

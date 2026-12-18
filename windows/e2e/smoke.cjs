@@ -80,6 +80,27 @@ const { BubbleGraph } = require("../dist/core/graph.js");
   check(p0 !== p1, `Pfeil rechts blättert (${p0} → ${p1})`);
   await win.keyboard.press("ArrowLeft"); await win.waitForTimeout(900);
   check((await pageNo()) === p0, "Pfeil links blättert zurück");
+  // ---- Anzeigemodi: „Ganze Seite“ zeigt genau eine Seite vollständig, „Füllen“ die Breite ----
+  const shownPages = () => win.locator(".pg").evaluateAll((els) => els.filter((e) => e.offsetParent !== null).length);
+  await win.locator(".vtools .tbtn", { hasText: "Ganze Seite" }).click(); await win.waitForTimeout(900);
+  check((await shownPages()) === 1, "Ganze Seite: genau eine Seite sichtbar");
+  const fitBox = await win.evaluate(() => {
+    const sc = document.querySelector(".pdf-scroll").getBoundingClientRect();
+    const pg = [...document.querySelectorAll(".pg")].find((e) => e.offsetParent !== null).getBoundingClientRect();
+    return { top: pg.top - sc.top, left: pg.left - sc.left, bottom: sc.bottom - pg.bottom, right: sc.right - pg.right };
+  });
+  check(fitBox.top >= -1 && fitBox.bottom >= -1 && fitBox.left >= -1 && fitBox.right >= -1, `Ganze Seite passt vollständig in den Rahmen (${JSON.stringify(fitBox)})`);
+  await win.screenshot({ path: path.join(shots, "4b-ganze-seite.png") });
+  const q0 = await pageNo();
+  await win.locator(".viewer-head").click();
+  await win.keyboard.press("ArrowRight"); await win.waitForTimeout(500);
+  const q1 = await pageNo();
+  check(q0 !== q1 && (await shownPages()) === 1, `Ganze Seite: Pfeil rechts blättert (${q0} → ${q1})`);
+  await win.keyboard.press("ArrowLeft"); await win.waitForTimeout(500);
+  check((await pageNo()) === q0, "Ganze Seite: Pfeil links blättert zurück");
+  await win.locator(".vtools .tbtn", { hasText: "Füllen" }).click(); await win.waitForTimeout(900);
+  check((await shownPages()) === 3, "Füllen: alle Seiten untereinander");
+  check((await pageNo()) === q0, "Moduswechsel behält die Seite");
   await win.locator(".pdf-scroll").evaluate((el) => el.scrollTo({ top: 0 })); await win.waitForTimeout(400);
   // Textmarker: Text der ersten Seite auswählen und loslassen
   await win.locator(".vtools .tbtn", { hasText: "Textmarker" }).click();

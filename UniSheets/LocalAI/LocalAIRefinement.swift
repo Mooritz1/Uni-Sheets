@@ -66,6 +66,22 @@ enum LocalAIRefinement {
         notes.aiRefinedAt != nil && (notes.aiModel == nil || notes.aiModel == "Apple Intelligence")
     }
 
+    /// Lange Themen (z. B. ein einziges Thema über die ganze Vorlesung) zerfallen in ihre Unterthemen.
+    private static func withSubtopics(_ t: Topic, first: Int, end: Int, maxPages: Int) -> [SectionSpec] {
+        var subs: [Topic] = []
+        if end - first + 1 > maxPages {
+            for s in t.subtopics.sorted(by: { $0.pageIndex < $1.pageIndex }) where s.pageIndex >= first && s.pageIndex <= end && s.pageIndex != subs.last?.pageIndex {
+                subs.append(s)
+            }
+        }
+        guard let firstSub = subs.first else { return [SectionSpec(title: t.title, firstPage: first, lastPage: end, topicID: t.id)] }
+        var out = firstSub.pageIndex > first ? [SectionSpec(title: t.title, firstPage: first, lastPage: firstSub.pageIndex - 1, topicID: t.id)] : []
+        for (i, s) in subs.enumerated() {
+            out += withSubtopics(s, first: s.pageIndex, end: i + 1 < subs.count ? subs[i + 1].pageIndex - 1 : end, maxPages: maxPages)
+        }
+        return out
+    }
+
     /// Abschnitte: Themen der obersten Ebene mit Seitenbereich, sonst Seitenblöcke.
     static func sectionSpecs(_ doc: IndexedDocument, pagesPerBlock: Int = 4, maxSections: Int = 40) -> [SectionSpec] {
         let last = max(0, doc.pageCount - 1)
@@ -76,7 +92,7 @@ enum LocalAIRefinement {
                 let next = i + 1 < tops.count ? tops[i + 1].pageIndex : nil
                 let fallback = next.map { max(t.pageIndex, $0 - 1) } ?? last
                 let end = min(last, max(t.pageIndex, t.endPageIndex ?? fallback))
-                specs.append(SectionSpec(title: t.title, firstPage: min(t.pageIndex, last), lastPage: end, topicID: t.id))
+                specs += withSubtopics(t, first: min(t.pageIndex, last), end: end, maxPages: pagesPerBlock * 2)
             }
             if tops[0].pageIndex >= 2 { specs.insert(SectionSpec(title: "Einleitung", firstPage: 0, lastPage: tops[0].pageIndex - 1), at: 0) }
         } else {
@@ -96,11 +112,21 @@ enum LocalAIRefinement {
         }
     }
 
-    static func fillSections(_ specs: [SectionSpec], pageTexts: [String]) -> [AISection] {
-        specs.map { s in
-            let lo = min(s.firstPage, pageTexts.count), hi = min(s.lastPage + 1, pageTexts.count)
-            return AISection(title: s.title, firstPage: s.firstPage, lastPage: s.lastPage,
-                             text: lo < hi ? pageTexts[lo..<hi].joined(separator: "\n") : "", topicID: s.topicID)
+    /// Was nicht in `maxChars` passt, wird an Seitengrenzen geteilt: `planBatches` kürzt jeden Abschnitt auf dieses Maß,
+    /// der Rest ginge sonst still verloren.
+    static func fillSections(_ specs: [SectionSpec], pageTexts: [String], maxChars: Int = .max) -> [AISection] {
+        specs.flatMap { s in
+            var parts: [AISection] = []
+            for p in s.firstPage...max(s.firstPage, s.lastPage) {
+                let text = p < pageTexts.count ? pageTexts[p] : ""
+                if let cur = parts.last, cur.text.count + text.count < maxChars {
+                    parts[parts.count - 1].text += "\n" + text
+                    parts[parts.count - 1].lastPage = p
+                } else {
+                    parts.append(AISection(title: s.title, firstPage: p, lastPage: p, text: text, topicID: s.topicID))
+                }
+            }
+            return parts
         }
     }
 
@@ -119,7 +145,7 @@ enum LocalAIRefinement {
         let summaries = out.results.flatMap(\.summaries)
         var byTopic: [UUID: String] = [:]
         for (i, s) in out.sections.enumerated() where i < summaries.count {
-            if let id = s.topicID, let t = summaries[i] { byTopic[id] = t }
+            if let id = s.topicID, let t = summaries[i] { byTopic[id] = [byTopic[id], t].compactMap { $0 }.joined(separator: "\n") }
         }
         for i in notes.digests.indices { if let t = byTopic[notes.digests[i].topicID] { notes.digests[i].aiSummary = t } }
         let kps = keyPoints(out.results.flatMap(\.keyPoints))
@@ -187,14 +213,26 @@ enum LocalAIRefinement {
         s.lowercased().replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
     }
 
+    /// Kürzt reihum über alle Seiten statt hinten abzuschneiden, sonst fehlt bei langen Unterlagen das Ende.
+    private static func fairlyCapped<T>(_ items: [T], max: Int, page: (T) -> Int) -> [T] {
+        guard items.count > max else { return items }
+        var perPage: [Int: Int] = [:]
+        let ranked = items.enumerated().map { i, item -> (rank: Int, index: Int) in
+            perPage[page(item), default: 0] += 1
+            return (perPage[page(item)]!, i)
+        }
+        return ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.prefix(max).map(\.index).sorted().map { items[$0] }
+    }
+
     static func keyPoints(_ items: [(text: String, pageIndex: Int)], max: Int = 60) -> [KeyPoint] {
         var seen = Set<String>(), out: [KeyPoint] = []
         for it in items {
             let k = normKey(it.text)
             guard !k.isEmpty, seen.insert(k).inserted else { continue }
-            out.append(KeyPoint(text: it.text, kind: .keyPoint, pageIndex: it.pageIndex, score: 1 - Double(out.count) / Double(max * 2)))
-            if out.count >= max { break }
+            out.append(KeyPoint(text: it.text, kind: .keyPoint, pageIndex: it.pageIndex, score: 0))
         }
+        out = fairlyCapped(out, max: max, page: \.pageIndex)
+        for i in out.indices { out[i].score = 1 - Double(i) / Double(max * 2) }
         return out
     }
 
@@ -204,9 +242,8 @@ enum LocalAIRefinement {
             let k = normKey(it.term)
             guard !k.isEmpty, seen.insert(k).inserted else { continue }
             out.append(DefinitionEntry(term: it.term, explanation: it.explanation, pageIndex: it.pageIndex))
-            if out.count >= max { break }
         }
-        return out
+        return fairlyCapped(out, max: max, page: \.pageIndex)
     }
 }
 
@@ -260,7 +297,7 @@ enum AISourceLoader {
                 pages[p.index].chars = p.plainText.count
             }
         }
-        let batches = LocalAIPrompts.planBatches(LocalAIRefinement.fillSections(sections, pageTexts: texts), pages: pages, vision: vision, budget: tuning.budget)
+        let batches = LocalAIPrompts.planBatches(LocalAIRefinement.fillSections(sections, pageTexts: texts, maxChars: tuning.budget.charsPerSection), pages: pages, vision: vision, budget: tuning.budget)
         var images: [Int: Data] = [:]
         if vision {
             let wanted = Array(Set(batches.flatMap(\.imagePages))).sorted()

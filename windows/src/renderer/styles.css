@@ -277,6 +277,8 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 /* ---------- PDF-Viewer: Seiten, Markierungen, Kommentare ---------- */
 input, textarea { caret-color: var(--fg); }
 .pg { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: 0 2px 14px rgba(0,0,0,.18); }
+.pdf-scroll.fit-page { display: flex; }
+.pdf-scroll.fit-page .pg { flex: none; margin: auto; }
 .pg.drop { outline: 3px dashed var(--accent); outline-offset: 2px; }
 .pg-canvas { position: absolute; inset: 0; display: block; }
 .pg-marks { position: absolute; inset: 0; pointer-events: none; }

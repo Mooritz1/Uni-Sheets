@@ -472,12 +472,13 @@ export class AIService {
       if (this.stopped) throw new LocalAIError("Abgebrochen", "cancelled");
       const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
       const pages = new Set(b.sections.map((x) => x.firstPage));
-      // Stichpunkte tragen die erste Seite ihres Abschnitts: die der betroffenen Themen nennen.
-      const starts = new Set([...pages, ...sectionSpecs(doc).filter((x) => [...pages].some((p) => x.firstPage <= p && p <= x.lastPage)).map((x) => x.firstPage)]);
-      const existing = (doc.notes?.aiKeyPoints ?? []).filter((k) => starts.has(k.pageIndex)).map((k) => k.text);
+      // Vorhandene Stichpunkte der betroffenen Themen nennen.
+      const touched = sectionSpecs(doc).filter((x) => [...pages].some((p) => x.firstPage <= p && p <= x.lastPage));
+      const near = (p: number) => pages.has(p) || touched.some((x) => x.firstPage <= p && p <= x.lastPage);
+      const existing = (doc.notes?.aiKeyPoints ?? []).filter((k) => near(k.pageIndex)).map((k) => k.text);
       results.push(new AIGrounding(b).notes(parseNotes(await c.chat({ system: SYSTEM_PROMPT, prompt: supplementPrompt({ documentTitle: docTitle(doc), kind: doc.kind ?? "other", batch: b, existing }), images, schema: NOTES_SCHEMA, maxTokens: 2000 }, ctrl.signal), b)));
       if (!prepared) continue;
-      const fronts = [...prepared.filter((k) => starts.has(k.pageIndex ?? 0)).map((k) => k.front), ...cards.map((k) => k.front)];
+      const fronts = [...prepared.filter((k) => near(k.pageIndex ?? 0)).map((k) => k.front), ...cards.map((k) => k.front)];
       cards.push(...new AIGrounding(b).cards(parseCards(await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle, documentTitle: docTitle(doc), batch: b, count: b.sections.length, existingFronts: fronts, depth: "deep" }), images, schema: CARDS_SCHEMA, maxTokens: 3000, temperature: 0.3 }, ctrl.signal), b)));
     }
     return applySupplement(doc, results, cards, annotationKeys(annotations), randomUUID);

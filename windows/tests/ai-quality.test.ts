@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { isNoiseLine, isPastDeadline } from "../src/core/analysis/noise";
 import { buildDocument } from "../src/core/analysis/analyzer";
-import { AIGrounding, SYSTEM_PROMPT, applyRefinement, cardsPrompt, explanationPrompt, imagePrompt, notesPrompt, overviewPrompt, parseNotes, shortHash, supplementPrompt, type AIBatch } from "../src/core/localai";
+import { AIGrounding, SYSTEM_PROMPT, applyRefinement, cardsPrompt, explanationPrompt, imagePrompt, notesPrompt, overviewPrompt, parseNotes, shortHash, supplementPrompt, toKeyPoints, type AIBatch } from "../src/core/localai";
 import type { IndexedDocument } from "../src/core/types";
 
 const now = new Date(2026, 11, 18);
@@ -45,12 +45,20 @@ describe("Nur Lernstoff", () => {
     const card = (front: string, back: string) => ({ type: "basic" as const, front, back, tags: [], pageIndex: 0 });
     expect(g.cards([card("Erklären Sie die Regelabweichung.", "Differenz aus Sollwert und Istwert."), card("Wann ist Abgabe?", "Abgabe am 12.11.2020"),
       card("Welche Farbe absorbiert Chlorophyll hauptsächlich?", "Pflanzenzellen absorbieren bevorzugt rotes Sonnenlicht.")]).map((c) => c.front)).toEqual(["Erklären Sie die Regelabweichung."]);
+    expect(g.cards([card("Die Regelabweichung ist die {{c1::Differenz}} aus Sollwert und Istwert.", ""), card("Die Regelabweichung ist die Differenz aus {{c2::Sollwert}} und Istwert.", "")])).toHaveLength(1);
     // Mit Seitenbild ist der Inhalt nicht nachlesbar: dann nur der Organisatorisches-Filter.
     expect(new AIGrounding({ ...batch, imagePages: [0] }).hasTerm("Kalman-Filter")).toBe(true);
 
     const doc = { id: "d", notes: { digests: [], formulas: [] } } as unknown as IndexedDocument;
     const out = applyRefinement(doc, { sections: batch.sections, results: [r, r], overview: null, examFocus: [], model: "m" }, now, () => "id");
     expect(out.notes!.aiFormulas).toEqual([{ id: "id", expression: "e = w − y", label: "Regelabweichung", symbols: ["w: Sollwert", "y: Istwert"], pageIndex: 1, topicTitle: "Regelkreis" }]);
+  });
+
+  it("Obergrenze kürzt reihum über alle Seiten, das Ende bleibt erhalten", () => {
+    const points = toKeyPoints(Array.from({ length: 80 }, (_, i) => ({ text: `Punkt ${i}`, pageIndex: Math.floor(i / 8) })), () => "id");
+    expect(points).toHaveLength(60);
+    expect(new Set(points.map((p) => p.pageIndex)).size).toBe(10);
+    expect(points.filter((p) => p.pageIndex === 9).map((p) => p.text)).toEqual(["Punkt 72", "Punkt 73", "Punkt 74", "Punkt 75", "Punkt 76", "Punkt 77"]);
   });
 
   it("Prompts: Datum und Regeln, wörtlich gleich auf beiden Plattformen", () => {

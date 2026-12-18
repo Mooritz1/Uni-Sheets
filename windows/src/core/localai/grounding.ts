@@ -3,6 +3,7 @@
 // shortcut: Aufrufe mit Seitenbildern und sehr kurze Texte werden nur auf Organisatorisches geprüft (Bildinhalt ist hier
 // nicht nachlesbar); bei Bedarf den erkannten Text der Bilder mitgeben.
 import { isNoiseLine, isNoiseTerm } from "../analysis/noise";
+import { aiGenKey } from "./cards";
 import type { AIBatch, AICard, NotesResult } from "./prompts";
 
 const MIN_SOURCE_CHARS = 200;
@@ -59,6 +60,12 @@ export class AIGrounding {
   }
 
   cards(list: AICard[]): AICard[] {
-    return list.filter((c) => !isNoiseLine(c.front) && !isNoiseLine(c.back) && this.supports(`${c.front} ${c.back}`));
+    // Kleine Modelle geraten in Schleifen und liefern dieselbe Karte mehrfach.
+    const seen = new Set<string>();
+    return list.filter((c) => {
+      const key = aiGenKey(c.front.replace(/\{\{c\d+::/g, ""));
+      if (seen.has(key) || isNoiseLine(c.front) || isNoiseLine(c.back) || !this.supports(`${c.front} ${c.back}`)) return false;
+      seen.add(key); return true;
+    });
   }
 }

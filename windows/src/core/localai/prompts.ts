@@ -405,16 +405,23 @@ export function parseCards(text: string, batch: AIBatch): AICard[] {
 
 // MARK: Ergebnisse in die Notizen übernehmen ----------------------------------------------------
 
+/** Kürzt reihum über alle Seiten statt hinten abzuschneiden, sonst fehlt bei langen Unterlagen das Ende. */
+function fairlyCapped<T extends { pageIndex: number }>(items: T[], max: number): T[] {
+  if (items.length <= max) return items;
+  const perPage = new Map<number, number>();
+  const ranked = items.map((x, index) => { const rank = (perPage.get(x.pageIndex) ?? 0) + 1; perPage.set(x.pageIndex, rank); return { rank, index }; });
+  return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, max).map((x) => x.index).sort((a, b) => a - b).map((i) => items[i]);
+}
+
 /** Stichpunkte deduplizieren (gleicher Text, Groß/Klein egal) und als KeyPoints mit stabiler Reihenfolge liefern. */
 export function toKeyPoints(items: { text: string; pageIndex: number }[], newID: () => string, max = 60): KeyPoint[] {
   const seen = new Set<string>(); const out: KeyPoint[] = [];
   for (const it of items) {
     const k = it.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!k || seen.has(k)) continue; seen.add(k);
-    out.push({ id: newID(), text: it.text, kind: "keyPoint", pageIndex: it.pageIndex, score: 1 - out.length / (max * 2) });
-    if (out.length >= max) break;
+    out.push({ id: newID(), text: it.text, kind: "keyPoint", pageIndex: it.pageIndex, score: 0 });
   }
-  return out;
+  return fairlyCapped(out, max).map((k, i) => ({ ...k, score: 1 - i / (max * 2) }));
 }
 
 export function toDefinitions(items: { term: string; explanation: string; pageIndex: number }[], newID: () => string, max = 40): DefinitionEntry[] {
@@ -423,7 +430,6 @@ export function toDefinitions(items: { term: string; explanation: string; pageIn
     const k = it.term.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!k || seen.has(k)) continue; seen.add(k);
     out.push({ id: newID(), term: it.term, explanation: it.explanation, pageIndex: it.pageIndex });
-    if (out.length >= max) break;
   }
-  return out;
+  return fairlyCapped(out, max);
 }

@@ -42,6 +42,12 @@ struct AIQualityTests {
         for t in ["Abb. 1", "Hagmann", "12.11.2020"] { #expect(!all.contains { $0.contains(t) }, "\(t)") }
     }
 
+    @Test func limitIsSharedAcrossPages() {
+        let points = LocalAIRefinement.keyPoints((0..<80).map { (text: "Punkt \($0)", pageIndex: $0 / 8) })
+        #expect(points.count == 60 && Set(points.map(\.pageIndex)).count == 10)
+        #expect(points.filter { $0.pageIndex == 9 }.map(\.text) == (72..<78).map { "Punkt \($0)" })
+    }
+
     @Test func inventedContentIsDropped() throws {
         let g = AIGrounding(Self.batch)
         for t in ["Regelkreis", "PI-Regler", "Pulsweitenmodulation (PWM)", "Regelabweichungen", "Pulsbreitensteuerung (PWM)"] { #expect(g.hasTerm(t), "\(t)") }
@@ -60,6 +66,8 @@ struct AIQualityTests {
         func card(_ front: String, _ back: String) -> LocalAIPrompts.AICard { .init(type: .basic, front: front, back: back, tags: [], pageIndex: 0) }
         #expect(g.cards([card("Erklären Sie die Regelabweichung.", "Differenz aus Sollwert und Istwert."), card("Wann ist Abgabe?", "Abgabe am 12.11.2020"),
                          card("Welche Farbe absorbiert Chlorophyll hauptsächlich?", "Pflanzenzellen absorbieren bevorzugt rotes Sonnenlicht.")]).map(\.front) == ["Erklären Sie die Regelabweichung."])
+        #expect(g.cards([card("Die Regelabweichung ist die {{c1::Differenz}} aus Sollwert und Istwert.", ""),
+                         card("Die Regelabweichung ist die Differenz aus {{c2::Sollwert}} und Istwert.", "")]).count == 1)
         var withImage = Self.batch
         withImage.imagePages = [0]
         #expect(AIGrounding(withImage).hasTerm("Kalman-Filter"))

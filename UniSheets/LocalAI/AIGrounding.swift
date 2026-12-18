@@ -70,6 +70,9 @@ struct AIGrounding {
     }
 
     func cards(_ list: [LocalAIPrompts.AICard]) -> [LocalAIPrompts.AICard] {
-        list.filter { !TermNoise.isNoiseLine($0.front) && !TermNoise.isNoiseLine($0.back) && supports($0.front + " " + $0.back) }
+        // Kleine Modelle geraten in Schleifen und liefern dieselbe Karte mehrfach.
+        var seen = Set<String>()
+        return list.filter { !TermNoise.isNoiseLine($0.front) && !TermNoise.isNoiseLine($0.back) && supports($0.front + " " + $0.back)
+            && seen.insert(CardQuality.genKey("ai", $0.front.replacingOccurrences(of: #"\{\{c\d+::"#, with: "", options: .regularExpression))).inserted }
     }
 }

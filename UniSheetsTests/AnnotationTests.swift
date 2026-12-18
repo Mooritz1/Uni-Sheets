@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import UniSheets
 
@@ -179,5 +180,38 @@ struct AnnotationTests {
         let rows = ModuleOutline.flatten(sections)
         #expect(rows.first { $0.title == "Grundlagen" }?.bookmarkCount == 1)
         #expect(rows.first { $0.title == "Einleitung" }?.bookmarkCount == 0)
+    }
+
+    // MARK: Anzeigemodi (Füllen / Ganze Seite)
+
+    @Test("Gespeicherter Anzeigemodus: unbekannt oder leer ergibt Füllen")
+    func viewerFitStoredValue() {
+        #expect(ViewerFit.stored("page") == .page)
+        #expect(ViewerFit.stored("width") == .width)
+        #expect(ViewerFit.stored(nil) == .width)
+        #expect(ViewerFit.stored("quatsch") == .width)
+        #expect(ViewerFit.allCases.map(\.label) == ["Füllen", "Ganze Seite"])
+    }
+
+    /// Sichert die Annahme hinter „Ganze Seite“: PDFKit passt im Einzelseitenmodus die ganze Seite in den Rahmen ein.
+    @MainActor @Test("Ganze Seite passt in den Rahmen, Hoch- und Querformat", arguments: [CGSize(width: 595, height: 842), CGSize(width: 960, height: 540)])
+    func wholePageFitsTheFrame(size: CGSize) throws {
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: size)
+        let consumer = try #require(CGDataConsumer(data: data))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+        for _ in 0..<3 { context.beginPDFPage(nil); context.endPDFPage() }
+        context.closePDF()
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 900, height: 600))
+        view.document = PDFDocument(data: data as Data)
+        view.displayMode = .singlePage
+        view.autoScales = true
+        view.layoutDocumentView()
+        let page = try #require(view.currentPage)
+        let shown = view.convert(page.bounds(for: view.displayBox), from: page)
+        #expect(shown.height <= 601 && shown.width <= 901)
+        #expect(shown.height > 400 || shown.width > 700)
+        view.goToNextPage(nil)
+        #expect(view.currentPage?.label == "2")
     }
 }
