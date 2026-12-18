@@ -19,6 +19,8 @@ struct AnnotatedPDFArea: View {
     @State private var tool: ViewerTool = .select
     @State private var color: MarkColor = .yellow
     @State private var zoom = 1.0
+    /// Gemerkter Anzeigemodus (Füllen / Ganze Seite), gilt für alle PDFs.
+    @AppStorage("viewerFit") private var fitRaw = ViewerFit.width.rawValue
     @State private var pageCount = 0
     @State private var commentRequest: CommentRequest?
     @State private var requestCounter = 0
@@ -29,7 +31,7 @@ struct AnnotatedPDFArea: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ViewerToolbar(tool: $tool, color: $color, zoom: $zoom, page: currentPage, pageCount: pageCount,
+            ViewerToolbar(tool: $tool, color: $color, zoom: $zoom, fit: fitBinding, page: currentPage, pageCount: pageCount,
                           bookmarked: data.bookmarks.contains { $0.pageIndex == currentPage },
                           canUndo: model.annotations.canUndo,
                           onGoto: { page in onJump(min(max(0, page), max(0, pageCount - 1))) },
@@ -56,6 +58,12 @@ struct AnnotatedPDFArea: View {
         }
     }
 
+    /// Moduswechsel setzt den Zoom auf die Einpassung des neuen Modus zurück.
+    private var fitBinding: Binding<ViewerFit> {
+        Binding(get: { ViewerFit.stored(fitRaw) },
+                set: { fitRaw = $0.rawValue; zoom = 1 })
+    }
+
     private func openNew(_ id: String?) { if let id { handnoteID = id } }
 
     private func bookmarkTitle(for page: Int) -> String {
@@ -70,7 +78,7 @@ struct AnnotatedPDFArea: View {
         let id = moduleID
         let controller = model.annotations
         return ViewerAnnotationConfig(
-            tool: tool, color: color, data: data, zoom: zoom,
+            tool: tool, color: color, data: data, zoom: zoom, fit: ViewerFit.stored(fitRaw),
             onZoom: { zoom = $0 },
             onPageCount: { pageCount = $0 },
             onAddMark: { mark in controller.change(id, path: path) { $0.marks.append(mark) } },

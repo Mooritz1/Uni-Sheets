@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import { addAICards, ensureModuleDeck } from "../../../core/localai/cards";
 import { AI_FORMAT, addNote, buildAIPrompt, createDeck, deckAndDescendants, deckPath, importCards, parseAIResponse, parseDelimitedText, parseTags, suggestionsFromGuide, syncModuleDeck, updateDeck, updateNote, type Card, type CardType, type Deck, type FlashStore } from "../../../core/cards";
+import { clozeNumbers, renderCloze, segsToText } from "../../../core/cards/cloze";
+import type { AICardResult } from "../../../shared/api";
 import { api } from "../../lib/bridge";
+import { confirmDialog } from "../../ui";
 import { useApp } from "../../store";
 import { Modal } from "./Modal";
 import { useFlash } from "./useFlash";
@@ -117,6 +120,53 @@ export function ImportDialog({ onClose, toast }: { onClose: () => void; toast: (
 }
 
 // ---------- Aus Unterlagen erzeugen (eingebaute Analyse oder lokale KI) ----------
+type FoundCard = AICardResult & { moduleID: string };
+
+/** KI-Karte lesbar: Frage (Lücken verdeckt), Antwort, Zusatz und Seite. */
+function FoundCardText({ c }: { c: FoundCard }) {
+  const nums = c.type === "cloze" ? clozeNumbers(c.front) : [];
+  return (
+    <span className="found-card">
+      <b>{c.type === "cloze" ? segsToText(renderCloze(c.front, 0, false)) : c.front}</b>
+      <span>{c.type === "cloze" ? nums.map((_, i) => renderCloze(c.front, i, true).filter((x) => x.kind === "revealed").map((x) => x.text).join(", ")).join(" · ") : c.back}</span>
+      {c.extra && <span className="muted">{c.extra}</span>}
+      <span className="muted small">Seite {(c.pageIndex ?? 0) + 1}{c.type === "cloze" ? " · Lückentext" : c.type === "reversed" ? " · beidseitig" : ""}</span>
+    </span>
+  );
+}
+
+/** KI-Karten ansehen und auswählen; erst „übernehmen“ legt sie in die Stapel. */
+function ReviewCards({ cards, note, moduleTitle, onAccept, onDiscard }: { cards: FoundCard[]; note: string; moduleTitle: (id: string) => string; onAccept: (c: FoundCard[]) => void; onDiscard: () => void }) {
+  const [skipped, setSkipped] = useState<Set<FoundCard>>(new Set());
+  const files = useMemo(() => {
+    const m = new Map<string, FoundCard[]>();
+    for (const c of cards) { const k = `${c.moduleID}|${c.documentPath}`; m.set(k, [...(m.get(k) ?? []), c]); }
+    return [...m.entries()];
+  }, [cards]);
+  const set = (cs: FoundCard[], on: boolean) => { const n = new Set(skipped); for (const c of cs) { if (on) n.delete(c); else n.add(c); } setSkipped(n); };
+  const asking = useRef(false);
+  const discard = async () => {
+    if (asking.current) return; asking.current = true;
+    const ok = await confirmDialog("Karten verwerfen?", "Es kommt nichts in deine Stapel. Im Nachtlauf vorbereitete Karten kannst du später wieder ansehen, gerade erzeugte sind weg.", "Verwerfen", true);
+    asking.current = false; if (ok) onDiscard();
+  };
+  return (
+    <Modal title={`${cards.length} Karten ansehen`} onClose={() => void discard()} wide>
+      <div className="muted small">Nimm den Haken bei Karten weg, die du nicht willst. Erst „übernehmen“ legt die übrigen in die Modul-Stapel.</div>
+      {note && <div className="small danger-text">{note}</div>}
+      <div className="cards-list found-cards">
+        {files.map(([k, cs]) => <div key={k} className="cards-list">
+          <label className="check"><input type="checkbox" checked={cs.some((c) => !skipped.has(c))} onChange={(e) => set(cs, e.target.checked)} /> <b>{moduleTitle(cs[0].moduleID)} · {cs[0].documentTitle} ({cs.length})</b></label>
+          {cs.map((c, i) => <label key={i} className="check found-row"><input type="checkbox" checked={!skipped.has(c)} onChange={(e) => set([c], e.target.checked)} /><FoundCardText c={c} /></label>)}
+        </div>)}
+      </div>
+      <div className="row"><button className="btn small" onClick={() => setSkipped(skipped.size ? new Set() : new Set(cards))}>{skipped.size ? "Alle auswählen" : "Alle abwählen"}</button>
+        <button className="btn" onClick={() => void discard()}>Verwerfen</button>
+        <button className="btn primary" disabled={skipped.size === cards.length} onClick={() => onAccept(cards.filter((c) => !skipped.has(c)))}>{cards.length - skipped.size} übernehmen</button></div>
+    </Modal>
+  );
+}
+
 export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast: (t: string) => void }) {
   const app = useApp(); const { store, update } = useFlash();
   const modules = useMemo(() => Object.values(app.nodes).filter((n) => n.kind === "module").sort((a, b) => a.title.localeCompare(b.title, "de", { numeric: true })), [app.nodes]);
@@ -145,28 +195,39 @@ export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast:
     }
     setBusy(false); toast(`${added} Karten erzeugt${removed ? `, ${removed} veraltete entfernt` : ""}`); onClose();
   };
-  const runAI = async () => {
-    setBusy(true); setStopped(false); let added = 0, dup = 0; const errors: string[] = [];
+  const [found, setFound] = useState<FoundCard[]>([]); const [note, setNote] = useState("");
+  const runAI = async (onlyPrepared = false) => {
+    setBusy(true); setStopped(false); stoppedRef.current = false; setNote(""); const cards: FoundCard[] = []; const errors: string[] = [];
     for (const id of sel) {
       const node = app.nodes[id]; if (!node) continue;
       const deck = store.decks.find((d) => d.moduleID === id);
       const existingFronts = deck ? store.cards.filter((c) => c.deckID === deck.id).map((c) => c.front) : [];
-      const r = await api.aiGenerateCards(id, { perDocument: perFile === "auto" ? undefined : Number(perFile), focus: focus.trim() || undefined, existingFronts });
-      errors.push(...r.errors);
-      if (r.cards.length) update((s) => {
-        const d = ensureModuleDeck(s, id, node.title, groupOf(id)?.title ?? null, Date.now());
-        const a = addAICards(d.store, r.cards, d.deckID, id, Date.now()); added += a.added; dup += a.duplicates; return a.store;
-      });
+      const r = await api.aiGenerateCards(id, { perDocument: perFile === "auto" ? undefined : Number(perFile), focus: focus.trim() || undefined, existingFronts, onlyPrepared })
+        .catch((e) => ({ cards: [], errors: [String(e?.message ?? e)] }));
+      errors.push(...r.errors); cards.push(...r.cards.map((c) => ({ ...c, moduleID: id })));
       if (stoppedRef.current) break;
     }
-    setBusy(false);
-    toast(`${added} KI-Karten erzeugt${dup ? `, ${dup} doppelte übersprungen` : ""}${errors.length ? ` · ${errors[0]}` : ""}`);
-    if (!errors.length || added) onClose();
+    setBusy(false); setFound(cards);
+    setNote(errors[0] ?? (cards.length ? "" : onlyPrepared ? "Für diese Auswahl liegen keine neuen vorbereiteten Karten vor. Der Nachtlauf legt sie an." : "Keine neuen Karten gefunden."));
+  };
+  const accept = (chosen: FoundCard[]) => {
+    let added = 0, dup = 0;
+    update((s) => {
+      let st = s;
+      for (const id of new Set(chosen.map((c) => c.moduleID))) {
+        const node = app.nodes[id]; if (!node) continue;
+        const d = ensureModuleDeck(st, id, node.title, groupOf(id)?.title ?? null, Date.now());
+        const a = addAICards(d.store, chosen.filter((c) => c.moduleID === id), d.deckID, id, Date.now()); added += a.added; dup += a.duplicates; st = a.store;
+      }
+      return st;
+    });
+    toast(`${added} KI-Karten übernommen${dup ? `, ${dup} schon vorhandene oder gelöschte übersprungen` : ""}`); onClose();
   };
   const stoppedRef = useRef(false);
   const stop = () => { stoppedRef.current = true; setStopped(true); void api.aiCancelCards(); };
   const progress = app.aiCards;
   const openAISettings = () => { const t = Object.values(app.nodes).find((x) => x.kind === "settings"); app.updateSettings({ settingsTab: "ai" }); if (t) { onClose(); app.open(t.id); } };
+  if (found.length && !busy) return <ReviewCards cards={found} note={note} moduleTitle={(id) => app.nodes[id]?.title ?? "Modul"} onAccept={accept} onDiscard={onClose} />;
   return (
     <Modal title="Karten aus Unterlagen erzeugen" onClose={() => { if (busy) stop(); onClose(); }}>
       <div className="seg" style={{ alignSelf: "flex-start" }}>
@@ -176,7 +237,7 @@ export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast:
       {method === "builtin"
         ? <div className="muted small">Erzeugt pro Modul einen Stapel aus erkannten Begriffen mit vollständiger Erklärung und benannten Formeln. Unsinnige Funde wie „Abb. 1“ werden aussortiert. Gelernte und von dir gelöschte Karten bleiben unberührt; erneutes Erzeugen ergänzt nur Neues.</div>
         : aiReady ? <>
-          <div className="muted small">Das Modell auf deinem Rechner ({ai.model}) liest die Unterlagen samt Seitenbildern und schreibt Frage-Antwort- und Lückentext-Karten zu den klausurrelevanten Inhalten, mit Seitenangabe. Vorhandene Fragen werden nicht wiederholt. Dauert je Datei etwa eine halbe bis eine Minute.</div>
+          <div className="muted small">Das Modell auf deinem Rechner ({ai.model}) liest die Unterlagen samt Seitenbildern und schreibt Frage-Antwort- und Lückentext-Karten zu den klausurrelevanten Inhalten, mit Seitenangabe. Vorhandene Fragen werden nicht wiederholt. Dauert je Datei etwa eine halbe bis eine Minute. Du siehst alle Karten, bevor sie in den Stapel kommen.</div>
           <div className="cards-grid2">
             <label className="field">Karten je Datei<select value={perFile} onChange={(e) => setPerFile(e.target.value)} disabled={busy}><option value="auto">Automatisch (nach Seitenzahl)</option>{[5, 10, 15, 20].map((n) => <option key={n} value={n}>ca. {n}</option>)}</select></label>
             <label className="field">Schwerpunkt (optional)<input value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="z. B. Formeln und Herleitungen" disabled={busy} /></label>
@@ -188,8 +249,10 @@ export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast:
       </div>
       {busy && method === "ai" && <div className="small">{progress ? `Datei ${Math.min(progress.done + 1, progress.total)} von ${progress.total}${progress.file ? ` · ${progress.file}` : ""}` : "Bereite vor …"}
         <div className="ai-bar" style={{ marginTop: 6 }}><div style={{ width: `${progress && progress.total ? Math.round((progress.done / progress.total) * 100) : 3}%` }} /></div></div>}
+      {note && !busy && method === "ai" && <div className="small muted">{note}</div>}
       <div className="row"><button className="btn small" disabled={busy} onClick={() => setSel(new Set(modules.map((m) => m.id)))}>Alle</button>
         {busy && method === "ai" ? <button className="btn" disabled={stopped} onClick={stop}>{stopped ? "Halte an …" : "Anhalten"}</button> : <button className="btn" onClick={onClose}>Abbrechen</button>}
+        {method === "ai" && <button className="btn" disabled={!sel.size || busy || !aiReady} title="Zeigt nur die Karten, die der Nachtlauf schon vorbereitet hat, ohne Wartezeit" onClick={() => void runAI(true)}>Vorbereitete ansehen</button>}
         <button className="btn primary" disabled={!sel.size || busy || (method === "ai" && !aiReady)} onClick={() => void (method === "ai" ? runAI() : runBuiltin())}>{busy ? "Erzeuge …" : "Erzeugen"}</button></div>
     </Modal>
   );

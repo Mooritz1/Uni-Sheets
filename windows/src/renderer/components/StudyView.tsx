@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudyGuide } from "../../core/studyguide";
-import { taskKey, topicKey, topicProgress } from "../../core/studyguide";
+import { renameProgressPaths, taskKey, topicKey, topicProgress } from "../../core/studyguide";
 import { counts as cardCounts, createDeck, suggestionsFromGuide, syncModuleDeck } from "../../core/cards";
 import { FlashProvider, tzMin, useFlash } from "./cards/useFlash";
 import { flattenTopic, numbered } from "../../core/outline";
 import { nextStatus } from "../../core/srs";
 import type { StudyProgress, TopicStatus } from "../../core/types";
-import { api } from "../lib/bridge";
+import { api, onEvent } from "../lib/bridge";
 import { useApp } from "../store";
+import { Markdown } from "./ModuleChat";
 
 const PAGES = [["overview", "Überblick"], ["contents", "Inhaltsverzeichnis"], ["chapters", "Kapitel"], ["formulas", "Formelsammlung"], ["terms", "Begriffe"], ["focus", "Schwerpunkte"], ["practice", "Übungen & Klausuren"], ["cards", "Lernkarten"]] as const;
 type PageID = (typeof PAGES)[number][0];
@@ -30,6 +31,8 @@ export function StudyView({ moduleID }: { moduleID: string }) {
     saveTimer.current = setTimeout(() => void api.saveProgress(n), 500);
     return n;
   });
+  // Dateien umbenannt/verschoben: Schlüssel nachziehen, sonst schriebe das nächste Speichern die alten Pfade zurück.
+  useEffect(() => onEvent((e) => { if (e.type === "renamed" && e.moduleID === moduleID) update((p) => renameProgressPaths(p, e.renames)); }), [moduleID]);
   if (!guide || !progress) return <div className="empty"><div className="muted">Lernzettel wird erstellt …</div></div>;
   if (!guide.chapters.length) return <div className="empty"><div><div style={{ fontWeight: 600 }}>Noch keine Inhalte</div><div className="muted">Sobald das Modul analysiert ist, entsteht hier der Lernzettel.</div></div></div>;
   const tp = topicProgress(guide, progress);
@@ -48,7 +51,13 @@ export function StudyView({ moduleID }: { moduleID: string }) {
       </div>
       <div className="page glass-card">
         {page === "overview" && <>
-          <h2>{guide.moduleName}</h2><p>{guide.overview}</p>
+          <h2>{guide.moduleName}</h2>
+          {guide.summary ? <>
+            <Markdown text={guide.summary.intro} />
+            {!!guide.summary.scope && <p className="small muted">{guide.summary.scope}</p>}
+            {!!guide.summary.topics.length && <div className="chips">{guide.summary.topics.map((t) => <span className="chip" key={t}>{t}</span>)}</div>}
+            {!!guide.summary.sections.length && <><h3>Zusammenfassung</h3>{guide.summary.sections.map((s, i) => <details key={i}><summary><b>{s.title}</b></summary><Markdown text={s.body} /></details>)}</>}
+          </> : <p>{guide.overview}</p>}
           {!!guide.hints.length && <><h3>Klausurhinweise</h3>{guide.hints.map((h) => <div className="kp" key={h.point.id}><span>•</span><span>{h.point.text} <span className="muted small">({h.document.title}, S. {h.point.pageIndex + 1})</span></span></div>)}</>}
           {!!guide.focus.length && <><h3>Top-Schwerpunkte</h3><div className="chips">{guide.focus.slice(0, 8).map((f) => <span className="chip" key={f.key}>{f.term}</span>)}</div></>}
         </>}
@@ -69,7 +78,7 @@ export function StudyView({ moduleID }: { moduleID: string }) {
           </div>))}
         {page === "formulas" && <><h2>Formelsammlung</h2>{!guide.formulas.length && <p className="muted">Keine Formeln erkannt.</p>}{guide.formulas.map((f) => <div key={f.formula.id} style={{ margin: "10px 0" }}>{f.formula.label && <b>{f.formula.label}: </b>}<span className="formula">{f.formula.expression}</span>{!!f.formula.symbols.length && <div className="small muted">{f.formula.symbols.join(" · ")}</div>}<div className="small muted">{f.chapterTitle} · {f.document.title} · S. {f.formula.pageIndex + 1}</div></div>)}</>}
         {page === "terms" && <><h2>Begriffe</h2>{!guide.glossary.length && <p className="muted">Keine Definitionen erkannt.</p>}{guide.glossary.map((g) => <div key={g.definition.id} className="def"><b>{g.definition.term}</b> – {g.definition.explanation}<div className="small muted">{g.document.title} · S. {g.definition.pageIndex + 1}{g.alsoIn ? ` · auch in ${g.alsoIn} weiteren` : ""}</div></div>)}</>}
-        {page === "focus" && <><h2>Klausur-Schwerpunkte</h2><p className="muted small">Begriffe, die in Vorlesung (×1), Übung (×2) und Altklausur (×3) häufig vorkommen.</p>{guide.focus.map((f) => <div key={f.key} className="row-item"><b>{f.term}</b><span className="muted small">Vorlesung {f.lectureCount} · Übung {f.practiceCount} · Klausur {f.examCount}{f.hinted ? " · Hinweis" : ""}</span></div>)}{!guide.focus.length && <p className="muted">Noch keine Schwerpunkte.</p>}</>}
+        {page === "focus" && <><h2>Klausur-Schwerpunkte</h2>{guide.summary?.sections.filter((x) => /klausurschwerpunkte/i.test(x.title)).map((x) => <Markdown key={x.title} text={x.body} />)}<p className="muted small">Begriffe, die in Vorlesung (×1), Übung (×2) und Altklausur (×3) häufig vorkommen.</p>{guide.focus.map((f) => <div key={f.key} className="row-item"><b>{f.term}</b><span className="muted small">Vorlesung {f.lectureCount} · Übung {f.practiceCount} · Klausur {f.examCount}{f.hinted ? " · Hinweis" : ""}</span></div>)}{!guide.focus.length && <p className="muted">Noch keine Schwerpunkte.</p>}</>}
         {page === "practice" && <><h2>Übungen & Klausuren</h2>{!guide.practice.length && <p className="muted">Keine Übungen oder Altklausuren gefunden.</p>}
           {guide.practice.map((s) => <div key={s.document.id} style={{ marginBottom: 14 }}><h3>{s.document.title}</h3>{s.relatedChapter && <div className="small muted">Passt zu: {s.relatedChapter}</div>}
             {s.tasks.map((t) => { const key = taskKey(s.document.relativePath, t.number), done = progress.doneTasks.includes(key);

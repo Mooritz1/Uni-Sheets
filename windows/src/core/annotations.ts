@@ -99,6 +99,18 @@ export function updateDoc(a: ModuleAnnotations, path: string, change: (d: DocAnn
   return { ...a, documents };
 }
 
+/** Kopie mit neuen Dateipfaden (alt → neu), nachdem Dateien im Modul umbenannt oder verschoben wurden. */
+export function renameAnnotationPaths(a: ModuleAnnotations, renames: Record<string, string>): ModuleAnnotations {
+  const moved = <V>(values: Record<string, V>): Record<string, V> => {
+    const out = Object.fromEntries(Object.entries(values).filter(([k]) => !(k in renames)));
+    for (const [old, next] of Object.entries(renames)) if (old in values) out[next] = values[old];
+    return out;
+  };
+  const l = a.layout, name = (p: string) => renames[p] ?? p;
+  return { ...a, documents: moved(a.documents), ...(l ? { layout: { ...l, docSection: moved(l.docSection), docTitles: moved(l.docTitles),
+    docOrder: Object.fromEntries(Object.entries(l.docOrder).map(([k, v]) => [k, v.map(name)])), hiddenDocuments: l.hiddenDocuments.map(name) } } : {}) };
+}
+
 /** Kopie mit geänderter Anordnung der Seitenleiste. Eine leere Anordnung wird entfernt. */
 export function updateLayout(a: ModuleAnnotations, next: ModuleLayout): ModuleAnnotations {
   const { layout: _old, ...rest } = a;

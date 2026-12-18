@@ -67,6 +67,9 @@ describe("Begriffserkennung", () => {
     expect(isDefinition("Beispiel 3: Berechnung des Drehmoments bei Volllast")).toBe(false);
     expect(definitionEntry("Hinweis: Dieser Wert gilt nur bei Nennbetrieb des Motors")).toBeNull();
   });
+  it("vergangene Klausuren werden nicht übernommen", () => {
+    expect(confidentCandidate(candidates(["Klausur Alternative Kraftstoffe 05.02.2025, 10:00 Uhr"], "Alternative Kraftstoffe", "extractedFromPDF", REF))).toBeNull();
+  });
   it("echte Definitionen bleiben erhalten", () => {
     expect(isDefinition("Definition: Eine Regelstrecke ist der zu regelnde Teil der Anlage.")).toBe(true);
     expect(definitionEntry("Drehmoment: Produkt aus Kraft und Hebelarm bei der Rotation")?.term).toBe("Drehmoment");

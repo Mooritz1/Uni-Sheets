@@ -37,9 +37,16 @@ struct ModuleChatTests {
     @Test func contextBuildMatchMergeAndStore() throws {
         let fp = FileFingerprint(size: 100, modifiedAt: Date(timeIntervalSince1970: 1_760_000_000))
         let ctx = DocumentChatContext(fingerprint: fp, pages: [(0, "Titel"), (1, "Zeile  eins\n\n  Zeile zwei mit Inhalt"), (2, String(repeating: "x", count: 5_000))])
-        #expect(ctx.passages.map(\.page) == [1, 2])
+        #expect(ctx.passages.map(\.page) == [1, 2, 2, 2, 2])
         #expect(ctx.passages[0].text == "Zeile eins\nZeile zwei mit Inhalt")
-        #expect(ctx.passages[1].text.count == DocumentChatContext.maxCharsPerPage)
+        #expect(ctx.passages.dropFirst().map(\.text.count) == [1_400, 1_400, 1_400, 800])
+        #expect(!ctx.wasTruncated)
+        // Getrennt wird an der Zeilengrenze, nichts geht verloren; alte, abgeschnittene Kontexte werden neu gelesen.
+        let lines = (1...200).map { "Zeile \($0) mit Inhalt" }.joined(separator: "\n")
+        #expect(DocumentChatContext.split(lines).joined(separator: "\n") == lines)
+        var old = ctx
+        old.complete = nil
+        #expect(old.wasTruncated)
         #expect(ctx.matches(fp) && !ctx.matches(FileFingerprint(size: 101, modifiedAt: fp.modifiedAt)))
 
         var module = ModuleChatContext(documents: ["alt.pdf": ctx, "weg.pdf": ctx])

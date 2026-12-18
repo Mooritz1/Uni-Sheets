@@ -44,6 +44,24 @@ enum ViewerZoom {
     static func clamp(_ zoom: Double) -> Double { Swift.min(max, Swift.max(min, (zoom * 100).rounded() / 100)) }
 }
 
+/// Anzeigemodus des PDF-Viewers: „Füllen“ (Seitenbreite füllt den Rahmen, nach unten scrollen) oder
+/// „Ganze Seite“ (genau eine Seite, immer vollständig sichtbar, mit ←/→ blättern). Zoom 1 = Einpassung des Modus.
+enum ViewerFit: String, CaseIterable, Sendable {
+    case width, page
+
+    /// Unbekannte oder fehlende Werte ergeben „Füllen“ (bisheriges Verhalten).
+    static func stored(_ raw: String?) -> ViewerFit { raw.flatMap(ViewerFit.init(rawValue:)) ?? .width }
+
+    var label: String { self == .width ? "Füllen" : "Ganze Seite" }
+
+    var hint: String {
+        switch self {
+        case .width: "Die Seitenbreite füllt den Rahmen, nach unten scrollen"
+        case .page: "Immer eine Seite vollständig sichtbar, mit ←/→ blättern"
+        }
+    }
+}
+
 extension MarkColor {
     var nsColor: NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
@@ -99,8 +117,9 @@ struct ViewerAnnotationConfig {
     var tool: ViewerTool
     var color: MarkColor
     var data: DocAnnotations
-    /// 1 = Seitenbreite.
+    /// 1 = Einpassung des Modus (Seitenbreite bzw. ganze Seite).
     var zoom: Double
+    var fit: ViewerFit
     var onZoom: (Double) -> Void
     var onPageCount: (Int) -> Void
     var onAddMark: (AnnotationMark) -> Void

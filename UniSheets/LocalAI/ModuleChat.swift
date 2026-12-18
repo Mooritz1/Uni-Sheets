@@ -6,7 +6,7 @@ import Foundation
 
 // MARK: - Datei-Kontext
 
-/// Text einer Seite für den Chat (gekürzt, ohne Leerzeilen).
+/// Text einer Seite (oder eines Teils einer langen Seite) für den Chat, ohne Leerzeilen.
 struct ChatPassage: Codable, Sendable, Hashable {
     /// 0-basierter Seitenindex.
     var page: Int
@@ -19,9 +19,11 @@ struct DocumentChatContext: Codable, Sendable, Hashable {
     /// Änderungsdatum der Datei in ms seit 1970 (wie unter Windows).
     var modifiedAt: Double
     var passages: [ChatPassage]
+    /// Lange Seiten in Teile zerlegt statt abgeschnitten. Fehlt bei Kontexten älterer Versionen.
+    var complete: Bool?
 
-    static let maxCharsPerPage = 1_400
-    static let maxChars = 90_000
+    static let maxCharsPerPassage = 1_400
+    static let maxChars = 400_000
 
     init(size: Int64, modifiedAt: Double, passages: [ChatPassage]) {
         self.size = size
@@ -37,11 +39,33 @@ struct DocumentChatContext: Codable, Sendable, Hashable {
         for page in pages {
             let cleaned = Self.clean(page.text)
             guard cleaned.count >= 12, total < Self.maxChars else { continue }
-            let text = String(cleaned.prefix(min(Self.maxCharsPerPage, Self.maxChars - total)))
-            total += text.count
-            out.append(ChatPassage(page: page.index, text: text))
+            for text in Self.split(cleaned) where total < Self.maxChars {
+                total += text.count
+                out.append(ChatPassage(page: page.index, text: text))
+            }
         }
+        complete = true
         passages = out
+    }
+
+    /// Teilt langen Text an Zeilen- oder Wortgrenzen in Teile bis `maxCharsPerPassage`. Spiegel: `splitPassage` in chat.ts.
+    static func split(_ text: String) -> [String] {
+        var out: [String] = []
+        var rest = Substring(text)
+        while rest.count > maxCharsPerPassage {
+            let head = rest.prefix(maxCharsPerPassage)
+            let tail = head.suffix(maxCharsPerPassage / 2)
+            let cut = tail.lastIndex(of: "\n") ?? tail.lastIndex(of: " ") ?? head.endIndex
+            out.append(String(rest[..<cut]))
+            rest = rest[cut...].drop { $0 == "\n" || $0 == " " }
+        }
+        if !rest.isEmpty { out.append(String(rest)) }
+        return out
+    }
+
+    /// Von einer älteren Version abgeschnitten (je Seite 1400, je Datei 90 000 Zeichen)?
+    var wasTruncated: Bool {
+        complete != true && (passages.contains { $0.text.count >= Self.maxCharsPerPassage } || passages.reduce(0) { $0 + $1.text.count } >= 90_000)
     }
 
     func matches(_ fingerprint: FileFingerprint) -> Bool {
@@ -57,13 +81,28 @@ struct DocumentChatContext: Codable, Sendable, Hashable {
     }
 }
 
+/// Datei mit gleichem Inhalt unter neuem Pfad bzw. Fingerabdruck (aus der Analyse). Spiegel: `ChatContextMove` in chat.ts.
+struct ChatContextMove: Sendable, Equatable {
+    var from: String
+    var to: String
+    var fingerprint: FileFingerprint
+}
+
 /// Alle Datei-Kontexte eines Moduls, Schlüssel = relativer Pfad. Datei `ChatContext/<modul-id>.json`.
 struct ModuleChatContext: Codable, Sendable, Equatable {
     var version = 1
     var documents: [String: DocumentChatContext] = [:]
 
-    /// Übernimmt neue Kontexte und entfernt Dateien, die es nicht mehr gibt.
-    mutating func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>) {
+    /// Übernimmt neue Kontexte und entfernt Dateien, die es nicht mehr gibt. `moves`: gleicher Inhalt unter neuem
+    /// Pfad bzw. Fingerabdruck – vorhandener Kontext wird übernommen statt neu gelesen.
+    mutating func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>, moves: [ChatContextMove] = []) {
+        let before = documents
+        for move in moves where fresh[move.to] == nil {
+            guard var moved = before[move.from] else { continue }
+            moved.size = move.fingerprint.size
+            moved.modifiedAt = (move.fingerprint.modifiedAt.timeIntervalSince1970 * 1_000).rounded()
+            documents[move.to] = moved
+        }
         for (path, context) in fresh { documents[path] = context }
         documents = documents.filter { paths.contains($0.key) }
     }
@@ -72,7 +111,8 @@ struct ModuleChatContext: Codable, Sendable, Equatable {
     func missing(in index: ModuleIndex) -> [IndexedDocument] {
         index.documents.filter { doc in
             guard doc.pageCount > 0 else { return false }
-            return !(documents[doc.relativePath]?.matches(doc.fingerprint) ?? false)
+            guard let context = documents[doc.relativePath] else { return true }
+            return !context.matches(doc.fingerprint) || context.wasTruncated
         }
     }
 }
@@ -137,6 +177,11 @@ enum ChatRetriever {
     /// Seiten mit weniger Text gelten als dünn: Dort ergänzt der Index (Texterkennung, Themen, KI-Notizen).
     static let thinPage = 200
 
+    /// Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `formulaLine` in chat.ts.
+    static func formulaLine(_ f: FormulaEntry) -> String {
+        (f.label.map { "\($0): " } ?? "") + f.expression + (f.symbols.isEmpty ? "" : " (\(f.symbols.joined(separator: "; ")))")
+    }
+
     /// Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans,
     /// Themen, Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je
     /// Datei ein Überblick mit Klausur-Schwerpunkten.
@@ -157,6 +202,9 @@ enum ChatRetriever {
             }
             for term in (doc.notes?.aiTerms ?? []) + (doc.notes?.definitions ?? []) {
                 byPage[term.pageIndex, default: []].append("\(term.term): \(term.explanation)")
+            }
+            for f in doc.notes?.aiFormulas ?? [] {
+                byPage[f.pageIndex, default: []].append(ChatRetriever.formulaLine(f))
             }
             for (page, lines) in byPage.sorted(by: { $0.key < $1.key }) where !covered.contains(page) {
                 let text = DocumentChatContext.clean(lines.joined(separator: "\n"))
@@ -247,7 +295,7 @@ enum ChatPrompt {
     struct Turn: Sendable { var fromUser: Bool; var text: String }
 
     static func user(question: String, sources: [(n: Int, label: String, text: String)], history: [Turn], moduleOutline: String,
-                     knowledge: String = "") -> String {
+                     knowledge: String = "", annotations: String = "") -> String {
         var parts: [String] = []
         if !knowledge.isEmpty { parts.append("Modul-Wissen (Zusammenfassung der Unterlagen):\n\(knowledge)") }
         if !moduleOutline.isEmpty { parts.append("Inhalt des Moduls (Dateien):\n\(moduleOutline)") }
@@ -256,6 +304,7 @@ enum ChatPrompt {
         } else {
             parts.append("Auszüge aus den Unterlagen:\n" + sources.map { "[\($0.n)] \($0.label)\n\($0.text)" }.joined(separator: "\n\n"))
         }
+        if !annotations.isEmpty { parts.append("Markierungen und Kommentare des Nutzers in der geöffneten Datei (ihm wichtig; als Beleg zählen nur die Auszüge):\n\(annotations)") }
         let recent = history.suffix(6)
         if !recent.isEmpty {
             parts.append("Bisheriges Gespräch:\n" + recent.map { "\($0.fromUser ? "Student" : "Assistent"): \(String($0.text.prefix(700)))" }.joined(separator: "\n"))

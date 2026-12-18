@@ -58,7 +58,11 @@ struct AppSupportPaths: Sendable {
 
     /// Standardort. Die App ist bewusst nicht sandboxed (lokale Installation),
     /// daher zeigt `.applicationSupportDirectory` direkt auf `~/Library/Application Support`.
+    /// Testläufe starten die App als Träger: Sie bekommt dann einen leeren Temp-Ordner statt der echten Nutzerdaten.
     static let standard: AppSupportPaths = {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return AppSupportPaths(base: FileManager.default.temporaryDirectory.appending(path: "UniSheets-Test-\(UUID().uuidString)", directoryHint: .isDirectory))
+        }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
         return AppSupportPaths(base: support.appending(path: "UniSheets", directoryHint: .isDirectory))

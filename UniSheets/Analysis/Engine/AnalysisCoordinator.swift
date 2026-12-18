@@ -32,6 +32,12 @@ final class AnalysisCoordinator {
     private(set) var refiningFile: String?
     /// Läuft gerade ein geplanter Durchlauf: bis wann (sonst nil). Gesetzt von `AIScheduler`.
     var scheduledRunUntil: Date?
+    /// Nur für den laufenden Nachtlauf: Ersatz, wenn das Nachtmodell nicht lädt (siehe `NightModelCheck`).
+    var nightModelOverride: String?
+    /// Vom Nachtlauf ausgewertete bzw. fehlgeschlagene Dateien (setzt `AIScheduler` zu Beginn zurück).
+    var runStats = (refined: 0, failed: 0)
+    /// Arbeitet gerade irgendetwas im Hintergrund (Analyse, KI-Auswertung, Modul-Wissen)?
+    var isBusy: Bool { worker != nil }
     /// „Jetzt trotzdem auswerten“ außerhalb des geplanten Zeitraums (gilt bis „Anhalten“ oder zum Ende des nächsten Zeitraums).
     var manualRunOutsideWindow = false
     /// Letzter Fehler der lokalen KI (Server aus, Modell fehlt). `nil` = alles in Ordnung.
@@ -44,6 +50,8 @@ final class AnalysisCoordinator {
     var chatContextLoading: Set<UUID> = []
     @ObservationIgnored private(set) var chatContextWriter: ModuleChatContextWriter?
     @ObservationIgnored private var queue: [UUID] = []
+    /// Module, die beim nächsten Durchlauf komplett neu gelesen werden („Modul neu analysieren“).
+    @ObservationIgnored private var forceFull: Set<UUID> = []
     /// Module, deren Chat-Kontext noch geprüft bzw. nachgeholt werden soll (nach der Analyse, vor der KI-Auswertung).
     @ObservationIgnored private var chatBackfill: [UUID] = []
     /// Nachtlauf: Module, deren Modul-Wissen (`Kontext/…/Modul.md`) verbessert werden soll, und schon erledigte in diesem Zeitraum.
@@ -91,20 +99,15 @@ final class AnalysisCoordinator {
         startWorkerIfNeeded()
     }
 
-    /// Erzwingt eine komplette Neuanalyse (alle Dateien), z. B. nach einem Update der Engine.
-    func reanalyzeCompletely(_ moduleID: UUID) async {
-        guard let model else { return }
-        if var index = await loadIndex(for: moduleID) {
-            index.documents = []
-            index.groups = []
-            indexes[moduleID] = index
-            try? await model.indexStore.save(index)
-        }
+    /// Erzwingt eine komplette Neuanalyse (alle Dateien), z. B. nach einem Update der Engine. Der alte Index bleibt
+    /// bis zum Ende stehen: KI-Felder von Dateien mit unverändertem Inhalt (Hash) werden übernommen, nicht verworfen.
+    func reanalyzeCompletely(_ moduleID: UUID) {
+        forceFull.insert(moduleID)
         enqueue(moduleID)
     }
 
     /// Prüft alle verknüpften Module (nur lokal, ohne Netz/KI). Für den Button in den Einstellungen.
-    /// Unveränderte, bereits analysierte Dateien werden übersprungen (Größe + Änderungsdatum);
+    /// Unveränderte, bereits analysierte Dateien werden übersprungen (Größe + Änderungsdatum, sonst Inhalts-Hash);
     /// komplett neu liest nur „Modul neu analysieren“ (`reanalyzeCompletely`).
     func analyzeEverything() {
         enqueueAllModules()
@@ -126,6 +129,7 @@ final class AnalysisCoordinator {
     /// Modul wurde entfernt: Cache und Warteschlange bereinigen (Index-Datei löscht `AppModel`).
     func forget(_ moduleID: UUID) {
         queue.removeAll { $0 == moduleID }
+        forceFull.remove(moduleID)
         chatBackfill.removeAll { $0 == moduleID }
         refineModules.removeAll { $0 == moduleID }
         refinement[moduleID] = nil
@@ -227,6 +231,7 @@ final class AnalysisCoordinator {
         }
         phases[moduleID] = .running(completed: 0, total: 0, currentFile: nil)
         let existing = await loadIndex(for: moduleID)
+        let force = forceFull.remove(moduleID) != nil
         let access = SecurityScopedAccess(url)
         let engine = self.engine
         let name = node.title
@@ -239,7 +244,7 @@ final class AnalysisCoordinator {
         do {
             let result = try await Task.detached(priority: .utility) {
                 try await engine.analyze(moduleURL: access.url, moduleNodeID: moduleID, moduleName: name,
-                                         existing: existing, progress: progress)
+                                         existing: existing, force: force, progress: progress)
             }.value
             withExtendedLifetime(access) {}
             // Modul könnte während der Analyse entfernt worden sein.
@@ -255,12 +260,19 @@ final class AnalysisCoordinator {
                         index.groups = ModuleGrouper.groups(for: index.documents, mode: index.mode, previous: index.groups)
                     }
                 }
+                let renames = Dictionary(result.chatMoves.filter { $0.from != $0.to }.map { ($0.from, $0.to) }, uniquingKeysWith: { a, _ in a })
+                if !renames.isEmpty {
+                    await model.annotations.renamePaths(renames, in: moduleID)
+                    await model.study.renamePaths(renames, in: moduleID)
+                    model.flashcards.update { $0.renamePaths(renames, moduleID: moduleID.uuidString) }
+                }
                 indexes[moduleID] = index
                 try await model.indexStore.save(index)
-                await saveChatContexts(result.chatContexts, index: index, moduleID: moduleID)
+                await saveChatContexts(result.chatContexts, moves: result.chatMoves, index: index, moduleID: moduleID)
                 logger.info("Modul analysiert: \(result.analyzedFiles) Datei(en), \(result.failedFiles.count) Fehler")
             }
             phases[moduleID] = queue.contains(moduleID) ? .queued : nil
+            await model.annotations.load(moduleID)
             scheduleRefinement(moduleID)
         } catch is CancellationError {
             phases[moduleID] = nil
@@ -292,7 +304,7 @@ final class AnalysisCoordinator {
         return loaded
     }
 
-    private func mutateIndex(_ moduleID: UUID, _ change: (inout ModuleIndex) -> Void) async throws -> ModuleIndex {
+    func mutateIndex(_ moduleID: UUID, _ change: (inout ModuleIndex) -> Void) async throws -> ModuleIndex {
         guard let model else { throw CocoaError(.featureUnsupported) }
         var index = await loadIndex(for: moduleID)
             ?? ModuleIndex(moduleNodeID: moduleID, mode: .unstructured)
@@ -396,7 +408,7 @@ final class AnalysisCoordinator {
         aiLastError = nil
         failedRefinements.removeAll()
         for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
-            Task { await self.loadIndex(for: node.id); self.scheduleRefinement(node.id) }
+            Task { await self.loadIndex(for: node.id); await model.annotations.load(node.id); self.scheduleRefinement(node.id) }
         }
     }
 
@@ -426,6 +438,18 @@ final class AnalysisCoordinator {
         startWorkerIfNeeded()
     }
 
+    private func docAnnotations(_ moduleID: UUID, _ path: String) -> DocAnnotations {
+        model?.annotations.annotations(for: moduleID).documents[path] ?? DocAnnotations()
+    }
+
+    /// Gibt es in einer schon ausgewerteten Datei neue Markierungen, Kommentare oder Lesezeichen? Gilt auch für fertige
+    /// Tiefenanalysen: dort wird nur ergänzt (`LocalAIEngine.supplement`), nichts ersetzt.
+    nonisolated static func needsSupplement(_ document: IndexedDocument, _ annotations: DocAnnotations) -> Bool {
+        guard document.notes?.aiRefinedAt != nil, document.kind != .organisational, document.pageCount > 0,
+              !LocalAIRefinement.needsRefinement(document, replacingApple: true) else { return false }
+        return !AnnotationHints.newKeys(document, annotations).isEmpty
+    }
+
     /// Nächste Datei ohne KI-Feinschliff (geöffnetes Modul zuerst).
     private func nextRefinement() -> (moduleID: UUID, documentID: UUID)? {
         guard refinementEnabled else {
@@ -440,14 +464,15 @@ final class AnalysisCoordinator {
             let documents = indexes[moduleID]?.documents ?? []
             let server = usesServerAI
             let night = nightPlan
+            let extra: (IndexedDocument) -> Bool = { [self] in Self.needsNightWork($0, night) || Self.needsSupplement($0, docAnnotations(moduleID, $0.relativePath)) }
             let candidates = documents.filter {
-                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || Self.needsNightWork($0, night)
+                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || extra($0)
                         : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
             }
             if let next = candidates.first {
                 if server {
                     let p = LocalAIRefinement.progress(documents, replacingApple: true)
-                    let open = night == nil ? 0 : documents.filter { !LocalAIRefinement.needsRefinement($0, replacingApple: true) && Self.needsNightWork($0, night) }.count
+                    let open = documents.filter { !LocalAIRefinement.needsRefinement($0, replacingApple: true) && extra($0) }.count
                     refinement[moduleID] = (done: max(0, p.done - open), total: p.total)
                 } else {
                     let total = documents.filter { $0.notes != nil && !$0.topics.isEmpty }.count
@@ -495,7 +520,7 @@ final class AnalysisCoordinator {
         }
         let material = ModuleKnowledge.material(index)
         guard !material.isEmpty else { return }
-        var ai = model.settings.localAI.forRole(.night)
+        var ai = model.settings.localAI.nightRun(override: nightModelOverride)
         ai.preset = .thorough
         refiningFile = "Modul-Wissen: \(title)"
         let prompt = ModuleKnowledge.improvePrompt(moduleTitle: title, knowledge: ModuleKnowledge.digest(text, limit: 5_000), material: material,
@@ -525,31 +550,40 @@ final class AnalysisCoordinator {
         var cards: Bool
         /// Dateien, die ein anderes Modell ausgewertet hat, mit dem Nachtmodell neu auswerten.
         var upgrade: Bool
+        /// Mit Ersatzmodell: nur Dateien dieses Modells (Tagesmodell) nachbessern, nie Ergebnisse eines größeren überschreiben.
+        var upgradeOnlyFrom: String?
     }
 
     /// Nur während des geplanten Durchlaufs.
     var nightPlan: NightPlan? {
         guard scheduledRunUntil != nil, let ai = model?.settings.localAI else { return nil }
-        let night = ai.model(for: .night)
+        let night = ai.nightRun(override: nightModelOverride).model
         return NightPlan(model: night, deep: ai.schedule.deepAnalysis, cards: ai.schedule.prepareCards,
-                         upgrade: ai.schedule.upgradeToNightModel && !ai.nightModel.isEmpty && !LocalAISetup.sameModel(ai.nightModel, ai.model))
+                         upgrade: ai.schedule.upgradeToNightModel && !ai.nightModel.isEmpty && !LocalAISetup.sameModel(night, ai.model),
+                         upgradeOnlyFrom: nightModelOverride == nil ? nil : ai.model)
     }
 
     /// Hat der Nachtlauf an dieser (schon ausgewerteten) Datei noch etwas zu tun?
     nonisolated static func needsNightWork(_ document: IndexedDocument, _ plan: NightPlan?) -> Bool {
-        guard let plan, let notes = document.notes, notes.aiRefinedAt != nil, document.kind != .organisational, document.pageCount > 0 else { return false }
-        if plan.upgrade && needsUpgrade(document, to: plan.model) { return true }
+        guard let plan, let notes = document.notes, notes.aiRefinedAt != nil, document.kind != .organisational, document.pageCount > 0,
+              !LocalAIRefinement.isFinal(document) else { return false }
+        if needsUpgrade(document, plan) { return true }
         if plan.deep && notes.aiDepth != "deep" { return true }
         return plan.cards && notes.aiCards == nil
     }
 
+    nonisolated static func needsUpgrade(_ document: IndexedDocument, _ plan: NightPlan) -> Bool {
+        guard plan.upgrade, needsUpgrade(document, to: plan.model) else { return false }
+        return plan.upgradeOnlyFrom.map { LocalAISetup.sameModel(document.notes?.aiModel ?? "", $0) } ?? true
+    }
+
     nonisolated static func needsUpgrade(_ document: IndexedDocument, to model: String?) -> Bool {
-        guard let model, let used = document.notes?.aiModel, document.notes?.aiRefinedAt != nil else { return false }
+        guard let model, let used = document.notes?.aiModel, document.notes?.aiRefinedAt != nil, !LocalAIRefinement.isFinal(document) else { return false }
         return used != "Apple Intelligence" && !LocalAISetup.sameModel(used, model)
     }
 
     static func needsRefinement(_ document: IndexedDocument) -> Bool {
-        guard let notes = document.notes, notes.aiRefinedAt == nil else { return false }
+        guard let notes = document.notes, notes.aiRefinedAt == nil || !LocalAIRefinement.matchesContent(document) else { return false }
         return !document.topics.isEmpty && !notes.digests.isEmpty
     }
 
@@ -565,7 +599,7 @@ final class AnalysisCoordinator {
         let night = nightPlan
         // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlicher, Zeit spielt dann keine Rolle.
         if night != nil {
-            ai = ai.forRole(.night)
+            ai = ai.nightRun(override: nightModelOverride)
             if ai.schedule.thorough || ai.schedule.deepAnalysis { ai.preset = .thorough }
         }
         let engine = LocalAIEngine(settings: ai, timeout: night == nil ? 300 : 1_800)
@@ -576,13 +610,16 @@ final class AnalysisCoordinator {
             var updated = document
             // Notizen neu, wenn noch keine da sind, ein anderes Modell nachgebessert wird oder die Tiefenanalyse fehlt.
             let redoNotes = LocalAIRefinement.needsRefinement(document, replacingApple: true)
-                || (night.map { ($0.upgrade && Self.needsUpgrade(document, to: $0.model)) || ($0.deep && document.notes?.aiDepth != "deep") } ?? false)
+                || (night.map { Self.needsUpgrade(document, $0) || ($0.deep && document.notes?.aiDepth != "deep") } ?? false)
+            let annotations = docAnnotations(moduleID, document.relativePath)
+            let title = model.graph[moduleID]?.title ?? ""
             if redoNotes {
-                updated = try await engine.refine(document, fileURL: fileURL, depth: night?.deep == true ? .deep : .standard)
+                updated = try await engine.refine(document, fileURL: fileURL, depth: night?.deep == true ? .deep : .standard, annotations: annotations)
+            } else if Self.needsSupplement(document, annotations) {
+                updated = try await engine.supplement(document, fileURL: fileURL, moduleTitle: title, annotations: annotations)
             }
-            if let night, night.cards, updated.notes != nil, updated.notes?.aiCards == nil || redoNotes {
-                let title = model.graph[moduleID]?.title ?? ""
-                let cards = try await engine.prepareCards(for: updated, fileURL: fileURL, moduleTitle: title)
+            if let night, night.cards, updated.notes != nil, redoNotes || (updated.notes?.aiCards == nil && !LocalAIRefinement.isFinal(document)) {
+                let cards = try await engine.prepareCards(for: updated, fileURL: fileURL, moduleTitle: title, annotations: annotations)
                 updated.notes?.aiCards = cards
                 updated.notes?.aiCardsModel = ai.model
             }
@@ -592,6 +629,7 @@ final class AnalysisCoordinator {
                       index.documents[d].fingerprint == document.fingerprint else { return }
                 index.documents[d] = updated
             }
+            runStats.refined += 1
             aiLastError = nil
         } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
             // Server aus oder Modell fehlt: nicht jede Datei einzeln scheitern lassen, sondern anhalten.
@@ -600,6 +638,7 @@ final class AnalysisCoordinator {
             stopRefinement()
         } catch {
             failedRefinements.insert(documentID)
+            runStats.failed += 1
             logger.notice("KI-Auswertung übersprungen: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -649,6 +688,7 @@ final class AnalysisCoordinator {
                 if finished {
                     index.documents[d].notes?.aiRefinedAt = Date()
                     index.documents[d].notes?.aiModel = "Apple Intelligence"
+                    index.documents[d].notes?.aiSourceHash = document.contentHash
                 }
             }
         } catch {
@@ -671,7 +711,9 @@ final class AnalysisCoordinator {
         let source = await Task.detached(priority: .userInitiated) { SourceText.load(fileURL, type: type, pages: pages) }.value
         defer { withExtendedLifetime(access) {} }
         do {
-            let text = try await LocalAIEngine(settings: settings.forRole(.chat)).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type)
+            await model.annotations.load(moduleID)
+            let text = try await LocalAIEngine(settings: settings.forRole(.chat)).explain(topic: topic, sourceText: source, fileURL: fileURL, type: type,
+                                                                                           annotations: docAnnotations(moduleID, document.relativePath))
             guard text.count >= 20 else { return nil }
             _ = try await mutateIndex(moduleID) { $0.updateTopic(topicID) { $0.aiExplanation = text } }
             return text

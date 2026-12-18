@@ -120,6 +120,15 @@ describe("Lokale KI – Planung und Auswertung", () => {
     expect(specs.map((s) => [s.title, s.firstPage, s.lastPage])).toEqual([["Einleitung", 0, 1], ["Ohmsches Gesetz", 2, 5], ["Kirchhoff", 6, 9]]);
     expect(sectionSpecs(doc({ topics: [] })).length).toBe(3);
   });
+  it("lange Themen: Unterthemen und Teilung an Seitengrenzen, kein Text geht verloren", () => {
+    const sub = (id: string, p: number) => ({ id, title: id, pageIndex: p, keyPoints: [], subtopics: [] });
+    const d = doc({ pageCount: 50, topics: [{ ...sub("Alles", 0), subtopics: [sub("A", 2), sub("B", 20), sub("C", 20)] }] as never });
+    expect(sectionSpecs(d).map((s) => [s.title, s.firstPage, s.lastPage])).toEqual([["Alles", 0, 1], ["A", 2, 19], ["B", 20, 49]]);
+    const texts = Array.from({ length: 50 }, (_, i) => `S${i};`.padEnd(900, "x"));
+    const batches = planBatches(fillSections(sectionSpecs(d), texts, 3200), texts.map((t, i) => ({ index: i, chars: t.length, ocr: false })), { vision: false });
+    const all = batches.flatMap((b) => b.sections.map((s) => s.text)).join("");
+    expect(texts.every((_, i) => all.includes(`S${i};`))).toBe(true);
+  });
   it("teilt nach Budget und wählt textarme bzw. gescannte Seiten als Bild", () => {
     const texts = Array.from({ length: 10 }, (_, i) => (i === 3 ? "" : "x".repeat(i === 7 ? 100 : 2000)));
     const sections = fillSections(sectionSpecs(doc()), texts);

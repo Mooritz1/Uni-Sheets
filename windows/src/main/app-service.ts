@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BubbleGraph, makeNode } from "../core/graph";
@@ -8,21 +9,23 @@ import { applyExtensionVisibility, mergeScan, syncOptions } from "../core/sync";
 import { detachFolder, rememberDetached, rootKey, type DetachedFolders } from "../core/detach";
 import { candidates } from "../core/exam";
 import { extract } from "./extraction-client";
-import { collectionMarkdown, makeStudyGuide, studyGuideMarkdown } from "../core/studyguide";
+import { collectionMarkdown, makeStudyGuide, renameProgressPaths, studyGuideMarkdown } from "../core/studyguide";
 import { LogBuffer, buildReport, issueURL } from "../core/bugreport";
 import { TRANSFER_EXTENSION, TransferError, buildTransfer, decodeTransfer, encodeTransfer, transferPlan, transferProgress, transferSettings, transferToNodes } from "../core/transfer";
 import { emptyProgress } from "../core/srs";
-import { markNotified, normalizeStore, pendingReminders, type FlashStore } from "../core/cards";
+import { markNotified, normalizeStore, pendingReminders, renameCardPaths, type FlashStore } from "../core/cards";
 import { INDEX_SCHEMA_VERSION } from "../core/types";
 import { parseOutline, sanitizeFolderName, uniqueName, type PlanKind } from "../core/structure";
-import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, type Handnote, type ModuleAnnotations } from "../core/annotations";
+import { applyAnnotations, handnoteKind, newID, nowISO, normalizeAnnotations, renameAnnotationPaths, type Handnote, type ModuleAnnotations } from "../core/annotations";
 import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings, type BubbleNode, type ExamDate, type ModuleIndex, type ModulePlan, type StudyProgress } from "../core/types";
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { AIService } from "./ai-service";
+import { parseModuleSummary } from "../core/module-summary";
 import { KnowledgeStore } from "./knowledge-store";
 import { ChatService, type ChatFocus } from "./chat-service";
-import { allowsRefinement, offerable, scheduleTransition, windowEnd, LocalAIClient, type RunningApp, type ClosedApp } from "../core/localai";
+import { NIGHT_BEGIN_MARKER, allowsRefinement, beginMinutes, checkNightModel, isActive, isConfigured, isLoopbackURL, lastNightRun, modelFor, nextStart, nightLaunchDecision, offerable, sameModel, scheduleTransition, windowEnd, LocalAIClient, LocalAIError, type LocalAISettings, type ModelInfo, type NightWakeStatus, type RunningApp, type ClosedApp } from "../core/localai";
+import { NightWake } from "./night-wake";
 import { FileReliefStore, MemoryReliefRunner, WindowsReliefSystem, ollamaReliefModels, type ReliefSystem } from "./memory-relief";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
@@ -52,6 +55,12 @@ export interface Platform {
   idleSeconds?(): number;
   /** Ersatz für den Windows-Zugriff auf Programme (Tests). */
   reliefSystem?: ReliefSystem;
+  /** Läuft der Rechner gerade im Akkubetrieb? */
+  onBattery?(): boolean;
+  /** App beenden (nach einem Nachtlauf, für den sie eigens gestartet wurde). */
+  quit?(): void;
+  /** Ersatz für Aufgabenplanung und Energieoptionen (Tests). */
+  nightWake?: NightWake;
 }
 
 export class AppService implements Omit<Api, never> {
@@ -83,6 +92,15 @@ export class AppService implements Omit<Api, never> {
   private redoThisRun = false;
   private preparing = false;
   private idleTicks = 0;
+  /** Wecken, Deckel, Ollama-Start und Protokoll des Nachtlaufs. */
+  nightWake: NightWake;
+  private nightFinished = false;
+  /** Neue Anläufe nach einem Fehler, der den Lauf angehalten hat (Ollama abgestürzt, Speicher inzwischen knapp). */
+  private nightRetries = 0;
+  /** Von der Aufgabenplanung geweckt: bis zum Ende des Laufs wach halten. */
+  private nightHold = false;
+  /** Nur für den Nachtlauf gestartet: danach beenden. Öffnet der Nutzer das Fenster, bleibt die App offen. */
+  quitWhenDone = false;
   emit: (e: AppEvent) => void = () => {};
 
   constructor(public store: JSONStore, public platform: Platform) {
@@ -99,11 +117,13 @@ export class AppService implements Omit<Api, never> {
       log: (l, m) => this.logs.add(l, m),
       aiNotes: this.settings.aiNotesEnabled,
       onModuleDone: (id) => { this.ai.schedule(id); this.chat.scheduleContexts([id]); },
-      saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
+      saveChatContexts: (id, contexts, keep, moves) => { void this.chat.saveContexts(id, contexts, keep, moves); },
+      renamePaths: (id, renames) => this.renamePaths(id, renames),
     });
-    const knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
+    const knowledge = this.knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
     this.chat = new ChatService(store, {
       knowledge,
+      annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       settings: () => this.settings.localAI,
       resolveModule: (id) => { const d = this.dirOf(id); return d ? { dir: d, name: this.graph.get(id)?.title ?? "" } : null; },
       loadIndex: (id) => this.analysis.loadIndex(id),
@@ -123,9 +143,13 @@ export class AppService implements Omit<Api, never> {
       currentModule: () => this.currentModuleID,
       log: (l, m) => this.logs.add(l, m),
       knowledge,
+      annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
     });
+    this.nightWake = platform.nightWake ?? new NightWake(store.root);
+    // Wurde die App im Nachtlauf hart beendet, gilt noch die geänderte Deckel-Einstellung.
+    void this.nightWake.releaseLid().catch(() => {});
     this.reliefStore = new FileReliefStore(store.root);
     this.relief = new MemoryReliefRunner(
       platform.reliefSystem ?? new WindowsReliefSystem(() => platform.idleSeconds?.() ?? 0),
@@ -451,11 +475,14 @@ export class AppService implements Omit<Api, never> {
   async revealNode(id: string) { const d = this.dirOf(id); if (d) await this.platform.reveal(d); }
 
   async updateSettings(patch: Partial<AppSettings>) {
+    const wakeBefore = this.nightWakeBegin();
     this.settings = mergeSettings({ ...this.settings, ...patch, timer: { ...this.settings.timer, ...(patch.timer ?? {}) } });
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
     if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); this.scheduleTick(); }
+    // Uhrzeit geändert oder Durchlauf aus: Aufgabe nachziehen (braucht keine Adminrechte).
+    if (patch.localAI && this.nightWakeBegin() !== wakeBefore) void this.syncNightWake();
     if ("hideFileExtensions" in patch) {
       syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
       if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
@@ -477,6 +504,10 @@ export class AppService implements Omit<Api, never> {
       this.ai.setScheduled(windowEnd(sched, now)?.getTime() ?? null);
       this.logs.add("info", `Geplanter KI-Durchlauf beginnt (${action === "startRedo" ? "alles neu" : "offene Dateien"})`);
       this.runStarted = false; this.idleTicks = 0;
+      this.nightFinished = false; this.nightRetries = 0;
+      this.ai.nightModelOverride = null; this.ai.runStats = { refined: 0, failed: 0 };
+      this.nightWake.log(`${NIGHT_BEGIN_MARKER} (${this.quitWhenDone ? "Uni-Sheets dafür gestartet" : "Uni-Sheets lief schon"}), Netzbetrieb: ${this.platform.onBattery?.() ? "nein" : "ja"}`);
+      if (sched.wake.enabled) this.holdForNight();
       this.redoThisRun = action === "startRedo";
       if (action === "startRedo") {
         this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...sched, redoAllNext: false } } });
@@ -487,33 +518,144 @@ export class AppService implements Omit<Api, never> {
       this.runStarted = false;
       this.logs.add("info", "Geplanter KI-Durchlauf beendet");
       if (sched.enabled && sched.onlyInWindow) this.ai.stop();
-      void this.relief.restore(this.settings.localAI, "Zeitraum beendet").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`));
+      this.finishNight("Zeitraum beendet");
+      this.ai.nightModelOverride = null;
     }
-    if (window !== null && !this.runStarted) this.startRun();
-    // Alles ausgewertet: beendete Apps schon vor dem Ende des Zeitraums zurückholen.
-    if (window !== null && this.runStarted && this.relief.closed.length) {
-      this.idleTicks = this.ai.busy ? 0 : this.idleTicks + 1;
-      if (this.idleTicks >= 2) { this.idleTicks = 0; void this.relief.restore(this.settings.localAI, "Alles ausgewertet").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`)); }
+    if (window !== null && !this.runStarted && !this.nightFinished) this.startRun();
+    // Nichts mehr zu tun: Durchlauf schon vor dem Ende des Zeitraums abschließen (Apps zurückholen, Rechner darf schlafen).
+    if (window !== null && this.runStarted && !this.nightFinished) {
+      this.idleTicks = this.ai.busy || this.analysis.isBusy() ? 0 : this.idleTicks + 1;
+      if (this.idleTicks >= 2) {
+        this.idleTicks = 0;
+        const error = this.ai.activity.lastError;
+        if (error && this.nightRetries < 2) {
+          this.nightRetries++; this.runStarted = false;
+          this.nightWake.log(`Angehalten: ${error} Neuer Versuch (${this.nightRetries} von 2).`);
+        } else this.finishNight(error ? "Nach Fehler beendet" : "Alles ausgewertet");
+      }
     }
-    const awake = window !== null && sched.keepAwake && this.ai.busy;
+    this.updateAwake();
+  }
+  private updateAwake() {
+    const s = this.settings.localAI.schedule;
+    // Mit Wecken nie im Akkubetrieb wach halten: Der Rechner könnte zugeklappt in der Tasche stecken.
+    const awake = this.nightHold || (this.scheduledWindow !== null && s.keepAwake && this.ai.busy && !(s.wake.enabled && this.platform.onBattery?.()));
     if (awake !== this.awake) { this.awake = awake; this.platform.keepAwake?.(awake); }
   }
-  /** Beginn des Durchlaufs: erst (falls gewünscht) Speicher freimachen, dann auswerten. */
-  private startRun() {
-    if (this.preparing) return;
-    if (!this.settings.localAI.schedule.freeMemory.enabled) { this.beginRun(); return; }
-    this.preparing = true;
-    this.relief.prepare(this.settings.localAI).then((outcome) => {
-      this.preparing = false;
-      if (this.scheduledWindow !== null && !this.runStarted && outcome === "proceed") this.beginRun();
-    }).catch((e) => {
-      this.preparing = false;
-      this.logs.add("warn", `Speicher freimachen fehlgeschlagen: ${e?.message ?? e}`);
-      if (this.scheduledWindow !== null && !this.runStarted) this.beginRun();
+  /** Durchlauf einmal je Zeitraum abschließen. */
+  private finishNight(reason: string) {
+    if (this.nightFinished) return;
+    this.nightFinished = true;
+    const { refined, failed } = this.ai.runStats, error = this.ai.activity.lastError;
+    void this.relief.restore(this.settings.localAI, reason).catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`)).then(async () => {
+      if (error) this.nightWake.log(`Angehalten: ${error}`);
+      this.nightWake.log(`Ende: ${reason}. ${refined} Datei(en) ausgewertet, ${failed} fehlgeschlagen.`);
+      await this.releaseNight();
     });
   }
+
+  // ----- Nachtlauf: wecken und absichern -----
+  private holdForNight() {
+    if (this.platform.onBattery?.()) return;
+    this.nightHold = true; this.updateAwake();
+    if (this.settings.localAI.schedule.wake.lidStaysAwake) void this.nightWake.holdLid().catch((e) => this.logs.add("warn", `Deckel-Einstellung: ${e?.message ?? e}`));
+  }
+  private async releaseNight() {
+    this.nightHold = false; this.updateAwake();
+    await this.nightWake.releaseLid().catch((e) => this.logs.add("warn", `Deckel-Einstellung: ${e?.message ?? e}`));
+    if (this.quitWhenDone) this.platform.quit?.();
+  }
+  /** Start mit `--nightrun` (Aufgabenplanung). `launched`: Die App wurde eigens dafür gestartet, sonst lief sie schon. */
+  async nightRunTriggered(launched: boolean, now = new Date()) {
+    const sched = this.settings.localAI.schedule;
+    if (launched) this.quitWhenDone = true;
+    if (nightLaunchDecision(isActive(sched, now), nextStart(sched, now), now, sched.wake.leadMinutes) !== "quit") { if (!this.nightFinished || this.scheduledWindow === null) this.holdForNight(); return; }
+    if (!launched) return;
+    this.nightWake.log("Nachtlauf verpasst: Der Rechner ist erst nach dem Zeitraum aufgewacht, oder der Durchlauf ist ausgeschaltet.");
+    await this.releaseNight();
+  }
+  /** Netzteil abgezogen: nicht länger wach halten (zugeklappt in der Tasche droht Überhitzung). */
+  async nightOnBattery() {
+    if (!this.nightHold) return;
+    this.nightWake.log("Akkubetrieb: Der Rechner darf wieder schlafen.");
+    this.nightHold = false; this.updateAwake();
+    await this.nightWake.releaseLid().catch(() => {});
+  }
+  /** Weckzeit in Minuten nach Mitternacht, null = kein Wecken gewünscht. */
+  private nightWakeBegin(): number | null {
+    const s = this.settings.localAI.schedule;
+    return s.enabled && s.wake.enabled ? beginMinutes(s.startMinutes, s.wake.leadMinutes) : null;
+  }
+  private nightWakeQueue: Promise<unknown> = Promise.resolve();
+  private syncNightWake(): Promise<boolean> {
+    // Nacheinander, immer mit dem neuesten Stand (beim Tippen der Uhrzeit kommen mehrere Änderungen kurz hintereinander).
+    const run = this.nightWakeQueue.then(async () => {
+      const begin = this.nightWakeBegin();
+      const ok = await (begin === null ? this.nightWake.uninstall() : this.nightWake.install(begin));
+      if (!ok) this.logs.add("warn", "Aufgabe für den Nachtlauf ließ sich nicht ändern");
+      return ok;
+    }).catch((e) => { this.logs.add("warn", `Aufgabe für den Nachtlauf: ${e?.message ?? e}`); return false; });
+    this.nightWakeQueue = run;
+    return run;
+  }
+  /** Einstellungen › „Aktualisieren“: Aufgabe neu anlegen bzw. entfernen. */
+  async nightWakeApply() { return this.syncNightWake(); }
+  async nightWakeStatus(): Promise<{ supported: boolean; status: NightWakeStatus; lastRun: string[]; logPath: string }> {
+    await this.nightWakeQueue;
+    const s = this.settings.localAI.schedule;
+    return { supported: this.nightWake.supported, status: await this.nightWake.status(beginMinutes(s.startMinutes, s.wake.leadMinutes)), lastRun: lastNightRun(this.nightWake.lines()).slice(-8), logPath: this.nightWake.logFile };
+  }
+  /** KI-Server erreichbar machen und ein Modell finden, das lädt (null = Lauf nicht möglich). */
+  private async prepareNightModel(s: LocalAISettings): Promise<string | null> {
+    if (s.provider === "off") return null;
+    const log = (t: string) => this.nightWake.log(t);
+    if (!isConfigured(s)) { log("Lokale KI ist nicht fertig eingerichtet."); return null; }
+    const client = new LocalAIClient(s);
+    let st = await client.status();
+    if (!st.reachable && s.provider === "ollama" && isLoopbackURL(s.baseURL)) {
+      log("Ollama läuft nicht, wird gestartet.");
+      if (this.nightWake.startOllama()) for (let i = 0; i < 24 && !st.reachable; i++) { await new Promise((r) => setTimeout(r, 5000)); st = await client.status(); }
+    }
+    if (!st.reachable) { log("KI-Server nicht erreichbar. Nichts ausgewertet."); return null; }
+    const infos: Record<string, ModelInfo | null> = {};
+    for (const m of st.models) infos[m.name] = await client.modelInfo(m.name);
+    // Wie im Lauf selbst: Das Kontextfenster bestimmt mit, wie viel Speicher das Modell braucht.
+    const probing: LocalAISettings = s.schedule.thorough || s.schedule.deepAnalysis ? { ...s, preset: "thorough" } : s;
+    const r = await checkNightModel({ night: modelFor(s, "night"), day: s.model, installed: st.models, infos, ramGB: Math.round(os.totalmem() / 1024 ** 3) }, async (model) => {
+      try {
+        await new LocalAIClient({ ...probing, model }, undefined, 900_000).chat({ system: "Antworte knapp auf Deutsch.", prompt: "Antworte nur mit dem Wort: Bereit", maxTokens: 16 });
+        return null;
+      } catch (e: any) { return e instanceof LocalAIError ? e : new LocalAIError(e?.message ?? String(e)); }
+    });
+    r.notes.forEach(log);
+    if (r.model && !r.notes.length) log(`Modell „${r.model}“ bereit.`);
+    return r.model;
+  }
+  /** Beginn des Durchlaufs: erst (falls gewünscht) Speicher freimachen, dann prüfen, ob das Nachtmodell lädt, dann auswerten. */
+  private startRun() {
+    if (this.preparing) return;
+    this.preparing = true;
+    void this.prepareRun().catch((e) => this.logs.add("warn", `Nachtlauf vorbereiten: ${e?.message ?? e}`)).finally(() => { this.preparing = false; });
+  }
+  private async prepareRun() {
+    if (this.settings.localAI.schedule.freeMemory.enabled) {
+      const outcome = await this.relief.prepare(this.settings.localAI).catch((e) => { this.logs.add("warn", `Speicher freimachen fehlgeschlagen: ${e?.message ?? e}`); return "proceed"; });
+      if (outcome !== "proceed" || this.scheduledWindow === null) return;
+    }
+    const ai = this.settings.localAI, chosen = await this.prepareNightModel(ai);
+    if (this.scheduledWindow === null || this.runStarted || this.nightFinished) return;
+    if (chosen === null) {
+      // Nichts verwerfen, wenn gar kein Modell lädt: „alles neu“ bleibt für den nächsten Durchlauf vorgemerkt.
+      if (this.redoThisRun) { this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...this.settings.localAI.schedule, redoAllNext: true } } }); this.emit({ type: "settings", settings: this.settings }); this.saveSoon(); }
+      this.finishNight("Kein Modell verfügbar");
+      return;
+    }
+    this.ai.nightModelOverride = sameModel(chosen, modelFor(ai, "night")) ? null : chosen;
+    this.beginRun();
+  }
   private beginRun() {
-    this.runStarted = true;
+    this.runStarted = true; this.idleTicks = 0;
+    this.ai.clearErrors();
     if (this.redoThisRun) { this.redoThisRun = false; for (const id of this.linkedModuleIDs()) this.ai.redo(id); }
     else this.ai.scheduleAll(this.linkedModuleIDs());
   }
@@ -549,7 +691,7 @@ export class AppService implements Omit<Api, never> {
     try { return await this.ai.explain(moduleID, topicID); }
     catch (e: any) { this.logs.add("warn", `KI-Erklärung: ${e?.message ?? e}`); return null; }
   }
-  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[] }) {
+  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }) {
     return this.ai.generateCards(moduleID, opts, (done, total, file) => this.emit({ type: "aiCards", done, total, file }));
   }
   async aiCancelCards() { this.ai.cancelCards(); }
@@ -613,6 +755,16 @@ export class AppService implements Omit<Api, never> {
     if (!/^[\w-]+$/.test(a.moduleNodeID)) return;
     this.store.write(`Annotations/${a.moduleNodeID}.json`, a);
   }
+  /** Dateien im Modul umbenannt/verschoben: Ergänzungen, Lernstand und Kartenquellen hängen am Pfad und ziehen mit um. */
+  private renamePaths(moduleID: string, renames: Record<string, string>) {
+    const ann = this.store.read(`Annotations/${moduleID}.json`);
+    if (ann) this.store.write(`Annotations/${moduleID}.json`, renameAnnotationPaths(normalizeAnnotations(ann, moduleID), renames));
+    const progress = this.store.read<StudyProgress>(`Progress/${moduleID}.json`);
+    if (progress) this.store.write(`Progress/${moduleID}.json`, renameProgressPaths({ ...emptyProgress(moduleID), ...progress }, renames));
+    const cards = this.store.read("flashcards.json");
+    if (cards) { this.store.write("flashcards.json", renameCardPaths(normalizeStore(cards), moduleID, renames)); this.emit({ type: "cards" }); }
+    this.emit({ type: "renamed", moduleID, renames });
+  }
   /** Mitschrift-Dateien (Fotos, Scans, PDF) in den App-Ordner kopieren. Ohne `paths` öffnet sich die Dateiauswahl. */
   async importHandnotes(moduleID: string, pageIndex: number | null, markID?: string, paths?: string[]): Promise<Handnote[]> {
     if (!/^[\w-]+$/.test(moduleID)) return [];
@@ -633,6 +785,8 @@ export class AppService implements Omit<Api, never> {
     if (/^[\w-]+$/.test(moduleID) && /^[\w-]+\.\w+$/.test(fileName)) this.store.delete(`Handnotes/${moduleID}/${fileName}`);
   }
   async handnoteURL(moduleID: string, fileName: string) { return `unisheets-file://h/${encodeURIComponent(moduleID)}/${encodeURIComponent(fileName)}`; }
+  private knowledge!: KnowledgeStore;
+
   resolveHandnote(moduleID: string, fileName: string): string | null {
     if (!/^[\w-]+$/.test(moduleID) || !/^[\w-]+\.\w+$/.test(fileName)) return null;
     const f = this.store.file(`Handnotes/${moduleID}/${fileName}`);
@@ -642,7 +796,10 @@ export class AppService implements Omit<Api, never> {
   async getStudyGuide(moduleID: string) {
     const idx = this.analysis.loadIndex(moduleID), n = this.graph.get(moduleID);
     // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
-    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title, this.settings.showAIContent !== false) : null;
+    if (!idx || !n) return null;
+    const useAI = this.settings.showAIContent !== false;
+    const knowledge = useAI ? this.knowledge.read(moduleID) : null;
+    return { ...makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title, useAI), summary: knowledge ? parseModuleSummary(knowledge) : null };
   }
   async exportGuide(moduleID: string, kind: "guide" | "collection") {
     const g = await this.getStudyGuide(moduleID);

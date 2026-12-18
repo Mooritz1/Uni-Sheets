@@ -53,7 +53,7 @@ async function aiSource(job: Extract<ExtractionJob, { op: "aiSource" }>): Promis
   const texts = ex.pages.map(plainText);
   const pages = ex.pages.map((p, i) => ({ index: p.index, chars: texts[i].length, ocr: p.usedOCR || (job.type === "image"), imageArea: p.graphics?.imageArea, paths: p.graphics?.paths }));
   const tuning = job.tuning ?? presetTuning("balanced");
-  const batches = planBatches(fillSections(job.sections, texts), pages, { vision: job.vision, budget: budgetFor(tuning) });
+  const batches = planBatches(fillSections(job.sections, texts, budgetFor(tuning).charsPerSection), pages, { vision: job.vision, budget: budgetFor(tuning) });
   const images: Record<number, string> = {};
   if (job.vision) {
     const wanted = [...new Set(batches.flatMap((b) => b.imagePages))].sort((a, b) => a - b);

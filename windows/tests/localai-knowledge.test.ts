@@ -2,6 +2,8 @@
 // Spiegel: UniSheetsTests/ModuleKnowledgeTests.swift. Nur Beispieltexte, keine echten Kontext-Dateien.
 import { afterAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -9,11 +11,12 @@ import {
   keepBlock, knowledgeDigest, knowledgeRelPath, knowledgeSkeleton, nightSuggestion, noteLine, notesPrompt, parseImprovement, replacingKeep, scoreDepth,
   scoreRelevance, summaryIsReplaceable, tasksCurrent, SYSTEM_PROMPT, type AICard,
 } from "../src/core/localai";
-import { needsNightWork, preparedCardCount, unusedPrepared } from "../src/main/ai-service";
+import { AIService, needsNightWork, preparedCardCount, unusedPrepared } from "../src/main/ai-service";
 import { KnowledgeStore } from "../src/main/knowledge-store";
 import { ChatService } from "../src/main/chat-service";
 import { JSONStore } from "../src/main/store";
-import type { BubbleNode, DocumentNotes, IndexedDocument, ModuleIndex } from "../src/core/types";
+import { defaultSettings, type BubbleNode, type DocumentNotes, type IndexedDocument, type ModuleIndex } from "../src/core/types";
+import { makePDF } from "./helpers";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "us-know-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -182,6 +185,30 @@ describe("Nachtlauf", () => {
     expect(unusedPrepared(doc("VL2.pdf"), [])).toBeNull();
     expect(preparedCardCount(doc("a.pdf", { pages: 2 }))).toBe(6);
     expect(preparedCardCount(doc("b.pdf", { pages: 200 }))).toBe(40);
+  });
+
+  it("„Vorbereitete ansehen“ fragt das Modell nicht, Anhalten behält das schon Gefundene", async () => {
+    const card = (front: string): AICard => ({ type: "basic", front, back: "Antwort", tags: [], pageIndex: 0 });
+    let chats = 0; let onChat = () => {};
+    const server = http.createServer((req, res) => {
+      if (req.url === "/api/chat") { chats++; onChat(); return; } // antwortet nie: Das Modell rechnet noch
+      res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ models: [], capabilities: ["completion"] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    fs.writeFileSync(path.join(tmp, "VL2.pdf"), makePDF([[{ text: "Ohmsches Gesetz", size: 28 }, { text: "Die Spannung ist proportional zum Strom.", size: 16 }]]));
+    const index = { documents: [doc("VL1.pdf", { notes: { ...baseNotes(), aiCards: [card("Was ist ein Regelkreis?"), card("Was ist Stabilität?")] } }), doc("VL2.pdf", { pages: 1 })] } as unknown as ModuleIndex;
+    const localAI = { ...defaultSettings().localAI, provider: "ollama" as const, baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, model: "test" };
+    const ai = new AIService({ settings: () => localAI, resolveModule: () => ({ dir: tmp, name: "Regelungstechnik" }), loadIndex: () => index, saveIndex: () => {},
+      emitIndex: () => {}, emitActivity: () => {}, analysisBusy: () => false, currentModule: () => null, log: () => {} });
+    try {
+      const prepared = await ai.generateCards("m", { onlyPrepared: true, existingFronts: ["Was ist Stabilität?"] }, () => {});
+      expect(prepared.cards.map((c) => c.front)).toEqual(["Was ist ein Regelkreis?"]);
+      expect(chats).toBe(0);
+      onChat = () => ai.cancelCards();
+      const stopped = await ai.generateCards("m", {}, () => {});
+      expect(chats).toBe(1);
+      expect(stopped).toMatchObject({ cards: [{ front: "Was ist ein Regelkreis?" }, { front: "Was ist Stabilität?" }], errors: [] });
+    } finally { server.closeAllConnections(); server.close(); }
   });
 
   it("Tiefe Prompts verlangen mehr und lassen Organisatorisches weg", () => {

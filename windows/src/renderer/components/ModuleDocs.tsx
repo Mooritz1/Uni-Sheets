@@ -9,6 +9,7 @@ import { applyAnnotations, countIn, docOf, newID, nowISO, topicKey, topicRange, 
 import type { AnnotationsHandle } from "../lib/useAnnotations";
 import { HandnotePanel } from "./HandnotePanel";
 import { ViewerToolbar } from "./ViewerToolbar";
+import { FIT_KEY, parseFit, type FitMode } from "../lib/pdffit";
 import { confirmDialog, promptText, showMenu } from "../ui";
 
 /** Umschalter „KI-Fassung | Original“ (global, Einstellung `showAIContent`). Spiegel: `AIContentSwitch` (macOS). */
@@ -48,6 +49,7 @@ export function KeyPointCard({ moduleID, doc, topic, onJump }: { moduleID: strin
         {useAI && !!notes?.aiExamFocus?.length && <><div className="sectionhead">Klausur-Schwerpunkte</div>{notes.aiExamFocus.map((f, i) => <div className="kp" key={i}><span>★</span><span>{f}</span></div>)}</>}
         {!!points.length && <><div className="sectionhead">{useAI ? "Stichpunkte" : "Wichtige Punkte"}</div>{points.slice(0, useAI ? 14 : 8).map((p) => <div className="kp" key={p.id}><span>•</span><span>{p.text}</span><button className="jump" onClick={() => onJump(p.pageIndex)}>S. {p.pageIndex + 1}</button></div>)}</>}
         {useAI && !!notes?.aiTerms?.length && <><div className="sectionhead">Begriffe</div>{notes.aiTerms.slice(0, 12).map((d, i) => <div className="def" key={i}><b>{d.term}</b>: {d.explanation} <button className="jump" onClick={() => onJump(d.pageIndex)}>S. {d.pageIndex + 1}</button></div>)}</>}
+        {useAI && !!notes?.aiFormulas?.length && <><div className="sectionhead">Formeln</div>{notes.aiFormulas.map((f) => <div key={f.id} style={{ margin: "6px 0" }}>{f.label && <b>{f.label}: </b>}<span className="formula">{f.expression}</span> <button className="jump" onClick={() => onJump(f.pageIndex)}>S. {f.pageIndex + 1}</button>{!!f.symbols.length && <div className="small muted">{f.symbols.join(" · ")}</div>}</div>)}</>}
         {!!doc.keywords.length && <><div className="sectionhead">Schlüsselbegriffe</div><div className="chips">{doc.keywords.map((k) => <span key={k} className="chip">{k}</span>)}</div></>}
       </div>
     );
@@ -94,6 +96,8 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocu
   const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState<MarkColor>("yellow");
   const [zoom, setZoom] = useState(1);
+  const [fit, setFitState] = useState<FitMode>(() => parseFit(localStorage.getItem(FIT_KEY)));
+  const setFit = (f: FitMode) => { setFitState(f); setZoom(1); try { localStorage.setItem(FIT_KEY, f); } catch { /* egal */ } };
   const [page, setPage] = useState(0);
   const [pageCount, setPageCount] = useState(0);
   const [handID, setHandID] = useState<string | null>(null);
@@ -451,7 +455,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocu
           <button className={`btn small ${showCard ? "primary" : ""}`} onClick={() => setShowCard((v) => !v)} title="Strg+K">Stichpunkte</button>
         </div>
         {doc && isPdf && (
-          <ViewerToolbar tool={tool} setTool={setTool} color={color} setColor={setColor} zoom={zoom} setZoom={(z) => setZoom(clampZoom(z))}
+          <ViewerToolbar tool={tool} setTool={setTool} color={color} setColor={setColor} zoom={zoom} setZoom={(z) => setZoom(clampZoom(z))} fit={fit} setFit={setFit}
             page={page} pageCount={pageCount || doc.pageCount} goto={(p) => { pendingJump.current = p; setJump({ page: p, token: Date.now() }); }}
             bookmarked={dAnn.bookmarks.some((b) => b.pageIndex === page)} onBookmark={() => toggleBookmark(page)}
             onHandnote={() => void addHandnotes(page)} canUndo={ann.canUndo} onUndo={() => ann.undo()} />
@@ -460,7 +464,7 @@ export function ModuleDocs({ moduleID, index: rawIndex, annotations, nav, onFocu
           <div style={{ flex: 1, minWidth: 0 }}>
             {doc && isPdf && (
               <ViewerPdf moduleID={moduleID} rel={doc.relativePath} jump={jump} onPage={onPage} onPageCount={setPageCount}
-                zoom={zoom} onZoom={(z) => setZoom(clampZoom(z))} tool={tool} color={color} annotations={dAnn}
+                zoom={zoom} onZoom={(z) => setZoom(clampZoom(z))} fit={fit} tool={tool} color={color} annotations={dAnn}
                 onAddMark={(m) => ann.change(doc.relativePath, (x) => ({ ...x, marks: [...x.marks, m] }))}
                 onRemoveMark={(id) => ann.change(doc.relativePath, (x) => ({ ...x, marks: x.marks.filter((m) => m.id !== id), handnotes: x.handnotes.map((h) => (h.markID === id ? { ...h, markID: undefined } : h)) }))}
                 onSaveComment={saveComment}

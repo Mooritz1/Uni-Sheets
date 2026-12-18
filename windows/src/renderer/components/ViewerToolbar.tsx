@@ -1,5 +1,6 @@
 import { COLOR_HEX, COLOR_LABEL, HIGHLIGHT_COLORS, PEN_COLORS, type MarkColor } from "../../core/annotations";
 import { clampZoom, type Tool } from "./PdfViewer";
+import type { FitMode } from "../lib/pdffit";
 
 const TOOLS: { id: Tool; label: string; icon: string; hint: string }[] = [
   { id: "select", label: "Auswahl", icon: "↖", hint: "Text auswählen und kopieren (Esc)" },
@@ -13,6 +14,7 @@ export interface ToolbarProps {
   tool: Tool; setTool: (t: Tool) => void;
   color: MarkColor; setColor: (c: MarkColor) => void;
   zoom: number; setZoom: (z: number) => void;
+  fit: FitMode; setFit: (f: FitMode) => void;
   page: number; pageCount: number; goto: (page: number) => void;
   bookmarked: boolean; onBookmark: () => void;
   onHandnote: () => void;
@@ -30,9 +32,13 @@ export function ViewerToolbar(p: ToolbarProps) {
         <span className="pageno">{p.pageCount ? `${p.page + 1} / ${p.pageCount}` : "–"}</span>
         <button className="tbtn" disabled={p.disabled || p.page >= p.pageCount - 1} onClick={() => p.goto(p.page + 1)} title="Nächste Seite (→)">›</button>
       </div>
+      <div className="grp" role="group" aria-label="Seitenansicht">
+        <button className={`tbtn ${p.fit === "width" ? "on" : ""}`} disabled={p.disabled} onClick={() => p.setFit("width")} aria-pressed={p.fit === "width"} title="Füllen: Die Seitenbreite füllt den Rahmen, nach unten scrollen">Füllen</button>
+        <button className={`tbtn ${p.fit === "page" ? "on" : ""}`} disabled={p.disabled} onClick={() => p.setFit("page")} aria-pressed={p.fit === "page"} title="Ganze Seite: Immer eine Seite vollständig sichtbar, mit ←/→ blättern">Ganze Seite</button>
+      </div>
       <div className="grp">
         <button className="tbtn" disabled={p.disabled} onClick={() => p.setZoom(clampZoom(p.zoom / 1.15))} title="Verkleinern (Strg −)">−</button>
-        <button className="tbtn" disabled={p.disabled} onClick={() => p.setZoom(1)} title="Auf Seitenbreite (Strg 0)" style={{ minWidth: 52 }}>{Math.round(p.zoom * 100)} %</button>
+        <button className="tbtn" disabled={p.disabled} onClick={() => p.setZoom(1)} title={p.fit === "page" ? "Ganze Seite einpassen (Strg 0)" : "Auf Seitenbreite (Strg 0)"} style={{ minWidth: 52 }}>{Math.round(p.zoom * 100)} %</button>
         <button className="tbtn" disabled={p.disabled} onClick={() => p.setZoom(clampZoom(p.zoom * 1.15))} title="Vergrößern (Strg +)">+</button>
       </div>
       <div className="grp">

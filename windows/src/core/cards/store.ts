@@ -199,3 +199,11 @@ export function stats(s: FlashStore, deckID: string | null, now: number, tzMin: 
     retention: recent.length ? recent.filter((l) => l.rating > 1).length / recent.length : null, streak, dueForecast: forecast,
     last30: Array.from({ length: 30 }, (_, i) => ({ day: String(29 - i), count: perDay.get(29 - i) ?? 0 })) };
 }
+
+/** Quellenpfade der Karten nachziehen, wenn Dateien im Modul umbenannt oder verschoben wurden. Spiegel: `FlashStore.renamePaths`. */
+export function renameCardPaths(s: FlashStore, moduleID: string, renames: Record<string, string>): FlashStore {
+  return { ...s, cards: s.cards.map((c) => {
+    const next = c.source?.moduleID?.toLowerCase() === moduleID.toLowerCase() && c.source.documentPath ? renames[c.source.documentPath] : undefined;
+    return next ? { ...c, source: { ...c.source, documentPath: next } } : c;
+  }) };
+}

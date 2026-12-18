@@ -405,3 +405,13 @@ extension FlashStore {
         return s
     }
 }
+
+extension FlashStore {
+    /// Quellenpfade der Karten nachziehen, wenn Dateien im Modul umbenannt oder verschoben wurden (alt → neu).
+    /// Spiegel: `renameCardPaths` in `windows/src/core/cards/store.ts`.
+    mutating func renamePaths(_ renames: [String: String], moduleID: String) {
+        for i in cards.indices where cards[i].source?.moduleID?.lowercased() == moduleID.lowercased() {
+            if let old = cards[i].source?.documentPath, let new = renames[old] { cards[i].source?.documentPath = new }
+        }
+    }
+}

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildChatPassages, chatSnippets, chatTerms, chatTitleFrom, citedNumbers, contextMatches, defaultLocalAI, forRole, mergeChatContext, missingChatContext,
-  normalizeLocalAI, recommendModels, scoreAnswer, scoreCards, scoreHonesty, selectChatSnippets, benchmarkQuality, type ChatSnippet, type ModuleChatFile,
+  normalizeLocalAI, recommendModels, scoreAnswer, scoreCards, scoreHonesty, selectChatSnippets, splitPassage, wasTruncated, benchmarkQuality, type ChatSnippet, type ModuleChatFile,
 } from "../src/core/localai";
 import { AnalysisService } from "../src/main/analysis-service";
 import { ChatService } from "../src/main/chat-service";
@@ -44,9 +44,14 @@ describe("Modul-Chat: Stellen finden", () => {
   });
   it("Kontext bauen, vergleichen, zusammenführen; ohne Kontext helfen Themen aus dem Index", () => {
     const passages = buildChatPassages([{ index: 0, text: "Titel" }, { index: 1, text: "Zeile  eins\n\n  Zeile zwei mit Inhalt" }, { index: 2, text: "x".repeat(5000) }]);
-    expect(passages.map((p) => p.page)).toEqual([1, 2]);
+    expect(passages.map((p) => p.page)).toEqual([1, 2, 2, 2, 2]);
     expect(passages[0].text).toBe("Zeile eins\nZeile zwei mit Inhalt");
-    expect(passages[1].text).toHaveLength(1400);
+    expect(passages.slice(1).map((p) => p.text.length)).toEqual([1400, 1400, 1400, 800]);
+    // Getrennt wird an der Zeilengrenze, nichts geht verloren; alte, abgeschnittene Kontexte werden neu gelesen.
+    const lines = Array.from({ length: 200 }, (_, i) => `Zeile ${i + 1} mit Inhalt`).join("\n");
+    expect(splitPassage(lines).join("\n")).toBe(lines);
+    expect(wasTruncated({ size: 1, modifiedAt: 1, passages })).toBe(true);
+    expect(wasTruncated({ size: 1, modifiedAt: 1, passages, complete: true })).toBe(false);
     const c = { size: 100, modifiedAt: 1_760_000_000_000, passages };
     expect(contextMatches(c, { size: 100, modifiedAt: 1_760_000_000_400 })).toBe(true);
     expect(contextMatches(c, { size: 101, modifiedAt: 1_760_000_000_000 })).toBe(false);

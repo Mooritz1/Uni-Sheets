@@ -67,6 +67,15 @@ struct ExamDateTests {
                                              source: .extractedFromPDF, referenceDate: reference) == nil)
     }
 
+    @Test func pastExamsAreNotTakenOver() {
+        #expect(extractor.confidentCandidate(in: ["Klausur Alternative Kraftstoffe 05.02.2025, 10:00 Uhr"], moduleName: "Alternative Kraftstoffe",
+                                             source: .extractedFromPDF, referenceDate: reference) == nil)
+    }
+
+    @Test func testHostNeverUsesRealUserData() {
+        #expect(AppSupportPaths.standard.base.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+    }
+
     @Test func invalidDatesAreIgnored() {
         #expect(extractor.findDates(in: "Klausur am 31.02.2027", referenceDate: reference).isEmpty)
         #expect(extractor.findDates(in: "Version 3.14 vom Server", referenceDate: reference).isEmpty)

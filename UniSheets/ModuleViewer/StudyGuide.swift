@@ -130,7 +130,9 @@ struct StudyGuide: Sendable {
     // MARK: Aufbau
 
     /// `useAI`: KI-Fassung (Überblick, Stichpunkte, Begriffe der lokalen KI) verwenden, falls vorhanden.
-    static func make(from index: ModuleIndex, moduleName: String, useAI: Bool = true) -> StudyGuide {
+    static func make(from rawIndex: ModuleIndex, moduleName: String, useAI: Bool = true) -> StudyGuide {
+        var index = rawIndex
+        if useAI { index.documents = rawIndex.documents.map(\.withoutRawFindings) }
         let sections = ModuleOutline.sections(for: index)
         let byID = Dictionary(index.documents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         func ref(_ d: IndexedDocument) -> DocumentRef {
@@ -160,7 +162,7 @@ struct StudyGuide: Sendable {
         var formulas: [FormulaItem] = []
         var seenFormulas = Set<String>()
         for d in orderedDocs {
-            for f in d.notes?.formulas ?? [] where seenFormulas.insert(FormulaExtractor.normalizedKey(f.expression)).inserted {
+            for f in DocumentNotes.mergedFormulas(ai: useAI ? d.notes?.aiFormulas : nil, base: d.notes?.formulas ?? []) where seenFormulas.insert(FormulaExtractor.normalizedKey(f.expression)).inserted {
                 formulas.append(FormulaItem(formula: f, document: ref(d), chapterTitle: chapterOf[d.id] ?? ""))
             }
         }
@@ -184,7 +186,8 @@ struct StudyGuide: Sendable {
         }
 
         let hints = orderedDocs.flatMap { d in (d.notes?.examHints ?? []).map { Hint(point: $0, document: ref(d)) } }
-        let focus = focusTopics(orderedDocs, hints: hints.map(\.point.text))
+        let aiFocus = useAI ? orderedDocs.flatMap { $0.notes?.aiRefinedAt == nil ? [] : $0.notes?.aiExamFocus ?? [] } : []
+        let focus = focusTopics(orderedDocs, hints: hints.map(\.point.text) + aiFocus, useAI: useAI)
         let practice = practiceSheets(orderedDocs, chapterOf: chapterOf, ref: ref)
         let flashcards = makeFlashcards(glossary: glossary, formulas: formulas)
 
@@ -202,7 +205,32 @@ struct StudyGuide: Sendable {
 
     /// Begriffe, die in mehreren Unterlagen vorkommen – besonders in Übungen und Altklausuren –
     /// oder ausdrücklich als klausurrelevant markiert sind.
-    static func focusTopics(_ documents: [IndexedDocument], hints: [String], limit: Int = 12) -> [FocusTopic] {
+    static func focusTopics(_ documents: [IndexedDocument], hints: [String], limit: Int = 12, useAI: Bool = false) -> [FocusTopic] {
+        // Hat die KI Begriffe bestimmt, zählen nur diese (Fachbegriffe statt Einzelwörter wie „Elektrische“ oder „Back“).
+        func words(_ s: String) -> String {
+            ModuleOutline.normalize(s).split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+        }
+        var vocabulary: [(words: String, term: String)] = []
+        if useAI {
+            var known = Set<String>()
+            for t in documents.flatMap({ $0.notes?.aiRefinedAt == nil ? [] : $0.notes?.aiTerms ?? [] }) {
+                let key = ModuleOutline.normalize(t.term)
+                guard key.count >= 3, !TermNoise.isNoiseTerm(t.term), known.insert(key).inserted else { continue }
+                vocabulary.append((words(t.term), t.term))
+            }
+        }
+        func aiTerms(in d: IndexedDocument) -> [(String, Double)] {
+            var parts = d.keywords
+            if let n = d.notes {
+                parts.append(n.aiOverview ?? "")
+                parts += (n.aiKeyPoints ?? []).map(\.text)
+                parts += (n.aiTerms ?? []).flatMap { [$0.term, $0.explanation] }
+                parts += n.aiExamFocus ?? []
+                parts += n.tasks.flatMap { [$0.title] + $0.keywords }
+            }
+            let text = " " + words(parts.joined(separator: " ")) + " "
+            return vocabulary.filter { text.contains(" \($0.words) ") }.map { ($0.term, 1) }
+        }
         struct Acc { var surface: String; var score = 0.0; var lecture = 0; var practice = 0; var exam = 0; var docs: [UUID] = [] }
         var acc: [String: Acc] = [:]
         for d in documents {
@@ -214,9 +242,14 @@ struct StudyGuide: Sendable {
             default: 1
             }
             guard weight > 0 else { continue }
-            var terms: [(String, Double)] = d.keywords.enumerated().map { ($0.element, 1 / Double($0.offset + 1).squareRoot()) }
-            terms += (d.notes?.definitions ?? []).map { ($0.term, 0.6) }
-            terms += (d.notes?.tasks ?? []).flatMap(\.keywords).map { ($0, 0.5) }
+            var terms: [(String, Double)]
+            if vocabulary.isEmpty {
+                terms = d.keywords.enumerated().map { ($0.element, 1 / Double($0.offset + 1).squareRoot()) }
+                terms += (d.notes?.definitions ?? []).map { ($0.term, 0.6) }
+                terms += (d.notes?.tasks ?? []).flatMap(\.keywords).map { ($0, 0.5) }
+            } else {
+                terms = aiTerms(in: d)
+            }
             terms.removeAll { TermNoise.isNoiseTerm($0.0) }
             var seen = Set<String>()
             for (term, w) in terms {

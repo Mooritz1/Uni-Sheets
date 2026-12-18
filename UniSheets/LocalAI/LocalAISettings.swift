@@ -128,6 +128,13 @@ struct LocalAISettings: Codable, Sendable, Equatable {
         return copy
     }
 
+    /// Einstellungen für den Nachtlauf; `override` ersetzt das Nachtmodell nur für diesen Lauf.
+    func nightRun(override: String?) -> LocalAISettings {
+        var copy = forRole(.night)
+        if let override { copy.model = override }
+        return copy
+    }
+
     /// Werte, die tatsächlich verwendet werden.
     var tuning: AITuning {
         preset == .custom

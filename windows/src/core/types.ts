@@ -87,6 +87,12 @@ export interface DocumentNotes {
   /** Nachtlauf: vorbereitete ausführliche Lernkarten (noch in keinem Stapel) und das Modell dazu. */
   aiCards?: AICard[];
   aiCardsModel?: string;
+  /** KI-Formeln (gleiches Format wie `formulas`); werden bevorzugt angezeigt, siehe `mergedFormulas`. */
+  aiFormulas?: FormulaEntry[];
+  /** Inhalts-Hash (`IndexedDocument.contentHash`), auf dem die KI-Felder beruhen. `aiDepth === "deep"` und gleicher Hash = fertig. */
+  aiSourceHash?: string;
+  /** Anmerkungen, die die KI schon kennt: je Eintrag „Seite:Kurz-Hash“ (siehe `annotationKeys`). */
+  aiAnnotationKeys?: string[];
 }
 
 export interface IndexedDocument {
@@ -106,6 +112,8 @@ export interface IndexedDocument {
   sequenceNumber?: number | null;
   notes?: DocumentNotes;
   failed?: string;
+  /** SHA-256 der Dateibytes (hex, klein). Fehlt bei älteren Indizes; wird beim nächsten Lauf einmalig nachgerechnet. */
+  contentHash?: string;
 }
 
 export interface LectureGroup {

@@ -1,9 +1,11 @@
 // Prompts, JSON-Schemas und Antwort-Auswertung für die lokale KI (Spiegel: UniSheets/LocalAI/LocalAIPrompts.swift).
 // Alles rein funktional und getestet; die Aufrufe selbst macht der Main-Prozess (`main/ai-service.ts`).
-import type { DefinitionEntry, DocumentKind, KeyPoint } from "../types";
+import type { DefinitionEntry, DocumentKind, FormulaEntry, KeyPoint } from "../types";
 import { AI_FORMAT, type ImportedCard } from "../cards/cardio";
 import { clozeNumbers } from "../cards/cloze";
 import { parseTags } from "../cards/store";
+import { today } from "./knowledge";
+import { ANNOTATION_RULE } from "./annotation-hints";
 
 export const SYSTEM_PROMPT = `Du bist ein sorgfältiger Tutor an einer Hochschule und erstellst Lernmaterial für Studierende zur Klausurvorbereitung.
 Regeln:
@@ -11,7 +13,8 @@ Regeln:
 - Nutze ausschließlich die gelieferten Unterlagen (Text und Seitenbilder). Erfinde keine Fakten, Zahlen oder Formeln.
 - Formeln in Klartext, z. B. U = R · I oder F = m · a.
 - Keine Verweise wie „siehe Abbildung“, „Folie 12“ oder „im Skript“. Kein Markdown.
-- Lass Überflüssiges weg: Organisatorisches (Termine, Räume, Sprechstunden, Anmeldung, Literaturlisten, Kontakt, Impressum), Agenda- und Gliederungsfolien, Lernziel-Listen ohne Inhalt, Folientitel ohne Inhalt und bloße Wiederholungen. Hat ein Abschnitt keinen Lernstoff, lass "summary" und "keyPoints" leer.
+- Nur Belegtes: Jede Aussage muss in den Unterlagen stehen. Bist du unsicher, lass sie weg. Lieber wenige gute Punkte als viele schwache.
+- Lass Überflüssiges weg: Organisatorisches (vergangene Termine und Fristen, Räume, Sprechstunden, Anmeldung, Kontakt, Impressum), Bildunterschriften, Bild- und Quellenangaben, Copyright-Hinweise, Fußzeilen, Logos, Literaturlisten, Inhaltsverzeichnisse, Agenda- und Gliederungsfolien, Wiederholungsfolien, Lernziel-Listen und Folientitel ohne Inhalt. Hat ein Abschnitt keinen Lernstoff, lass "summary" und "keyPoints" leer.
 - Antworte ausschließlich mit JSON im verlangten Format.`;
 
 export const KIND_LABELS: Record<DocumentKind, string> = {
@@ -19,7 +22,9 @@ export const KIND_LABELS: Record<DocumentKind, string> = {
 };
 
 /** Ein Abschnitt einer Unterlage (meist ein Thema mit Seitenbereich). Seiten 0-basiert. */
-export interface AISection { title: string; firstPage: number; lastPage: number; text: string; topicID?: string }
+export interface AISection { title: string; firstPage: number; lastPage: number; text: string; topicID?: string;
+  /** Markierungen und Kommentare des Nutzers auf diesen Seiten (`attachHints`). */
+  hints?: string }
 
 /** Ein Aufruf an das Modell: Abschnitte plus optionale Seitenbilder. */
 export interface AIBatch { sections: AISection[]; imagePages: number[] }
@@ -101,15 +106,18 @@ export const NOTES_SCHEMA = {
     terms: { type: "array", items: { type: "object", properties: {
       term: { type: "string" }, explanation: { type: "string" }, page: { type: "integer" },
     }, required: ["term", "explanation"] } },
+    formulas: { type: "array", items: { type: "object", properties: {
+      expression: { type: "string" }, label: { type: "string" }, symbols: { type: "array", items: { type: "string" } }, page: { type: "integer" },
+    }, required: ["expression", "label", "symbols", "page"] } },
   },
-  required: ["sections", "terms"],
+  required: ["sections", "terms", "formulas"],
 };
 
 /** Notizen samt Überblick in einem Aufruf (Unterlagen, die in einen Aufruf passen: spart eine Anfrage). */
 export const NOTES_OVERVIEW_SCHEMA = {
   ...NOTES_SCHEMA,
   properties: { ...NOTES_SCHEMA.properties, overview: { type: "string" }, examFocus: { type: "array", items: { type: "string" } } },
-  required: ["sections", "terms", "overview", "examFocus"],
+  required: ["sections", "terms", "formulas", "overview", "examFocus"],
 };
 
 /** Auswertungstiefe: `deep` im Nachtlauf (ausführlicher, weiterhin nur Lernstoff). Spiegel: `LocalAIPrompts.Depth`. */
@@ -123,22 +131,53 @@ Und "examFocus": 3 bis 6 kurze Punkte (je höchstens 140 Zeichen), was in einer 
 
 const SECTION_TASK = `- "summary": 2 bis 4 Sätze. Kernaussage, wichtige Zusammenhänge und – falls vorhanden – die wichtigste Formel samt Bedeutung.
 - "keyPoints": 3 bis 6 prüfungsrelevante Stichpunkte, je höchstens 160 Zeichen, ohne Aufzählungszeichen.
-Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe.`;
+Außerdem "terms": die wichtigsten Fachbegriffe dieses Teils mit Erklärung in 1 bis 2 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 8, nur echte Fachbegriffe, deren Erklärung in den Unterlagen steht; im Zweifel weglassen.
+Außerdem "formulas": die Formeln dieses Teils ("expression" genau wie in den Unterlagen, "label" kurze Bezeichnung, "symbols" je Größe „Zeichen: Bedeutung [Einheit]“, "page"). Keine Zahlenbeispiele; ohne Formeln leer.`;
 
 /** Nachtlauf: gründlicher und ausführlicher, aber weiterhin nur Lernstoff. */
 const DEEP_SECTION_TASK = `- "summary": 3 bis 6 Sätze. Kernaussage, Begründung oder Herleitung, Zusammenhang mit den anderen Abschnitten und – falls vorhanden – die wichtigsten Formeln mit Bedeutung und Einheit jeder Größe.
 - "keyPoints": 4 bis 8 prüfungsrelevante Stichpunkte, je höchstens 220 Zeichen, ohne Aufzählungszeichen: Definitionen, Bedingungen, Vorgehen, typische Fehler, Grenzfälle.
-Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, keine Allgemeinwörter.`;
+Außerdem "terms": alle wichtigen Fachbegriffe dieses Teils mit Erklärung in 1 bis 3 Sätzen und der Seite ("page", wie oben gezählt). Höchstens 12, nur echte Fachbegriffe, deren Erklärung in den Unterlagen steht, keine Allgemeinwörter; im Zweifel weglassen.
+Außerdem "formulas": die Formeln dieses Teils ("expression" genau wie in den Unterlagen, "label" kurze Bezeichnung, "symbols" je Größe „Zeichen: Bedeutung [Einheit]“, "page"). Keine Zahlenbeispiele; ohne Formeln leer.`;
 
-export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean; depth?: Depth }): string {
-  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
+/** Damit das Modell vergangene Termine erkennt. */
+const todayLine = (day = today()) =>
+  `Heute ist der ${day} (JJJJ-MM-TT). Termine und Fristen davor sind vorbei und gehören nicht ins Ergebnis; künftige Klausur- und Abgabetermine dürfen in den Notizen stehen.`;
+
+/** Text eines Abschnitts samt Hinweisen des Nutzers. */
+const body = (s: AISection) => (s.text || "(kein Text – siehe Seitenbild)") + (s.hints ? `\nHinweise des Nutzers:\n${s.hints}` : "");
+const pagesOf = (s: AISection) => `Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""}`;
+const hintRule = (b: AIBatch) => (b.sections.some((s) => s.hints) ? ANNOTATION_RULE + "\n" : "");
+
+export function notesPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; part: number; parts: number; withOverview?: boolean; depth?: Depth; today?: string }): string {
+  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (${pagesOf(s)})\n${body(s)}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge). ${FIGURE_NOTE}\n` : "";
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"})${o.parts > 1 ? `, Teil ${o.part} von ${o.parts}` : ""}.
+${todayLine(o.today)}
 ${imgs}
-Aufgabe für jeden Abschnitt [n]:
+Aufgabe für jeden Abschnitt [n] mit Lernstoff:
 ${o.depth === "deep" ? DEEP_SECTION_TASK : SECTION_TASK}
-${o.withOverview ? overviewTask(o.depth) + "\n" : ""}
-Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}]${o.withOverview ? `,"overview":"…","examFocus":["…"]` : ""}}
+${o.withOverview ? overviewTask(o.depth) + "\n" : ""}${hintRule(o.batch)}
+Format: {"sections":[{"n":1,"summary":"…","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}],"formulas":[{"expression":"…","label":"…","symbols":["…"],"page":3}]${o.withOverview ? `,"overview":"…","examFocus":["…"]` : ""}}
+
+Abschnitte:
+${secs}`;
+}
+
+/** Neue Markierungen/Kommentare in einer schon ausgewerteten Datei: nur ergänzen, was dazu noch fehlt. Antwort wie `NOTES_SCHEMA`. */
+export function supplementPrompt(o: { documentTitle: string; kind: DocumentKind; batch: AIBatch; existing: string[] }): string {
+  const secs = o.batch.sections.map((s, i) => `[${i + 1}] ${s.title} (${pagesOf(s)})\n${body(s)}`).join("\n\n");
+  const imgs = o.batch.imagePages.length ? `\nBeigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")} (in dieser Reihenfolge).\n` : "";
+  const known = o.existing.length ? `\nDas steht schon in den Notizen (nicht wiederholen):\n${o.existing.slice(0, 40).map((k) => `- ${k}`).join("\n")}\n` : "";
+  return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"}). Sie ist schon ausgewertet; neu sind Hinweise des Nutzers.
+${imgs}
+Ergänze je Abschnitt [n] nur, was zu den Hinweisen des Nutzers noch fehlt:
+- "keyPoints": höchstens 3 Stichpunkte, je höchstens 220 Zeichen: Kernaussage der markierten Stelle oder Antwort auf die Frage im Kommentar. Fehlt nichts, leer lassen.
+- "summary": immer leer ("").
+Außerdem "terms": Fachbegriffe aus den markierten Stellen mit Erklärung in 1 bis 2 Sätzen und Seite ("page"), sonst leer.
+${ANNOTATION_RULE}
+${known}
+Format: {"sections":[{"n":1,"summary":"","keyPoints":["…"]}],"terms":[{"term":"…","explanation":"…","page":3}],"formulas":[]}
 
 Abschnitte:
 ${secs}`;
@@ -150,9 +189,10 @@ export const OVERVIEW_SCHEMA = {
   required: ["overview", "examFocus"],
 };
 
-export function overviewPrompt(o: { documentTitle: string; kind: DocumentKind; summaries: { title: string; summary: string }[]; depth?: Depth }): string {
+export function overviewPrompt(o: { documentTitle: string; kind: DocumentKind; summaries: { title: string; summary: string }[]; depth?: Depth; today?: string }): string {
   const list = o.summaries.map((s) => `- ${s.title}: ${s.summary}`).join("\n").slice(0, o.depth === "deep" ? 16000 : 9000);
   return `Unterlage: „${o.documentTitle}“ (${KIND_LABELS[o.kind] ?? "Unterlage"}).
+${todayLine(o.today)}
 ${overviewTask(o.depth).replace('Außerdem "overview"', 'Schreibe "overview"')}
 
 Format: {"overview":"…","examFocus":["…"]}
@@ -173,9 +213,10 @@ export const IMAGE_SCHEMA = {
   required: ["title", "overview", "keyPoints", "terms"],
 };
 
-export function imagePrompt(o: { fileTitle: string; ocrText: string }): string {
+export function imagePrompt(o: { fileTitle: string; ocrText: string; hints?: string; today?: string }): string {
   return `Das Bild „${o.fileTitle}“ stammt aus Uni-Unterlagen (z. B. Foto eines Tafelbilds, Screenshot, Scan, Diagramm).
-${o.ocrText.trim() ? `Automatisch erkannter Text (kann Fehler enthalten):\n${o.ocrText.trim().slice(0, 3000)}\n` : ""}
+${todayLine(o.today)}
+${o.ocrText.trim() ? `Automatisch erkannter Text (kann Fehler enthalten):\n${o.ocrText.trim().slice(0, 3000)}\n` : ""}${o.hints ? `${ANNOTATION_RULE}\nHinweise des Nutzers:\n${o.hints}\n` : ""}
 Erstelle:
 - "title": kurzer, aussagekräftiger Titel (höchstens 60 Zeichen).
 - "overview": 2 bis 5 Sätze, was das Bild zeigt und was man daraus lernen soll (Diagramme, Formeln, Tabellen erklären).
@@ -187,9 +228,9 @@ Format: {"title":"…","overview":"…","keyPoints":["…"],"terms":[{"term":"�
 
 // MARK: Erklärung auf Abruf ---------------------------------------------------------------------
 
-export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string; imagePages?: number[] }): string {
+export function explanationPrompt(o: { topicTitle: string; keyPoints: string[]; sourceText: string; imagePages?: number[]; hints?: string }): string {
   return `Erkläre das Vorlesungsthema „${o.topicTitle}“ verständlich in 3 bis 6 Sätzen, so dass man es für die Klausur wirklich versteht (Idee, Zusammenhang, ggf. Formel mit Bedeutung der Größen, typischer Fehler).
-Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.${o.imagePages?.length ? `\nBeigefügt sind Bilder der Seiten ${o.imagePages.map((p) => p + 1).join(", ")}; beziehe Abbildungen, Diagramme und Formeln darauf ein.` : ""}
+Antworte nur mit dem Erklärungstext, ohne JSON, ohne Einleitung.${o.imagePages?.length ? `\nBeigefügt sind Bilder der Seiten ${o.imagePages.map((p) => p + 1).join(", ")}; beziehe Abbildungen, Diagramme und Formeln darauf ein.` : ""}${o.hints ? `\n${ANNOTATION_RULE}\n\nHinweise des Nutzers:\n${o.hints}` : ""}
 
 Stichpunkte:
 ${o.keyPoints.map((k) => `- ${k}`).join("\n") || "- (keine)"}
@@ -213,23 +254,26 @@ export const CARDS_SCHEMA = {
 };
 
 /** Nachtlauf: ausführliche Antworten, die erklären statt nur zu nennen. */
-export const DEEP_CARD_RULES = `- Fragen müssen ohne die Folie verständlich sein und genau eine Sache abfragen.
-- Antworten ausführlich (2 bis 5 Sätze): die Aussage, warum sie gilt oder wie man vorgeht, und – wo passend – ein kurzes Beispiel oder typischer Fehler. Formeln in Klartext mit Bedeutung und Einheit jeder Größe.
+export const DEEP_CARD_RULES = `- Antworten vollständig, aber ohne Füllsätze (2 bis 5 Sätze): die Aussage, warum sie gilt oder wie man vorgeht, und – wenn die Unterlagen es hergeben – ein kurzes Beispiel oder typischer Fehler.
 - Mische Verständnis-, Rechen- und Vergleichsfragen; Lückentext nur für zentrale Begriffe.`;
 
-export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[]; depth?: Depth }): string {
-  const secs = o.batch.sections.map((s) => `### ${s.title} (Seite ${s.firstPage + 1}${s.lastPage > s.firstPage ? `–${s.lastPage + 1}` : ""})\n${s.text || "(kein Text – siehe Seitenbild)"}`).join("\n\n");
+export function cardsPrompt(o: { moduleTitle: string; documentTitle: string; batch: AIBatch; count: number; focus?: string; existingFronts?: string[]; depth?: Depth; today?: string }): string {
+  const secs = o.batch.sections.map((s) => `### ${s.title} (${pagesOf(s)})\n${body(s)}`).join("\n\n");
   const imgs = o.batch.imagePages.length ? `Beigefügt sind Bilder der Seiten ${o.batch.imagePages.map((p) => p + 1).join(", ")}. ${FIGURE_CARDS_NOTE}\n` : "";
   const avoid = o.existingFronts?.length ? `\nDiese Fragen gibt es schon (nicht wiederholen):\n${o.existingFronts.slice(0, 40).map((f) => `- ${f}`).join("\n")}\n` : "";
   return `Modul: „${o.moduleTitle}“, Unterlage: „${o.documentTitle}“.
+${todayLine(o.today)}
 ${imgs}${o.focus ? `Schwerpunkt: ${o.focus}\n` : ""}
 Erstelle etwa ${o.count} hochwertige Lernkarten (Spaced Repetition wie Anki) ausschließlich aus diesem Inhalt.
 - Jede Karte prüft genau EINEN klausurrelevanten Gedanken: Definition, Zusammenhang, Formel samt Bedeutung der Größen, Unterschied, Vorgehen, typischer Fehler.
-${o.depth === "deep" ? DEEP_CARD_RULES : "- Fragen müssen ohne die Folie verständlich sein. Antworten kurz (1 bis 3 Sätze). Formeln in Klartext."}
-- Keine Karten zu Organisatorischem, Gliederung, Lernzielen ohne Inhalt oder Folientiteln.
+${o.depth === "deep" ? DEEP_CARD_RULES : "- Antworten vollständig, aber knapp (1 bis 3 Sätze)."}
+- Fragen im Stil einer Klausur und ohne die Folie verständlich: „Erklären Sie …“, „Berechnen Sie …“, „Nennen Sie …“, „Worin unterscheiden sich …?“. Nie „Was zeigt die Folie?“ oder Fragen, deren Antwort schon in der Frage steht.
+- Formeln in Klartext mit Bedeutung und Einheit jeder Größe. Rechenfragen enthalten alle nötigen Werte, die Antwort den Rechenweg.
+- Frage und Antwort müssen durch den Inhalt unten belegt sein. Gibt er weniger her, mach weniger Karten.
+- Keine Karten zu Organisatorischem, Terminen, Gliederung, Lernzielen ohne Inhalt, Folientiteln, Bildunterschriften oder Quellenangaben.
 - "type": "basic" für Frage/Antwort, "cloze" für einen Satz mit zentralem Begriff als Lücke ({{c1::Begriff}} in "front", "back" leer). Jede Karte braucht "front", "back", "tags" und "page".
 - "page": Seite, auf der die Antwort steht (wie unten gezählt). "tags": 1 bis 2 kurze Themen-Schlagwörter.
-${avoid}
+${hintRule(o.batch)}${avoid}
 Format: {"format":"${AI_FORMAT}","cards":[{"type":"basic","front":"Frage","back":"Antwort","tags":["Thema"],"page":3},{"type":"cloze","front":"Die {{c1::Lorentzkraft}} wirkt senkrecht zur Bewegungsrichtung.","back":"","tags":["Thema"],"page":5}]}
 
 Inhalt:
@@ -274,7 +318,7 @@ export function tidy(s: string, max = 1200): string {
   return t;
 }
 
-export interface NotesResult { summaries: (string | null)[]; keyPoints: { text: string; pageIndex: number }[]; terms: { term: string; explanation: string; pageIndex: number }[] }
+export interface NotesResult { summaries: (string | null)[]; keyPoints: { text: string; pageIndex: number }[]; terms: { term: string; explanation: string; pageIndex: number }[]; formulas?: Omit<FormulaEntry, "id">[] }
 
 /** Wertet eine Notizen-Antwort für einen Aufruf aus. Seiten der Stichpunkte = erste Seite des Abschnitts. */
 export function parseNotes(text: string, batch: AIBatch): NotesResult {
@@ -298,7 +342,15 @@ export function parseNotes(text: string, batch: AIBatch): NotesResult {
     const p = Number(t?.page);
     out.terms.push({ term, explanation, pageIndex: Number.isFinite(p) && p - 1 >= first && p - 1 <= last ? p - 1 : first });
   }
-  return out;
+  const formulas: NonNullable<NotesResult["formulas"]> = [];
+  for (const f of (Array.isArray(j.formulas) ? j.formulas : []).slice(0, 15)) {
+    const expression = tidy(str(f?.expression), 180), label = tidy(str(f?.label), 80), p = Number(f?.page);
+    if (expression.length < 3 || !/[=≈≤≥≠∝<>]/.test(expression)) continue;
+    const pageIndex = Number.isFinite(p) && p - 1 >= first && p - 1 <= last ? p - 1 : first;
+    formulas.push({ expression, ...(label ? { label } : {}), symbols: (Array.isArray(f?.symbols) ? f.symbols : []).map((x: unknown) => tidy(str(x), 120)).filter((x: string) => x.length >= 3).slice(0, 10),
+      pageIndex, topicTitle: batch.sections.filter((s) => s.firstPage <= pageIndex && pageIndex <= s.lastPage).pop()?.title });
+  }
+  return { ...out, formulas };
 }
 
 export function parseOverview(text: string): { overview: string | null; examFocus: string[] } {
@@ -353,16 +405,23 @@ export function parseCards(text: string, batch: AIBatch): AICard[] {
 
 // MARK: Ergebnisse in die Notizen übernehmen ----------------------------------------------------
 
+/** Kürzt reihum über alle Seiten statt hinten abzuschneiden, sonst fehlt bei langen Unterlagen das Ende. */
+function fairlyCapped<T extends { pageIndex: number }>(items: T[], max: number): T[] {
+  if (items.length <= max) return items;
+  const perPage = new Map<number, number>();
+  const ranked = items.map((x, index) => { const rank = (perPage.get(x.pageIndex) ?? 0) + 1; perPage.set(x.pageIndex, rank); return { rank, index }; });
+  return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, max).map((x) => x.index).sort((a, b) => a - b).map((i) => items[i]);
+}
+
 /** Stichpunkte deduplizieren (gleicher Text, Groß/Klein egal) und als KeyPoints mit stabiler Reihenfolge liefern. */
 export function toKeyPoints(items: { text: string; pageIndex: number }[], newID: () => string, max = 60): KeyPoint[] {
   const seen = new Set<string>(); const out: KeyPoint[] = [];
   for (const it of items) {
     const k = it.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!k || seen.has(k)) continue; seen.add(k);
-    out.push({ id: newID(), text: it.text, kind: "keyPoint", pageIndex: it.pageIndex, score: 1 - out.length / (max * 2) });
-    if (out.length >= max) break;
+    out.push({ id: newID(), text: it.text, kind: "keyPoint", pageIndex: it.pageIndex, score: 0 });
   }
-  return out;
+  return fairlyCapped(out, max).map((k, i) => ({ ...k, score: 1 - i / (max * 2) }));
 }
 
 export function toDefinitions(items: { term: string; explanation: string; pageIndex: number }[], newID: () => string, max = 40): DefinitionEntry[] {
@@ -371,7 +430,6 @@ export function toDefinitions(items: { term: string; explanation: string; pageIn
     const k = it.term.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!k || seen.has(k)) continue; seen.add(k);
     out.push({ id: newID(), term: it.term, explanation: it.explanation, pageIndex: it.pageIndex });
-    if (out.length >= max) break;
   }
-  return out;
+  return fairlyCapped(out, max);
 }

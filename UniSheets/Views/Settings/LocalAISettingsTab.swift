@@ -45,6 +45,7 @@ struct LocalAISettingsTab: View {
                 scheduleSection
                 if ai.provider == .ollama, ai.schedule.enabled { MemoryReliefSection() }
             }
+            if NightWakeSection.isNeeded(ai) { NightWakeSection() }
             if ai.provider.usesServer, setup.reachable { compareSection }
             if ai.provider == .ollama, setup.reachable {
                 manageSection
@@ -644,7 +645,7 @@ struct LocalAISettingsTab: View {
             Text("Geplanter Durchlauf")
         } footer: {
             if s.enabled {
-                Text("Uni-Sheets muss dafür geöffnet sein (das Fenster darf zu sein) und der Mac eingeschaltet, am besten am Netzteil. Aus dem Ruhezustand aufwecken kann die App ihn nicht; zugeklappt ohne externen Bildschirm schläft ein MacBook trotzdem ein. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.")
+                Text("Uni-Sheets muss dafür geöffnet sein (das Fenster darf zu sein) und der Mac eingeschaltet, am besten am Netzteil. Soll er dafür aufwachen und auch zugeklappt durchlaufen, schalte unten „Mac zum Nachtlauf wecken“ ein. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.")
             }
         }
     }

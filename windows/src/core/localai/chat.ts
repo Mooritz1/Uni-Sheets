@@ -1,24 +1,46 @@
 // Modul-Chat mit der lokalen KI: Datei-Kontext (bei der Analyse erzeugt), Auswahl passender Stellen,
 // Prompt und gespeicherte Chats. Spiegel: UniSheets/LocalAI/ModuleChat.swift.
 // Alles liegt im Datenordner der App (`ChatContext/`, `Chats/`), nie im Modulordner.
-import type { IndexedDocument, ModuleIndex, Topic } from "../types";
+import type { FormulaEntry, IndexedDocument, ModuleIndex, Topic } from "../types";
 
 // ----- Datei-Kontext -----
 
-/** Text einer Seite für den Chat (gekürzt, ohne Leerzeilen). `page` 0-basiert. */
+/** Text einer Seite (oder eines Teils einer langen Seite) für den Chat, ohne Leerzeilen. `page` 0-basiert. */
 export interface ChatPassage { page: number; text: string }
-/** Kontext einer Datei: Seitentexte für die Suche nach passenden Stellen. `modifiedAt` in ms. */
-export interface DocumentChatContext { size: number; modifiedAt: number; passages: ChatPassage[] }
+/**
+ * Kontext einer Datei: Seitentexte für die Suche nach passenden Stellen. `modifiedAt` in ms.
+ * `complete`: lange Seiten in Teile zerlegt statt abgeschnitten; fehlt bei Kontexten älterer Versionen.
+ */
+export interface DocumentChatContext { size: number; modifiedAt: number; passages: ChatPassage[]; complete?: boolean }
 /** Alle Datei-Kontexte eines Moduls, Schlüssel = relativer Pfad. Datei `ChatContext/<modul-id>.json`. */
 export interface ModuleChatContext { version: 1; documents: Record<string, DocumentChatContext> }
 
-export const CHAT_MAX_CHARS_PER_PAGE = 1400;
-export const CHAT_MAX_CHARS = 90_000;
+export const CHAT_MAX_CHARS_PER_PASSAGE = 1400;
+export const CHAT_MAX_CHARS = 400_000;
 
 /** Zeilen zusammenfassen, Mehrfach-Leerzeichen entfernen. */
 export function cleanChatText(text: string): string {
   return text.split(/\r?\n/).map((l) => l.split(/[ \t]+/).filter(Boolean).join(" ")).filter(Boolean).join("\n");
 }
+
+/** Teilt langen Text an Zeilen- oder Wortgrenzen in Teile. Spiegel: `DocumentChatContext.split`. */
+export function splitPassage(text: string): string[] {
+  const max = CHAT_MAX_CHARS_PER_PASSAGE, out: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const head = rest.slice(0, max), half = max / 2;
+    const line = head.lastIndexOf("\n"), word = head.lastIndexOf(" ");
+    const cut = line >= half ? line : word >= half ? word : max;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^[\n ]+/, "");
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/** Von einer älteren Version abgeschnitten (je Seite 1400, je Datei 90 000 Zeichen)? */
+export const wasTruncated = (c: DocumentChatContext) =>
+  !c.complete && (c.passages.some((p) => p.text.length >= CHAT_MAX_CHARS_PER_PASSAGE) || c.passages.reduce((n, p) => n + p.text.length, 0) >= 90_000);
 
 export function buildChatPassages(pages: { index: number; text: string }[]): ChatPassage[] {
   let total = 0;
@@ -26,9 +48,11 @@ export function buildChatPassages(pages: { index: number; text: string }[]): Cha
   for (const p of pages) {
     const cleaned = cleanChatText(p.text);
     if (cleaned.length < 12 || total >= CHAT_MAX_CHARS) continue;
-    const text = cleaned.slice(0, Math.min(CHAT_MAX_CHARS_PER_PAGE, CHAT_MAX_CHARS - total));
-    total += text.length;
-    out.push({ page: p.index, text });
+    for (const text of splitPassage(cleaned)) {
+      if (total >= CHAT_MAX_CHARS) break;
+      total += text.length;
+      out.push({ page: p.index, text });
+    }
   }
   return out;
 }
@@ -43,16 +67,24 @@ export function normalizeChatContext(raw: unknown): ModuleChatContext {
 export const contextMatches = (c: DocumentChatContext | undefined, fp: { size: number; modifiedAt: number }) =>
   !!c && c.size === fp.size && Math.abs(c.modifiedAt - fp.modifiedAt) < 1500;
 
-/** Neue Kontexte übernehmen, Kontexte entfernter Dateien löschen. */
-export function mergeChatContext(ctx: ModuleChatContext, fresh: Record<string, DocumentChatContext>, keep: Set<string>): ModuleChatContext {
+/** Datei mit gleichem Inhalt unter neuem Pfad bzw. Fingerabdruck (aus der Analyse). Spiegel: `ChatContextMove` in Swift. */
+export interface ChatContextMove { from: string; to: string; size: number; modifiedAt: number }
+
+/** Neue Kontexte übernehmen, Kontexte entfernter Dateien löschen. `moves`: vorhandener Kontext zieht mit um statt neu gelesen zu werden. */
+export function mergeChatContext(ctx: ModuleChatContext, fresh: Record<string, DocumentChatContext>, keep: Set<string>, moves: ChatContextMove[] = []): ModuleChatContext {
+  const moved: Record<string, DocumentChatContext> = {};
+  for (const m of moves) { const c = ctx.documents[m.from]; if (c) moved[m.to] = { ...c, size: m.size, modifiedAt: m.modifiedAt }; }
   const documents: Record<string, DocumentChatContext> = {};
-  for (const [k, v] of Object.entries({ ...ctx.documents, ...fresh })) if (keep.has(k)) documents[k] = v;
+  for (const [k, v] of Object.entries({ ...ctx.documents, ...moved, ...fresh })) if (keep.has(k)) documents[k] = v;
   return { version: 1, documents };
 }
 
 /** Dateien des Index ohne (aktuellen) Kontext. */
 export const missingChatContext = (ctx: ModuleChatContext, idx: ModuleIndex): IndexedDocument[] =>
-  idx.documents.filter((d) => d.pageCount > 0 && !d.failed && !contextMatches(ctx.documents[d.relativePath], d.fingerprint));
+  idx.documents.filter((d) => {
+    const c = ctx.documents[d.relativePath];
+    return d.pageCount > 0 && !d.failed && (!contextMatches(c, d.fingerprint) || wasTruncated(c));
+  });
 
 // ----- Passende Stellen finden -----
 
@@ -98,6 +130,9 @@ const titleOf = (d: IndexedDocument) => d.displayTitle || d.title;
 /** Seiten mit weniger Text gelten als dünn: Dort ergänzt der Index (Texterkennung, Themen, KI-Notizen). */
 export const CHAT_THIN_PAGE = 200;
 
+/** Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `ChatRetriever.formulaLine`. */
+export const formulaLine = (f: FormulaEntry) => `${f.label ? `${f.label}: ` : ""}${f.expression}${f.symbols.length ? ` (${f.symbols.join("; ")})` : ""}`;
+
 /**
  * Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans, Themen,
  * Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je Datei ein
@@ -115,6 +150,7 @@ export function chatSnippets(idx: ModuleIndex, ctx: ModuleChatContext): ChatSnip
     for (const t of flat(d.topics)) add(t.pageIndex, t.title, ...t.keyPoints.slice(0, 6).map((k) => k.text));
     for (const g of d.notes?.digests ?? []) add(g.pageIndex, g.aiSummary ?? g.summary);
     for (const t of [...(d.notes?.aiTerms ?? []), ...(d.notes?.definitions ?? [])]) add(t.pageIndex, `${t.term}: ${t.explanation}`);
+    for (const f of d.notes?.aiFormulas ?? []) add(f.pageIndex, formulaLine(f));
     for (const [page, lines] of [...byPage].sort((a, b) => a[0] - b[0])) {
       if (covered.has(page)) continue;
       const text = cleanChatText(lines.join("\n"));
@@ -194,13 +230,14 @@ Das Modul-Wissen (falls mitgeschickt) gibt dir den Überblick über das Modul; E
 
 export interface ChatTurn { fromUser: boolean; text: string }
 
-export function chatUserPrompt(o: { question: string; sources: { n: number; label: string; text: string }[]; history: ChatTurn[]; moduleOutline: string; knowledge?: string }): string {
+export function chatUserPrompt(o: { question: string; sources: { n: number; label: string; text: string }[]; history: ChatTurn[]; moduleOutline: string; knowledge?: string; annotations?: string }): string {
   const parts: string[] = [];
   if (o.knowledge) parts.push(`Modul-Wissen (Zusammenfassung der Unterlagen):\n${o.knowledge}`);
   if (o.moduleOutline) parts.push(`Inhalt des Moduls (Dateien):\n${o.moduleOutline}`);
   parts.push(o.sources.length
     ? "Auszüge aus den Unterlagen:\n" + o.sources.map((s) => `[${s.n}] ${s.label}\n${s.text}`).join("\n\n")
     : "Auszüge: keine passenden Stellen gefunden.");
+  if (o.annotations) parts.push(`Markierungen und Kommentare des Nutzers in der geöffneten Datei (ihm wichtig; als Beleg zählen nur die Auszüge):\n${o.annotations}`);
   const recent = o.history.slice(-6);
   if (recent.length) parts.push("Bisheriges Gespräch:\n" + recent.map((t) => `${t.fromUser ? "Student" : "Assistent"}: ${t.text.slice(0, 700)}`).join("\n"));
   parts.push(`Frage: ${o.question}`);

@@ -217,6 +217,25 @@ struct ModuleAnnotations: Codable, Sendable, Equatable {
         return copy
     }
 
+    /// Kopie mit neuen Dateipfaden (alt → neu), nachdem Dateien im Modul umbenannt oder verschoben wurden.
+    func renamingPaths(_ renames: [String: String]) -> ModuleAnnotations {
+        func moved<V>(_ values: [String: V]) -> [String: V] {
+            var out = values.filter { renames[$0.key] == nil }
+            for (old, new) in renames { if let value = values[old] { out[new] = value } }
+            return out
+        }
+        var copy = self
+        copy.documents = moved(documents)
+        if var l = layout {
+            l.docSection = moved(l.docSection)
+            l.docTitles = moved(l.docTitles)
+            l.docOrder = l.docOrder.mapValues { $0.map { renames[$0] ?? $0 } }
+            l.hiddenDocuments = l.hiddenDocuments.map { renames[$0] ?? $0 }
+            copy.layout = l
+        }
+        return copy
+    }
+
     /// Kopie mit geänderter Anordnung der Seitenleiste. Eine leere Anordnung wird entfernt.
     func updatingLayout(_ change: (inout ModuleLayout) -> Void) -> ModuleAnnotations {
         var copy = self

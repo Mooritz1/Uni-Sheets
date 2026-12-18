@@ -4,10 +4,11 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
-  LocalAIClient, LocalAIError, chatOutline, chatSnippets, chatSourceLabel, chatSystemPrompt, chatTitleFrom, chatUserPrompt, citedNumbers,
+  LocalAIClient, LocalAIError, annotationHints, hintText, chatOutline, chatSnippets, chatSourceLabel, chatSystemPrompt, chatTitleFrom, chatUserPrompt, citedNumbers, contextMatches,
   emptyChatContext, forRole, isConfigured, mergeChatContext, missingChatContext, normalizeChatContext, normalizeChatFile, selectChatSnippets, tuningOf,
-  budgetFor, appendingNotes, chatNoteText, knowledgeDigest, knowledgeSkeleton, noteLine, today, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
+  budgetFor, appendingNotes, chatNoteText, knowledgeDigest, knowledgeSkeleton, noteLine, today, type ChatContextMove, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
 } from "../core/localai";
+import { docOf, emptyAnnotations, type ModuleAnnotations } from "../core/annotations";
 import type { ModuleIndex } from "../core/types";
 import type { JSONStore } from "./store";
 import { chatPages } from "./extraction-client";
@@ -24,6 +25,8 @@ export interface ChatHost {
   currentModule?(): string | null;
   /** Modul-Wissen (`Kontext/…/Modul.md`). */
   knowledge?: KnowledgeStore;
+  /** Markierungen, Kommentare, Lesezeichen des Moduls. */
+  annotations?(moduleID: string): ModuleAnnotations;
 }
 
 export interface ChatFocus { path?: string | null; page?: number | null; onlyFocus?: boolean }
@@ -48,9 +51,9 @@ export class ChatService {
   loadContext(moduleID: string): ModuleChatContext { return normalizeChatContext(this.store.read(`ChatContext/${moduleID}.json`)); }
 
   /** Nach der Analyse: Seitentexte der gelesenen Dateien speichern, entfernte Dateien vergessen. */
-  saveContexts(moduleID: string, fresh: Record<string, DocumentChatContext>, keep: Set<string>): Promise<void> {
+  saveContexts(moduleID: string, fresh: Record<string, DocumentChatContext>, keep: Set<string>, moves: ChatContextMove[] = []): Promise<void> {
     this.contextChain = this.contextChain.then(() => {
-      const merged = mergeChatContext(this.loadContext(moduleID), fresh, keep);
+      const merged = mergeChatContext(this.loadContext(moduleID), fresh, keep, moves);
       this.store.write(`ChatContext/${moduleID}.json`, merged);
     }).catch((e) => this.host.log("warn", `Chat-Kontext nicht gespeichert: ${e?.message ?? e}`));
     return this.contextChain;
@@ -73,10 +76,12 @@ export class ChatService {
       for (const d of missing) {
         try {
           const passages = await chatPages(path.join(mod.dir, ...d.relativePath.split("/")), d.fileType);
-          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages };
+          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages, complete: true };
         } catch (e: any) {
           // Nicht lesbar: leeren Kontext merken, damit die Datei nicht bei jedem Start erneut versucht wird.
-          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages: [] };
+          // Einen vorhandenen (gekürzten) Kontext dabei behalten.
+          const old = ctx.documents[d.relativePath];
+          fresh[d.relativePath] = { size: d.fingerprint.size, modifiedAt: d.fingerprint.modifiedAt, passages: contextMatches(old, d.fingerprint) ? old.passages : [], complete: true };
           this.host.log("warn", `Chat-Kontext nicht lesbar: ${e?.message ?? e}`);
         }
       }
@@ -226,6 +231,7 @@ export class ChatService {
       const prompt = chatUserPrompt({
         question: q, sources: sources.map((x, i) => ({ n: x.n, label: x.label, text: chosen[i].text })), history,
         moduleOutline: onlyFocus || knowledge ? "" : chatOutline(idx), knowledge,
+        annotations: focus.path ? hintText(annotationHints(docOf(this.host.annotations?.(moduleID) ?? emptyAnnotations(moduleID), focus.path)), { near: focus.page ?? undefined, limit: 1500 }) : "",
       });
       this.emitFile(moduleID, "Denkt nach …");
       const title = this.host.resolveModule(moduleID)?.name || "Modul";

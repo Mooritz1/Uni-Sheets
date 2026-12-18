@@ -65,16 +65,31 @@ jobs:
           AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" fetch --depth=1 origin "$REF"
           git checkout --force FETCH_HEAD
+      - name: Neuestes Xcode wählen (wie im Release)
+        run: ./scripts/ci/select-xcode.sh
       - name: xcodegen installieren
         run: brew install xcodegen
       - name: Xcode-Projekt erzeugen
         run: xcodegen generate --spec project.yml --quiet
       - name: Bauen und Tests ausführen
         run: |
+          set -o pipefail
           xcodebuild test -project UniSheets.xcodeproj -scheme UniSheets \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log \
+            || { ./scripts/ci/report-build-errors.sh test.log; exit 1; }
+      # Das Release baut mit -configuration Release (Optimierung, nur arm64). Hier dieselbe Einstellung bauen, damit ein
+      # Fehler, der nur im Release auftritt, schon im Pull Request auffällt und nicht erst beim Veröffentlichen.
+      - name: Release-Build wie im Release-Workflow
+        run: |
+          set -o pipefail
+          xcodebuild -project UniSheets.xcodeproj -scheme UniSheets -configuration Release \
+            -derivedDataPath build/DerivedDataRelease -destination 'generic/platform=macOS' \
+            ARCHS="arm64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build 2>&1 | tee release.log \
+            || { ./scripts/ci/report-build-errors.sh release.log; exit 1; }
+      - name: Verpacken wie im Release (Signatur, zip, dmg; Probelauf ohne Upload)
+        run: ./scripts/ci/package-macos.sh build/DerivedDataRelease/Build/Products/Release/Uni-Sheets.app 0.0.0-ci dist
 
   pflege:
     name: Pflege (Parität, PROGRESS, README)

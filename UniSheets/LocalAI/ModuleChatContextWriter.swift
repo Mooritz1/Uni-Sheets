@@ -7,10 +7,10 @@ actor ModuleChatContextWriter {
     init(store: ModuleChatStore) { self.store = store }
 
     /// Neue Kontexte übernehmen, Kontexte entfernter Dateien löschen.
-    func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>, moduleID: UUID) {
+    func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>, moves: [ChatContextMove] = [], moduleID: UUID) {
         var context = store.loadContext(moduleID)
         let before = context
-        context.merge(fresh, keeping: paths)
+        context.merge(fresh, keeping: paths, moves: moves)
         guard context != before else { return }
         try? store.saveContext(context, for: moduleID)
     }
@@ -22,9 +22,9 @@ extension AnalysisCoordinator {
     var chatStore: ModuleChatStore? { model.map { ModuleChatStore(base: $0.paths.base) } }
 
     /// Nach der Analyse: Seitentexte der gelesenen Dateien für den Chat speichern.
-    func saveChatContexts(_ contexts: [String: DocumentChatContext], index: ModuleIndex, moduleID: UUID) async {
+    func saveChatContexts(_ contexts: [String: DocumentChatContext], moves: [ChatContextMove] = [], index: ModuleIndex, moduleID: UUID) async {
         guard let writer = chatContextWriter else { return }
-        await writer.merge(contexts, keeping: Set(index.documents.map(\.relativePath)), moduleID: moduleID)
+        await writer.merge(contexts, keeping: Set(index.documents.map(\.relativePath)), moves: moves, moduleID: moduleID)
     }
 
     /// Kontext für Dateien nachholen, die vor dieser Version analysiert wurden (nur Textebene, ohne Texterkennung;
@@ -48,7 +48,10 @@ extension AnalysisCoordinator {
                 // Nicht lesbar: leeren Kontext merken, damit die Datei nicht bei jedem Start erneut versucht wird
                 // (der Chat nutzt dann Themen und Notizen aus dem Index).
                 guard let extracted = try? autoreleasepool(invoking: { try extractor.extract(from: url) }) else {
-                    out[doc.relativePath] = DocumentChatContext(fingerprint: doc.fingerprint, pages: [])
+                    // Einen vorhandenen (gekürzten) Kontext dabei behalten.
+                    var kept = DocumentChatContext(fingerprint: doc.fingerprint, pages: [])
+                    if let old = current.documents[doc.relativePath], old.matches(doc.fingerprint) { kept.passages = old.passages }
+                    out[doc.relativePath] = kept
                     continue
                 }
                 out[doc.relativePath] = DocumentChatContext(fingerprint: doc.fingerprint,

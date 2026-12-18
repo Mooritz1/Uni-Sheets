@@ -193,6 +193,55 @@ struct StudyGuideView: View {
 
 // MARK: - Überblick
 
+/// Zusammenfassung des ganzen Moduls aus dem Modul-Wissen: Kurzbeschreibung, Themen und ein aufklappbarer Abschnitt je Vorlesung.
+private struct ModuleSummarySection: View {
+    let summary: ModuleSummary
+    @Environment(\.themeContext) private var theme
+    @State private var open: Set<Int> = []
+
+    var body: some View {
+        CardSection(title: "Worum es geht") {
+            if !summary.intro.isEmpty { paragraph(summary.intro) }
+            if !summary.scope.isEmpty {
+                Text(summary.scope).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            if !summary.topics.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130, maximum: 240), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
+                    ForEach(summary.topics, id: \.self) { topic in
+                        Text(topic)
+                            .font(.system(size: 11.5))
+                            .lineLimit(1)
+                            .help(topic)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary.opacity(0.25)))
+                    }
+                }
+            }
+        }
+        if !summary.sections.isEmpty {
+            CardSection(title: "Zusammenfassung") {
+                ForEach(Array(summary.sections.enumerated()), id: \.offset) { i, section in
+                    DisclosureGroup(isExpanded: Binding(get: { open.contains(i) }, set: { if $0 { open.insert(i) } else { open.remove(i) } })) {
+                        paragraph(section.body).padding(.vertical, 6)
+                    } label: {
+                        Text(section.title).font(.system(size: 13.5, weight: .semibold))
+                    }
+                }
+            }
+        }
+    }
+
+    private func paragraph(_ text: String) -> some View {
+        Text(ModuleChatPanel.markdown(text))
+            .font(.system(size: 13.5))
+            .lineSpacing(3)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct OverviewPage: View {
     let moduleID: UUID
     let guide: StudyGuide
@@ -200,6 +249,10 @@ private struct OverviewPage: View {
     var onShowChapter: (UUID) -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.themeContext) private var theme
+
+    private var moduleSummary: ModuleSummary? {
+        ModuleKnowledge.read(ModuleKnowledge.locate(base: model.paths.base, moduleID: moduleID, graph: model.graph)).flatMap(ModuleSummary.parse)
+    }
 
     var body: some View {
         let progress = model.study.progress(for: moduleID)
@@ -227,7 +280,10 @@ private struct OverviewPage: View {
             Spacer()
         }
 
-        if !guide.overview.isEmpty {
+        let summary = model.settings.showAIContent ? moduleSummary : nil
+        if let summary {
+            ModuleSummarySection(summary: summary)
+        } else if !guide.overview.isEmpty {
             CardSection(title: "Worum es geht") {
                 Text(guide.overview)
                     .font(.system(size: 13.5))
