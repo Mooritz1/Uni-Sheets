@@ -238,6 +238,7 @@ enum NightWake {
         "if [ -f '\(scriptPath)' ]; then /bin/bash '\(scriptPath)' uninstall; fi",
         "rm -f '\(daemonPlistPath)'",
         "rm -rf '\(dir)'",
+        "rmdir '\(supportDir)' 2>/dev/null",
         "true",
     ].joined(separator: "; ")
 

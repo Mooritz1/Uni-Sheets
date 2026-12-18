@@ -94,7 +94,10 @@ final class NightRun {
     }
 
     private func quitIfOnlyForNightRun() {
-        if quitWhenDone { NSApp.terminate(nil) }
+        guard quitWhenDone else { return }
+        // Über die Ereignisschleife wie ⌘Q: Direkt aus einem Task heraus wartet `terminate` auf das Speichern, das
+        // derselbe Task blockiert, und die App hängt.
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
     static var onACPower: Bool {
