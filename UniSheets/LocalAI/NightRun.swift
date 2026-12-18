@@ -28,7 +28,8 @@ final class NightRun {
     }
 
     /// Server erreichbar machen und ein Modell finden, das lädt. nil = Lauf nicht möglich.
-    func prepareModel(_ settings: LocalAISettings) async -> String? {
+    /// `ramGB` ist nur für Tests austauschbar (der Prüflauf auf einem kleinen CI-Rechner hätte sonst andere Ergebnisse).
+    func prepareModel(_ settings: LocalAISettings, ramGB: Int = CatalogModel.installedRAMGB) async -> String? {
         guard settings.provider.usesServer else { return "" }
         guard settings.isServerConfigured else { log.append("Lokale KI ist nicht fertig eingerichtet."); return nil }
         guard await ensureServer(settings) else { log.append("KI-Server nicht erreichbar. Nichts ausgewertet."); return nil }
@@ -40,7 +41,7 @@ final class NightRun {
         var probing = settings
         if settings.schedule.thorough || settings.schedule.deepAnalysis { probing.preset = .thorough }
         let result = await NightModelCheck.run(night: settings.model(for: .night), day: settings.model, installed: installed, infos: infos,
-                                               ramGB: CatalogModel.installedRAMGB) { name in
+                                               ramGB: ramGB) { name in
             var s = probing
             s.model = name
             do {

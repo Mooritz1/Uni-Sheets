@@ -426,7 +426,8 @@ struct NightModelTests {
 
         let run = NightRun(paths: model.paths, signalDir: base)
         run.windowBegan()
-        let chosen = await run.prepareModel(ai)
+        // Feste 32 GB: Das Ergebnis darf nicht vom Arbeitsspeicher des Testrechners abhängen (CI-Rechner haben 7 bis 14 GB).
+        let chosen = await run.prepareModel(ai, ramGB: 32)
         #expect(chosen == "mittel:9b")
         model.analysis.nightModelOverride = chosen
         model.analysis.scheduleAllRefinements()

@@ -388,6 +388,8 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-18 – CI-Fix Nachtmodell-Test**: `NightWakeTests.runStopsOnLoadErrorAndContinuesWithSubstitute` wählte auf dem CI-Rechner (wenig Arbeitsspeicher) „klein:4b“ statt „mittel:9b“, weil `NightRun.prepareModel` den echten RAM las. `prepareModel` nimmt jetzt `ramGB` als Parameter (Standard: echter RAM), der Test übergibt 32. Verhalten der App unverändert. Verifiziert nur durch CI (kein Swift im Container).
+
 - **2026-12-18 – KI-Auswertung überarbeitet, Nachtlauf abgesichert, Release-Fehler behoben (macOS + Windows)**:
   - **Release:** Ursache war der Tag `v0.2.0`: Er zeigt auf einen Commit, dessen macOS-Prüfung schon rot war; spätere Korrekturen auf `main` erreichten ihn nie, jeder neue Versuch baute denselben Stand. `release.yml` prüft jetzt zuerst den Tag-Commit (Job `check`), nimmt das neueste Xcode und zeigt Compilerfehler als Anmerkung; `ci.yml` baut zusätzlich Release. Neues Release immer mit neuem Tag auf aktuellem `main`.
   - **Neu:** Inhalts-Hash, Markierungen und Kommentare für die KI, strengere Prompts mit Nachprüfung, KI-Formeln, Modul-Zusammenfassung im Lernzettel, „Nachtlauf absichern“, Ersatzmodell, Anleitung `docs/lokale-ki-anleitung.md` (Details im Abschnitt „Lokale KI“).
