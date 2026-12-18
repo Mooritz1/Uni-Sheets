@@ -103,14 +103,14 @@ const titleOf = (d: IndexedDocument) => d.displayTitle || d.title;
 /** Seiten mit weniger Text gelten als dünn: Dort ergänzt der Index (Texterkennung, Themen, KI-Notizen). */
 export const CHAT_THIN_PAGE = 200;
 
+/** Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `ChatRetriever.formulaLine`. */
+export const formulaLine = (f: FormulaEntry) => `${f.label ? `${f.label}: ` : ""}${f.expression}${f.symbols.length ? ` (${f.symbols.join("; ")})` : ""}`;
+
 /**
  * Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans, Themen,
  * Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je Datei ein
  * Überblick mit Klausur-Schwerpunkten. Spiegel: `ChatRetriever.snippets`.
  */
-/** Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `ChatRetriever.formulaLine`. */
-export const formulaLine = (f: FormulaEntry) => `${f.label ? `${f.label}: ` : ""}${f.expression}${f.symbols.length ? ` (${f.symbols.join("; ")})` : ""}`;
-
 export function chatSnippets(idx: ModuleIndex, ctx: ModuleChatContext): ChatSnippet[] {
   const out: ChatSnippet[] = [];
   for (const d of idx.documents) {

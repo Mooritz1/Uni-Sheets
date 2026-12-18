@@ -38,7 +38,7 @@ struct LocalAIEngine: Sendable {
             let r = LocalAIPrompts.parseImage(try await client.chat(AIChatRequest(
                 system: LocalAIPrompts.system, prompt: LocalAIPrompts.imagePrompt(fileTitle: title, ocrText: src.ocrText, hints: sections.first?.hints ?? ""),
                 images: images, schema: LocalAIPrompts.imageSchema, maxTokens: 1_200)))
-            let result = LocalAIPrompts.NotesResult(summaries: [r.overview], keyPoints: r.keyPoints.map { ($0, 0) },
+            let result = LocalAIPrompts.NotesResult(summaries: [r.overview], keyPoints: r.keyPoints.filter { !TermNoise.isNoiseLine($0) }.map { ($0, 0) },
                                                     terms: r.terms.map { ($0.term, $0.explanation, 0) })
             var refined = LocalAIRefinement.apply(.init(sections: sections, results: [result], overview: r.overview, examFocus: [], model: settings.model), to: doc)
             refined.notes?.aiDepth = depth == .deep ? "deep" : nil
@@ -59,7 +59,7 @@ struct LocalAIEngine: Sendable {
                                                    withOverview: single, depth: depth),
                 images: images, schema: single ? LocalAIPrompts.notesOverviewSchema : LocalAIPrompts.notesSchema,
                 maxTokens: (single ? 3_000 : 2_400) * (depth == .deep ? 2 : 1)))
-            results.append(LocalAIPrompts.parseNotes(text, batch: batch))
+            results.append(AIGrounding(batch).notes(LocalAIPrompts.parseNotes(text, batch: batch)))
             if single {
                 let o = LocalAIPrompts.parseOverview(text)
                 overview = o.overview
@@ -107,7 +107,7 @@ struct LocalAIEngine: Sendable {
                 system: LocalAIPrompts.system,
                 prompt: LocalAIPrompts.supplementPrompt(documentTitle: title, kind: doc.resolvedKind, batch: batch, existing: existing),
                 images: images, schema: LocalAIPrompts.notesSchema, maxTokens: 2_000))
-            results.append(LocalAIPrompts.parseNotes(text, batch: batch))
+            results.append(AIGrounding(batch).notes(LocalAIPrompts.parseNotes(text, batch: batch)))
             guard let prepared = doc.notes?.aiCards else { continue }
             try Task.checkCancellation()
             let fronts = prepared.filter { starts.contains($0.pageIndex) || pages.contains($0.pageIndex) }.map(\.front) + cards.map(\.front)
@@ -116,7 +116,7 @@ struct LocalAIEngine: Sendable {
                 prompt: LocalAIPrompts.cardsPrompt(moduleTitle: moduleTitle, documentTitle: title, batch: batch, count: batch.sections.count, focus: nil,
                                                    existingFronts: fronts, depth: .deep),
                 images: images, schema: LocalAIPrompts.cardsSchema, maxTokens: 3_000, temperature: 0.3))
-            cards += LocalAIPrompts.parseCards(reply, batch: batch)
+            cards += AIGrounding(batch).cards(LocalAIPrompts.parseCards(reply, batch: batch))
         }
         return LocalAIRefinement.supplement(doc, results: results, cards: cards, annotationKeys: AnnotationHints.keys(annotations))
     }
@@ -192,7 +192,7 @@ struct LocalAIEngine: Sendable {
                 prompt: LocalAIPrompts.cardsPrompt(moduleTitle: moduleTitle, documentTitle: title, batch: batch, count: share, focus: focus,
                                                    existingFronts: fronts, depth: depth),
                 images: images, schema: LocalAIPrompts.cardsSchema, maxTokens: depth == .deep ? 6_000 : 3_000, temperature: 0.3))
-            for c in LocalAIPrompts.parseCards(text, batch: batch) {
+            for c in AIGrounding(batch).cards(LocalAIPrompts.parseCards(text, batch: batch)) {
                 out.append(GeneratedCard(card: c, documentPath: doc.relativePath, documentTitle: title))
                 fronts.append(c.front)
             }

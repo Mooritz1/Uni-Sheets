@@ -16,6 +16,38 @@ export function isCaptionLine(text: string): boolean {
   return REF_PREFIX.test(text.trim());
 }
 
+/** Bild-/Quellennachweise und Urheberhinweise („Quelle: …“, „© 2021 …“). */
+const CREDIT = /^(?:(?:bild|foto|abbildungs|grafik)?(?:quellen?|nachweis)|foto|photo|image|picture|credits?|sources?)\s*:|^(?:abbildung|bild|foto|grafik)\s*(?:©|\(c\))|©|\(c\)\s*(?:19|20)\d\d|^\W*copyright\b|\bcopyright\s*(?:\(c\)|\d{4}|by\b)|alle rechte vorbehalten|all rights reserved/i;
+/** Wörter, die ein Datum zu einem Termin machen. Historische Jahreszahlen im Lernstoff bleiben so unberührt. */
+const ORGANISATIONAL = /\babgabe|abzugeben|einreich|frist(?:en)?\b|deadline|(?<!de)termin(?:e|en|s)?\b|anmeld|einschreib|sprechstunde|klausur|(?<!über)prüfung|pruefung|testat|hörsaal|hoersaal|vorlesungsbeginn|vorlesungsfrei|tutorium|exkursion|\buhr\b|\braum\s+[a-z]{0,2}\s?\d/i;
+const MONTHS = ["jan", "feb", "mär", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "dez"];
+
+/** Quellen-, Bild- oder Urheberzeile ohne Lernstoff. */
+export const isCreditLine = (text: string): boolean => CREDIT.test(text.trim());
+
+/** Datumsangaben mit Jahr als JJJJMMTT. */
+function datesIn(text: string): number[] {
+  const out: number[] = [];
+  const add = (y: number, m: number, d: number) => { if (m >= 1 && m <= 12 && d >= 1 && d <= 31) out.push((y < 100 ? y + 2000 : y) * 10000 + m * 100 + d); };
+  for (const m of text.matchAll(/\b(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4}|\d{2})\b/g)) add(+m[3], +m[2], +m[1]);
+  for (const m of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) add(+m[1], +m[2], +m[3]);
+  for (const m of text.matchAll(/\b(\d{1,2})\.\s?(jan(?:uar)?|feb(?:ruar)?|mär(?:z)?|maerz|apr(?:il)?|mai|jun(?:i)?|jul(?:i)?|aug(?:ust)?|sep(?:t(?:ember)?)?|okt(?:ober)?|nov(?:ember)?|dez(?:ember)?)\.?\s+(\d{4})\b/gi)) add(+m[3], MONTHS.indexOf(m[2].toLowerCase().replace("ae", "ä").slice(0, 3)) + 1, +m[1]);
+  return out;
+}
+
+/** Organisatorische Zeile, deren Termine alle vor `now` liegen („Abgabe bis 12.11.2025“). Künftige Termine bleiben. */
+export function isPastDeadline(text: string, now = new Date()): boolean {
+  if (!ORGANISATIONAL.test(text)) return false;
+  const dates = datesIn(text), today = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+  return dates.length > 0 && dates.every((d) => d < today);
+}
+
+/** „Abb. 3 zeigt den Verlauf …“ ist ein Satz mit Aussage, keine Bildunterschrift. */
+const FIGURE_SENTENCE = /^\p{L}+\.?\s*[(\[]?\s*\d[\d.,\-–/]*[a-z]?[)\]]?\s+(?:zeigt|zeigen|stellt|veranschaulicht|verdeutlicht|beschreibt|illustriert|ist|sind|wird|werden|gibt|dargestellt|gezeigt|zu|und|shows?|illustrates)(?!\p{L})/iu;
+
+/** Zeile, die in Stichpunkten, Klausurhinweisen und Karten nichts zu suchen hat. */
+export const isNoiseLine = (text: string, now = new Date()): boolean => (isCaptionLine(text) && !FIGURE_SENTENCE.test(text.trim())) || isCreditLine(text) || isPastDeadline(text, now);
+
 /** `true`, wenn `term` kein sinnvoller Begriff ist (Verweis, Beschriftung, Nummer, Füllwort, Link). */
 export function isNoiseTerm(term: string): boolean {
   const t = term.trim().replace(/^[\s„“"'»«(\[]+|[\s„“"'»«:;,.)\]]+$/g, "");

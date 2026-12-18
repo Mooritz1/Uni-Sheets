@@ -127,6 +127,9 @@ enum LocalAIRefinement {
         if let o = out.overview { notes.aiOverview = o }
         if !kps.isEmpty { notes.aiKeyPoints = kps }
         if !terms.isEmpty { notes.aiTerms = terms }
+        var seen = Set<String>()
+        let formulas = out.results.flatMap(\.formulas).filter { seen.insert(FormulaExtractor.normalizedKey($0.expression)).inserted }
+        if !formulas.isEmpty { notes.aiFormulas = Array(formulas.prefix(60)) }
         if !out.examFocus.isEmpty { notes.aiExamFocus = out.examFocus }
         notes.aiModel = out.model
         notes.aiRefinedAt = now

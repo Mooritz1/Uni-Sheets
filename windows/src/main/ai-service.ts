@@ -6,7 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
-  annotationHints, annotationKeys, applySupplement, attachHints, hintText, newAnnotationKeys, supplementPrompt, supplementSpecs,
+  AIGrounding, annotationHints, annotationKeys, applySupplement, attachHints, hintText, newAnnotationKeys, supplementPrompt, supplementSpecs,
   applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, isFinal, needsAIRefinement, notesPrompt, overviewPrompt,
   parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf, allowsRefinement,
   BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark, forRole,
@@ -17,6 +17,7 @@ import {
 } from "../core/localai";
 import { benchmarkSlideJPEG } from "./benchmark-slide";
 import { docOf, emptyAnnotations, emptyDoc, type DocAnnotations, type ModuleAnnotations } from "../core/annotations";
+import { isNoiseLine } from "../core/analysis/noise";
 import type { IndexedDocument, ModuleIndex, Topic } from "../core/types";
 import { aiSource } from "./extraction-client";
 import type { KnowledgeStore } from "./knowledge-store";
@@ -456,10 +457,10 @@ export class AIService {
       // Stichpunkte tragen die erste Seite ihres Abschnitts: die der betroffenen Themen nennen.
       const starts = new Set([...pages, ...sectionSpecs(doc).filter((x) => [...pages].some((p) => x.firstPage <= p && p <= x.lastPage)).map((x) => x.firstPage)]);
       const existing = (doc.notes?.aiKeyPoints ?? []).filter((k) => starts.has(k.pageIndex)).map((k) => k.text);
-      results.push(parseNotes(await c.chat({ system: SYSTEM_PROMPT, prompt: supplementPrompt({ documentTitle: docTitle(doc), kind: doc.kind ?? "other", batch: b, existing }), images, schema: NOTES_SCHEMA, maxTokens: 2000 }, ctrl.signal), b));
+      results.push(new AIGrounding(b).notes(parseNotes(await c.chat({ system: SYSTEM_PROMPT, prompt: supplementPrompt({ documentTitle: docTitle(doc), kind: doc.kind ?? "other", batch: b, existing }), images, schema: NOTES_SCHEMA, maxTokens: 2000 }, ctrl.signal), b)));
       if (!prepared) continue;
       const fronts = [...prepared.filter((k) => starts.has(k.pageIndex ?? 0)).map((k) => k.front), ...cards.map((k) => k.front)];
-      cards.push(...parseCards(await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle, documentTitle: docTitle(doc), batch: b, count: b.sections.length, existingFronts: fronts, depth: "deep" }), images, schema: CARDS_SCHEMA, maxTokens: 3000, temperature: 0.3 }, ctrl.signal), b));
+      cards.push(...new AIGrounding(b).cards(parseCards(await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle, documentTitle: docTitle(doc), batch: b, count: b.sections.length, existingFronts: fronts, depth: "deep" }), images, schema: CARDS_SCHEMA, maxTokens: 3000, temperature: 0.3 }, ctrl.signal), b)));
     }
     return applySupplement(doc, results, cards, annotationKeys(annotations), randomUUID);
   }
@@ -482,7 +483,7 @@ export class AIService {
     if (doc.fileType === "image") {
       const img = src.images[0];
       const r = parseImage(await c.chat({ system: SYSTEM_PROMPT, prompt: imagePrompt({ fileTitle: title, ocrText: src.ocrText, hints: batches[0]?.sections[0]?.hints }), images: img ? [img] : undefined, schema: IMAGE_SCHEMA, maxTokens: 1200 }, ctrl.signal));
-      const results: NotesResult[] = [{ summaries: [r.overview], keyPoints: r.keyPoints.map((text) => ({ text, pageIndex: 0 })), terms: r.terms.map((t) => ({ ...t, pageIndex: 0 })) }];
+      const results: NotesResult[] = [{ summaries: [r.overview], keyPoints: r.keyPoints.filter((x) => !isNoiseLine(x)).map((text) => ({ text, pageIndex: 0 })), terms: r.terms.map((t) => ({ ...t, pageIndex: 0 })) }];
       const out = applyRefinement(doc, { sections: src.batches.flatMap((b) => b.sections), results, overview: r.overview, examFocus: [], model: s.model }, new Date(), randomUUID);
       return finish(out);
     }
@@ -494,7 +495,7 @@ export class AIService {
       const b = batches[i];
       const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
       const text = await c.chat({ system: SYSTEM_PROMPT, prompt: notesPrompt({ documentTitle: title, kind, batch: b, part: i + 1, parts: batches.length, withOverview: single, depth }), images, schema: single ? NOTES_OVERVIEW_SCHEMA : NOTES_SCHEMA, maxTokens: (single ? 3000 : 2400) * factor }, ctrl.signal);
-      results.push(parseNotes(text, b));
+      results.push(new AIGrounding(b).notes(parseNotes(text, b)));
       if (single) { const o = parseOverview(text); overview = o.overview; examFocus = o.examFocus; }
       if (this.stopped) throw new LocalAIError("Abgebrochen", "cancelled");
     }
@@ -523,7 +524,7 @@ export class AIService {
       const share = Math.max(2, Math.round(wanted * b.sections.length / total));
       const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
       const text = await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle, documentTitle: docTitle(doc), batch: b, count: share, existingFronts: fronts, depth: "deep" }), images, schema: CARDS_SCHEMA, maxTokens: 6000, temperature: 0.3 }, ctrl.signal);
-      for (const card of parseCards(text, b)) { out.push(card); fronts.push(card.front); }
+      for (const card of new AIGrounding(b).cards(parseCards(text, b))) { out.push(card); fronts.push(card.front); }
     }
     return out;
   }
@@ -596,7 +597,7 @@ export class AIService {
           const share = Math.max(2, Math.round(wanted * (b.sections.length / Math.max(1, src.batches.reduce((n, x) => n + x.sections.length, 0)))));
           const images = b.imagePages.map((p) => src.images[p]).filter(Boolean);
           const text = await c.chat({ system: SYSTEM_PROMPT, prompt: cardsPrompt({ moduleTitle: mod.name, documentTitle: docTitle(d), batch: b, count: share, focus: o.focus, existingFronts: fronts }), images, schema: CARDS_SCHEMA, maxTokens: 3000, temperature: 0.3 }, ctrl.signal);
-          for (const card of parseCards(text, b)) { out.push({ ...card, documentPath: d.relativePath, documentTitle: docTitle(d) }); fronts.push(card.front); }
+          for (const card of new AIGrounding(b).cards(parseCards(text, b))) { out.push({ ...card, documentPath: d.relativePath, documentTitle: docTitle(d) }); fronts.push(card.front); }
         }
       } catch (e: any) {
         if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "cancelled" || e.kind === "model")) throw e;
