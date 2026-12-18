@@ -8,6 +8,7 @@ import { nextStatus } from "../../core/srs";
 import type { StudyProgress, TopicStatus } from "../../core/types";
 import { api } from "../lib/bridge";
 import { useApp } from "../store";
+import { Markdown } from "./ModuleChat";
 
 const PAGES = [["overview", "Überblick"], ["contents", "Inhaltsverzeichnis"], ["chapters", "Kapitel"], ["formulas", "Formelsammlung"], ["terms", "Begriffe"], ["focus", "Schwerpunkte"], ["practice", "Übungen & Klausuren"], ["cards", "Lernkarten"]] as const;
 type PageID = (typeof PAGES)[number][0];
@@ -48,7 +49,13 @@ export function StudyView({ moduleID }: { moduleID: string }) {
       </div>
       <div className="page glass-card">
         {page === "overview" && <>
-          <h2>{guide.moduleName}</h2><p>{guide.overview}</p>
+          <h2>{guide.moduleName}</h2>
+          {guide.summary ? <>
+            <Markdown text={guide.summary.intro} />
+            {!!guide.summary.scope && <p className="small muted">{guide.summary.scope}</p>}
+            {!!guide.summary.topics.length && <div className="chips">{guide.summary.topics.map((t) => <span className="chip" key={t}>{t}</span>)}</div>}
+            {!!guide.summary.sections.length && <><h3>Zusammenfassung</h3>{guide.summary.sections.map((s, i) => <details key={i}><summary><b>{s.title}</b></summary><Markdown text={s.body} /></details>)}</>}
+          </> : <p>{guide.overview}</p>}
           {!!guide.hints.length && <><h3>Klausurhinweise</h3>{guide.hints.map((h) => <div className="kp" key={h.point.id}><span>•</span><span>{h.point.text} <span className="muted small">({h.document.title}, S. {h.point.pageIndex + 1})</span></span></div>)}</>}
           {!!guide.focus.length && <><h3>Top-Schwerpunkte</h3><div className="chips">{guide.focus.slice(0, 8).map((f) => <span className="chip" key={f.key}>{f.term}</span>)}</div></>}
         </>}

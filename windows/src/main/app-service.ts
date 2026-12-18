@@ -20,6 +20,7 @@ import { mergeSettings, type ChildSortMode, type AnalysisPhase, type AppSettings
 import type { Api, AppEvent, AppState, ExamCandidateDTO } from "../shared/api";
 import { AnalysisService } from "./analysis-service";
 import { AIService } from "./ai-service";
+import { parseModuleSummary } from "../core/module-summary";
 import { KnowledgeStore } from "./knowledge-store";
 import { ChatService, type ChatFocus } from "./chat-service";
 import { allowsRefinement, offerable, scheduleTransition, windowEnd, LocalAIClient, type RunningApp, type ClosedApp } from "../core/localai";
@@ -101,7 +102,7 @@ export class AppService implements Omit<Api, never> {
       onModuleDone: (id) => { this.ai.schedule(id); this.chat.scheduleContexts([id]); },
       saveChatContexts: (id, contexts, keep) => { void this.chat.saveContexts(id, contexts, keep); },
     });
-    const knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
+    const knowledge = this.knowledge = new KnowledgeStore(store.root, () => this.graph.nodes);
     this.chat = new ChatService(store, {
       knowledge,
       settings: () => this.settings.localAI,
@@ -633,6 +634,8 @@ export class AppService implements Omit<Api, never> {
     if (/^[\w-]+$/.test(moduleID) && /^[\w-]+\.\w+$/.test(fileName)) this.store.delete(`Handnotes/${moduleID}/${fileName}`);
   }
   async handnoteURL(moduleID: string, fileName: string) { return `unisheets-file://h/${encodeURIComponent(moduleID)}/${encodeURIComponent(fileName)}`; }
+  private knowledge!: KnowledgeStore;
+
   resolveHandnote(moduleID: string, fileName: string): string | null {
     if (!/^[\w-]+$/.test(moduleID) || !/^[\w-]+\.\w+$/.test(fileName)) return null;
     const f = this.store.file(`Handnotes/${moduleID}/${fileName}`);
@@ -642,7 +645,10 @@ export class AppService implements Omit<Api, never> {
   async getStudyGuide(moduleID: string) {
     const idx = this.analysis.loadIndex(moduleID), n = this.graph.get(moduleID);
     // Mit eigener Anordnung (entfernte Dateien, Abschnitte, Titel) – wie in der Seitenleiste.
-    return idx && n ? makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title, this.settings.showAIContent !== false) : null;
+    if (!idx || !n) return null;
+    const useAI = this.settings.showAIContent !== false;
+    const knowledge = useAI ? this.knowledge.read(moduleID) : null;
+    return { ...makeStudyGuide(applyAnnotations(idx, await this.getAnnotations(moduleID)), n.title, useAI), summary: knowledge ? parseModuleSummary(knowledge) : null };
   }
   async exportGuide(moduleID: string, kind: "guide" | "collection") {
     const g = await this.getStudyGuide(moduleID);

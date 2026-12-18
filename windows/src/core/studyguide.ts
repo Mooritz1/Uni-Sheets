@@ -1,3 +1,4 @@
+import type { ModuleSummary } from "./module-summary";
 import type { DefinitionEntry, DocumentKind, ExerciseTask, FormulaEntry, IndexedDocument, KeyPoint, ModuleIndex, StudyProgress, Topic, TopicDigest } from "./types";
 import { isNoiseTerm } from "./analysis/noise";
 import { normalize } from "./analysis/identity";
@@ -18,6 +19,8 @@ export interface Flashcard { id: string; kind: "definition" | "formula"; front: 
 export interface StudyGuide {
   moduleName: string; overview: string; lectureCount: number; practiceCount: number; examCount: number;
   chapters: Chapter[]; formulas: FormulaItem[]; glossary: GlossaryItem[]; focus: FocusTopic[]; practice: PracticeSheet[]; hints: Hint[]; flashcards: Flashcard[];
+  /** Zusammenfassung aus dem Modul-Wissen (`Modul.md`); ergänzt der Main-Prozess. */
+  summary?: ModuleSummary | null;
 }
 
 const formulaKey = (s: string) => s.toLowerCase().replace(/\s+/g, "").replace(/·/g, "*").replace(/×/g, "*").replace(/−/g, "-");
