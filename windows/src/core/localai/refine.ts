@@ -4,9 +4,40 @@ import { toDefinitions, toKeyPoints, type AISection, type NotesResult } from "./
 
 /** Braucht die Datei (noch) eine KI-Auswertung? Fehlerhafte, leere und schon ausgewertete Dateien nicht. */
 export function needsAIRefinement(doc: IndexedDocument): boolean {
-  if (doc.failed || !doc.notes || doc.notes.aiRefinedAt) return false;
+  if (doc.failed || !doc.notes || (doc.notes.aiRefinedAt && matchesContent(doc))) return false;
   if (doc.kind === "organisational") return false;
   return doc.pageCount > 0;
+}
+
+/** Beruhen die KI-Felder auf dem aktuellen Dateiinhalt? Ältere Einträge ohne Hash gelten als passend. */
+export const matchesContent = (doc: IndexedDocument): boolean => !doc.notes?.aiSourceHash || !doc.contentHash || doc.notes.aiSourceHash === doc.contentHash;
+
+/**
+ * In voller Tiefe ausgewertet und der Inhalt ist unverändert: kein KI-Lauf fasst die Datei noch an, egal von welchem
+ * Modell die Fassung stammt. Verworfen wird sie nur über „Neu auswerten“ (`clearRefinement`).
+ */
+export const isFinal = (doc: IndexedDocument): boolean => !!doc.notes?.aiRefinedAt && doc.notes.aiDepth === "deep" && matchesContent(doc);
+
+/** Vorhandene KI-Auswertung ohne Hash (ältere Indizes) an den aktuellen Inhalts-Hash binden. */
+export const withSourceHash = (doc: IndexedDocument): IndexedDocument =>
+  doc.notes?.aiRefinedAt && !doc.notes.aiSourceHash && doc.contentHash ? { ...doc, notes: { ...doc.notes, aiSourceHash: doc.contentHash } } : doc;
+
+const flatTopics = (ts: Topic[]): Topic[] => ts.flatMap((t) => [t, ...flatTopics(t.subtopics)]);
+
+/**
+ * Übernimmt alle KI-Felder einer Datei mit gleichem Inhalt in ihre neue eingebaute Analyse („Modul neu analysieren“).
+ * Themen bekommen dabei neue IDs, zugeordnet wird deshalb über Titel und Seite. Spiegel: `LocalAIRefinement.carryAI`.
+ */
+export function carryAI(old: IndexedDocument, fresh: IndexedDocument): IndexedDocument {
+  const key = (x: { title: string; pageIndex: number }) => `${x.pageIndex}|${x.title}`;
+  const explanations = new Map(flatTopics(old.topics).filter((t) => t.aiExplanation).map((t) => [key(t), t.aiExplanation!]));
+  const explain = (ts: Topic[]): Topic[] => ts.map((t) => ({ ...t, ...(explanations.has(key(t)) ? { aiExplanation: explanations.get(key(t)) } : {}), subtopics: explain(t.subtopics) }));
+  const doc = { ...fresh, topics: explain(fresh.topics) };
+  if (!old.notes || !fresh.notes) return doc;
+  const summaries = new Map(old.notes.digests.filter((d) => d.aiSummary).map((d) => [key(d), d.aiSummary!]));
+  const ai = Object.fromEntries(Object.entries(old.notes).filter(([k]) => k.startsWith("ai")));
+  const digests = fresh.notes.digests.map((d) => (summaries.has(key(d)) ? { ...d, aiSummary: summaries.get(key(d)) } : d));
+  return withSourceHash({ ...doc, notes: { ...fresh.notes, ...ai, digests } });
 }
 
 /** Abschnitts-Gerüst einer Datei: Themen der obersten Ebene mit Seitenbereich, sonst Seitenblöcke. */
@@ -78,6 +109,7 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
       ...(out.examFocus.length ? { aiExamFocus: out.examFocus } : {}),
       aiModel: out.model,
       aiRefinedAt: now.toISOString(),
+      aiSourceHash: doc.contentHash,
     },
   };
 }
@@ -85,12 +117,12 @@ export function applyRefinement(doc: IndexedDocument, out: RefinementOutput, now
 /** KI-Ergebnisse einer Datei verwerfen (z. B. „Mit neuem Modell neu auswerten“). */
 export function clearRefinement(doc: IndexedDocument): IndexedDocument {
   if (!doc.notes) return doc;
-  const { aiOverview: _o, aiKeyPoints: _k, aiTerms: _t, aiExamFocus: _e, aiModel: _m, aiRefinedAt: _r, aiDepth: _d, aiCards: _c, aiCardsModel: _cm, ...rest } = doc.notes;
+  const { aiOverview: _o, aiKeyPoints: _k, aiTerms: _t, aiExamFocus: _e, aiModel: _m, aiRefinedAt: _r, aiDepth: _d, aiCards: _c, aiCardsModel: _cm, aiFormulas: _f, aiSourceHash: _h, aiAnnotationKeys: _a, ...rest } = doc.notes;
   return { ...doc, notes: { ...rest, digests: rest.digests.map(({ aiSummary: _s, ...d }) => d) } };
 }
 
 /** Fortschritt eines Moduls: (ausgewertet, auswertbar). */
 export function refinementProgress(docs: IndexedDocument[]): { done: number; total: number } {
   const eligible = docs.filter((d) => !d.failed && d.notes && d.kind !== "organisational" && d.pageCount > 0);
-  return { done: eligible.filter((d) => d.notes?.aiRefinedAt).length, total: eligible.length };
+  return { done: eligible.filter((d) => !needsAIRefinement(d)).length, total: eligible.length };
 }

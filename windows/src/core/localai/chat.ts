@@ -1,7 +1,7 @@
 // Modul-Chat mit der lokalen KI: Datei-Kontext (bei der Analyse erzeugt), Auswahl passender Stellen,
 // Prompt und gespeicherte Chats. Spiegel: UniSheets/LocalAI/ModuleChat.swift.
 // Alles liegt im Datenordner der App (`ChatContext/`, `Chats/`), nie im Modulordner.
-import type { IndexedDocument, ModuleIndex, Topic } from "../types";
+import type { FormulaEntry, IndexedDocument, ModuleIndex, Topic } from "../types";
 
 // ----- Datei-Kontext -----
 
@@ -43,10 +43,15 @@ export function normalizeChatContext(raw: unknown): ModuleChatContext {
 export const contextMatches = (c: DocumentChatContext | undefined, fp: { size: number; modifiedAt: number }) =>
   !!c && c.size === fp.size && Math.abs(c.modifiedAt - fp.modifiedAt) < 1500;
 
-/** Neue Kontexte übernehmen, Kontexte entfernter Dateien löschen. */
-export function mergeChatContext(ctx: ModuleChatContext, fresh: Record<string, DocumentChatContext>, keep: Set<string>): ModuleChatContext {
+/** Datei mit gleichem Inhalt unter neuem Pfad bzw. Fingerabdruck (aus der Analyse). Spiegel: `ChatContextMove` in Swift. */
+export interface ChatContextMove { from: string; to: string; size: number; modifiedAt: number }
+
+/** Neue Kontexte übernehmen, Kontexte entfernter Dateien löschen. `moves`: vorhandener Kontext zieht mit um statt neu gelesen zu werden. */
+export function mergeChatContext(ctx: ModuleChatContext, fresh: Record<string, DocumentChatContext>, keep: Set<string>, moves: ChatContextMove[] = []): ModuleChatContext {
+  const moved: Record<string, DocumentChatContext> = {};
+  for (const m of moves) { const c = ctx.documents[m.from]; if (c) moved[m.to] = { ...c, size: m.size, modifiedAt: m.modifiedAt }; }
   const documents: Record<string, DocumentChatContext> = {};
-  for (const [k, v] of Object.entries({ ...ctx.documents, ...fresh })) if (keep.has(k)) documents[k] = v;
+  for (const [k, v] of Object.entries({ ...ctx.documents, ...moved, ...fresh })) if (keep.has(k)) documents[k] = v;
   return { version: 1, documents };
 }
 
@@ -103,6 +108,9 @@ export const CHAT_THIN_PAGE = 200;
  * Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je Datei ein
  * Überblick mit Klausur-Schwerpunkten. Spiegel: `ChatRetriever.snippets`.
  */
+/** Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `ChatRetriever.formulaLine`. */
+export const formulaLine = (f: FormulaEntry) => `${f.label ? `${f.label}: ` : ""}${f.expression}${f.symbols.length ? ` (${f.symbols.join("; ")})` : ""}`;
+
 export function chatSnippets(idx: ModuleIndex, ctx: ModuleChatContext): ChatSnippet[] {
   const out: ChatSnippet[] = [];
   for (const d of idx.documents) {
@@ -115,6 +123,7 @@ export function chatSnippets(idx: ModuleIndex, ctx: ModuleChatContext): ChatSnip
     for (const t of flat(d.topics)) add(t.pageIndex, t.title, ...t.keyPoints.slice(0, 6).map((k) => k.text));
     for (const g of d.notes?.digests ?? []) add(g.pageIndex, g.aiSummary ?? g.summary);
     for (const t of [...(d.notes?.aiTerms ?? []), ...(d.notes?.definitions ?? [])]) add(t.pageIndex, `${t.term}: ${t.explanation}`);
+    for (const f of d.notes?.aiFormulas ?? []) add(f.pageIndex, formulaLine(f));
     for (const [page, lines] of [...byPage].sort((a, b) => a[0] - b[0])) {
       if (covered.has(page)) continue;
       const text = cleanChatText(lines.join("\n"));

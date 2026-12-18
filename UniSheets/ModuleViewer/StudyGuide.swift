@@ -160,7 +160,7 @@ struct StudyGuide: Sendable {
         var formulas: [FormulaItem] = []
         var seenFormulas = Set<String>()
         for d in orderedDocs {
-            for f in d.notes?.formulas ?? [] where seenFormulas.insert(FormulaExtractor.normalizedKey(f.expression)).inserted {
+            for f in DocumentNotes.mergedFormulas(ai: useAI ? d.notes?.aiFormulas : nil, base: d.notes?.formulas ?? []) where seenFormulas.insert(FormulaExtractor.normalizedKey(f.expression)).inserted {
                 formulas.append(FormulaItem(formula: f, document: ref(d), chapterTitle: chapterOf[d.id] ?? ""))
             }
         }

@@ -20,7 +20,14 @@ export interface StudyGuide {
   chapters: Chapter[]; formulas: FormulaItem[]; glossary: GlossaryItem[]; focus: FocusTopic[]; practice: PracticeSheet[]; hints: Hint[]; flashcards: Flashcard[];
 }
 
-const formulaKey = (s: string) => s.toLowerCase().replace(/\s+/g, "").replace(/·/g, "*").replace(/×/g, "*").replace(/−/g, "-");
+/** KI-Formeln zuerst, danach Formeln der eingebauten Analyse mit anderem Ausdruck. Spiegel: `DocumentNotes.mergedFormulas`. */
+export function mergedFormulas(ai: FormulaEntry[] | undefined, base: FormulaEntry[]): FormulaEntry[] {
+  if (!ai?.length) return base;
+  const known = new Set(ai.map((f) => formulaKey(f.expression)));
+  return [...ai, ...base.filter((f) => !known.has(formulaKey(f.expression)))];
+}
+
+export const formulaKey = (s: string) => s.toLowerCase().replace(/\s+/g, "").replace(/·/g, "*").replace(/×/g, "*").replace(/−/g, "-");
 const list = (items: string[]) => (items.length <= 1 ? items[0] ?? "" : items.slice(0, -1).join(", ") + " und " + items[items.length - 1]);
 const isLectureLike = (k: DocumentKind | undefined) => k === "lecture" || k === "script" || k === "other" || k === undefined;
 const nat = (a: string, b: string) => a.localeCompare(b, "de", { numeric: true, sensitivity: "base" });
@@ -44,7 +51,7 @@ export function makeStudyGuide(index: ModuleIndex, moduleName: string, useAI = t
   const ordered = secs.flatMap((s) => s.documentIDs.map((i) => byID.get(i)).filter((d): d is IndexedDocument => !!d));
   const formulas: FormulaItem[] = [];
   const seenF = new Set<string>();
-  for (const d of ordered) for (const f of d.notes?.formulas ?? []) { const k = formulaKey(f.expression); if (!seenF.has(k)) { seenF.add(k); formulas.push({ formula: f, document: ref(d), chapterTitle: chapterOf.get(d.id) ?? "" }); } }
+  for (const d of ordered) for (const f of mergedFormulas(useAI ? d.notes?.aiFormulas : undefined, d.notes?.formulas ?? [])) { const k = formulaKey(f.expression); if (!seenF.has(k)) { seenF.add(k); formulas.push({ formula: f, document: ref(d), chapterTitle: chapterOf.get(d.id) ?? "" }); } }
   const gl = new Map<string, GlossaryItem>();
   for (const d of ordered) for (const def of [...(ai(d) ? d.notes?.aiTerms ?? [] : []), ...(d.notes?.definitions ?? [])]) {
     if (isNoiseTerm(def.term)) continue; // alte Indizes können „Abb. 1“ & Co. noch enthalten
@@ -128,6 +135,18 @@ export function dueCards(cards: Flashcard[], progress: StudyProgress, at: number
 }
 
 export function topicKey(documentPath: string, topicTitle: string) { return `${documentPath}#${normalize(topicTitle)}`; }
+/** Lernstand mit neuen Dateipfaden (alt → neu) in den Schlüsseln. Spiegel: `StudyProgress.renamingPaths`. */
+export function renameProgressPaths(p: StudyProgress, renames: Record<string, string>): StudyProgress {
+  const moved = (key: string) => {
+    // Längster passender Pfad, falls ein Dateiname selbst „#“ enthält.
+    const old = Object.keys(renames).filter((r) => key.startsWith(r + "#")).sort((a, b) => b.length - a.length)[0];
+    return old === undefined ? key : renames[old] + key.slice(old.length);
+  };
+  // Umbenannte zuletzt, damit sie einen liegengebliebenen Stand am Zielpfad ersetzen.
+  const entries = Object.entries(p.topics);
+  return { ...p, topics: Object.fromEntries([...entries.filter(([k]) => moved(k) === k), ...entries.filter(([k]) => moved(k) !== k).map(([k, v]) => [moved(k), v] as const)]),
+    doneTasks: [...new Set(p.doneTasks.map(moved))] };
+}
 export function taskKey(documentPath: string, number: string) { return `${documentPath}#aufgabe-${number}`; }
 
 export function topicProgress(g: StudyGuide, p: StudyProgress) {

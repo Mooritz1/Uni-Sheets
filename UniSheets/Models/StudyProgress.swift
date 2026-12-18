@@ -93,4 +93,19 @@ struct StudyProgress: Codable, Sendable, Equatable {
     func status(documentPath: String, topicTitle: String) -> TopicStatus {
         topics[Self.topicKey(documentPath: documentPath, topicTitle: topicTitle)] ?? .new
     }
+
+    /// Kopie mit neuen Dateipfaden (alt → neu) in den Schlüsseln „Pfad#Thema“ und „Pfad#aufgabe-n“.
+    func renamingPaths(_ renames: [String: String]) -> StudyProgress {
+        func moved(_ key: String) -> String {
+            // Längster passender Pfad, falls ein Dateiname selbst „#“ enthält.
+            guard let old = renames.keys.filter({ key.hasPrefix($0 + "#") }).max(by: { $0.count < $1.count }), let new = renames[old] else { return key }
+            return new + key.dropFirst(old.count)
+        }
+        var copy = self
+        // Umbenannte zuletzt, damit sie einen liegengebliebenen Stand am Zielpfad ersetzen.
+        copy.topics = topics.filter { moved($0.key) == $0.key }
+        for (key, status) in topics where moved(key) != key { copy.topics[moved(key)] = status }
+        copy.doneTasks = Set(doneTasks.map(moved))
+        return copy
+    }
 }

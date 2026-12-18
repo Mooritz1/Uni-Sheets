@@ -6,7 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   CARDS_SCHEMA, IMAGE_SCHEMA, LocalAIClient, LocalAIError, NOTES_OVERVIEW_SCHEMA, NOTES_SCHEMA, OVERVIEW_SCHEMA, SYSTEM_PROMPT,
-  applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, needsAIRefinement, notesPrompt, overviewPrompt,
+  applyRefinement, cardsPrompt, clearRefinement, explanationPrompt, imagePrompt, isConfigured, isFinal, needsAIRefinement, notesPrompt, overviewPrompt,
   parseCards, parseImage, parseNotes, parseOverview, recommendModel, refinementProgress, sameModel, sectionSpecs, tuningOf, allowsRefinement,
   BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark, forRole,
   BENCHMARK_CHAT_MODULE, BENCHMARK_ANSWER_QUESTION, BENCHMARK_HONESTY_QUESTION, benchmarkChatPrompt, chatSystemPrompt, scoreAnswer, scoreCards, scoreHonesty,
@@ -58,7 +58,7 @@ export interface NightPlan { model: string; deep: boolean; cards: boolean; upgra
 /** Hat der Nachtlauf an dieser (schon ausgewerteten) Datei noch etwas zu tun? */
 export function needsNightWork(doc: IndexedDocument, plan: NightPlan | null): boolean {
   const n = doc.notes;
-  if (!plan || !n?.aiRefinedAt || doc.failed || doc.kind === "organisational" || doc.pageCount <= 0) return false;
+  if (!plan || !n?.aiRefinedAt || doc.failed || doc.kind === "organisational" || doc.pageCount <= 0 || isFinal(doc)) return false;
   if (plan.upgrade && needsNightUpgrade(doc, plan.model)) return true;
   if (plan.deep && n.aiDepth !== "deep") return true;
   return plan.cards && n.aiCards === undefined;
@@ -77,7 +77,7 @@ export function unusedPrepared(doc: IndexedDocument, existingFronts: string[]): 
 
 /** Datei wurde tagsüber von einem anderen Modell ausgewertet als dem Nachtmodell. */
 export function needsNightUpgrade(doc: IndexedDocument, nightModel: string | null): boolean {
-  if (!nightModel || !doc.notes?.aiRefinedAt || !doc.notes.aiModel || doc.failed) return false;
+  if (!nightModel || !doc.notes?.aiRefinedAt || !doc.notes.aiModel || doc.failed || isFinal(doc)) return false;
   return doc.notes.aiModel !== "Apple Intelligence" && !sameModel(doc.notes.aiModel, nightModel);
 }
 

@@ -77,7 +77,9 @@ describe("Geplanter Durchlauf im Service", () => {
     expect(stop).toHaveBeenCalled();
     expect(svc.keepsRunningForSchedule()).toBe(true);
     // Außerhalb des Zeitraums: „Jetzt trotzdem auswerten“ übergeht den Zeitplan.
+    vi.useFakeTimers({ toFake: ["Date"], now: at(16, 8) }); // sonst scheitert der Test nachts zwischen 1 und 7 Uhr
     await svc.aiRefine(null, false);
+    vi.useRealTimers();
     expect(ai.activity.manualRun).toBe(true);
     await svc.aiStop();
     expect(ai.activity.manualRun).toBe(false);

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   LocalAIClient, LocalAIError, chatOutline, chatSnippets, chatSourceLabel, chatSystemPrompt, chatTitleFrom, chatUserPrompt, citedNumbers,
   emptyChatContext, forRole, isConfigured, mergeChatContext, missingChatContext, normalizeChatContext, normalizeChatFile, selectChatSnippets, tuningOf,
-  budgetFor, appendingNotes, chatNoteText, knowledgeDigest, knowledgeSkeleton, noteLine, today, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
+  budgetFor, appendingNotes, chatNoteText, knowledgeDigest, knowledgeSkeleton, noteLine, today, type ChatContextMove, type ChatMessage, type ChatSource, type DocumentChatContext, type LocalAISettings, type ModuleChat, type ModuleChatContext, type ModuleChatFile,
 } from "../core/localai";
 import type { ModuleIndex } from "../core/types";
 import type { JSONStore } from "./store";
@@ -48,9 +48,9 @@ export class ChatService {
   loadContext(moduleID: string): ModuleChatContext { return normalizeChatContext(this.store.read(`ChatContext/${moduleID}.json`)); }
 
   /** Nach der Analyse: Seitentexte der gelesenen Dateien speichern, entfernte Dateien vergessen. */
-  saveContexts(moduleID: string, fresh: Record<string, DocumentChatContext>, keep: Set<string>): Promise<void> {
+  saveContexts(moduleID: string, fresh: Record<string, DocumentChatContext>, keep: Set<string>, moves: ChatContextMove[] = []): Promise<void> {
     this.contextChain = this.contextChain.then(() => {
-      const merged = mergeChatContext(this.loadContext(moduleID), fresh, keep);
+      const merged = mergeChatContext(this.loadContext(moduleID), fresh, keep, moves);
       this.store.write(`ChatContext/${moduleID}.json`, merged);
     }).catch((e) => this.host.log("warn", `Chat-Kontext nicht gespeichert: ${e?.message ?? e}`));
     return this.contextChain;

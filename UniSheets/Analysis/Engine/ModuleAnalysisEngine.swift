@@ -1,8 +1,8 @@
 import Foundation
 import OSLog
 
-/// Analysiert einen Modulordner inkrementell: nur neue oder geänderte Dateien (Fingerprint aus
-/// Größe + Änderungsdatum) werden neu gelesen, entfernte Dateien fallen heraus. Danach werden
+/// Analysiert einen Modulordner inkrementell: nur neue oder geänderte Dateien werden neu gelesen, entfernte Dateien
+/// fallen heraus. Größe + Änderungsdatum sind die schnelle Vorprüfung, bei Abweichung entscheidet der Inhalts-Hash. Danach werden
 /// Modus (strukturiert/unstrukturiert), Gruppen und – falls noch keiner bekannt ist – der
 /// Klausurtermin bestimmt.
 struct ModuleAnalysisEngine: Sendable {
@@ -27,6 +27,8 @@ struct ModuleAnalysisEngine: Sendable {
         var failedFiles: [String]
         /// Seitentexte der neu gelesenen Dateien für den Modul-Chat (Schlüssel = relativer Pfad).
         var chatContexts: [String: DocumentChatContext] = [:]
+        /// Dateien mit gleichem Inhalt, aber neuem Pfad bzw. Fingerabdruck: Chat-Kontext übernehmen statt neu lesen.
+        var chatMoves: [ChatContextMove] = []
     }
 
     struct DocumentFile: Sendable, Hashable {
@@ -38,7 +40,9 @@ struct ModuleAnalysisEngine: Sendable {
 
     private static let logger = Logger(subsystem: "de.unisheets.app", category: "Analysis")
 
-    func analyze(moduleURL: URL, moduleNodeID: UUID, moduleName: String, existing: ModuleIndex?,
+    /// `force` („Modul neu analysieren“): alle Dateien neu lesen. KI-Felder einer Datei mit gleichem Inhalt
+    /// (gleicher Inhalts-Hash) bleiben trotzdem erhalten (`LocalAIRefinement.carryAI`).
+    func analyze(moduleURL: URL, moduleNodeID: UUID, moduleName: String, existing: ModuleIndex?, force: Bool = false,
                  progress: @Sendable (Progress) -> Void = { _ in }) async throws -> Result {
         let files = listDocuments(in: moduleURL)
         let topLevel = (try? FolderScanner(maxDepth: 1).scan(root: moduleURL).children) ?? []
@@ -49,9 +53,16 @@ struct ModuleAnalysisEngine: Sendable {
         if !index.modeIsUserDefined { index.mode = detectedMode }
 
         let known = Dictionary(index.documents.map { ($0.relativePath, $0) }, uniquingKeysWith: { a, _ in a })
-        let pending = files.filter { file in
+        let pending = force ? files : files.filter { file in
             guard let doc = known[file.relativePath] else { return true }
             return file.fingerprint == nil || doc.fingerprint != file.fingerprint
+        }
+        let pendingPaths = Set(pending.map(\.relativePath))
+        // Ältere Indizes: Inhalts-Hash unveränderter Dateien einmalig nachrechnen (nur Hash, kein Neulesen des Inhalts).
+        var backfilled: [String: String] = [:]
+        for file in files where !pendingPaths.contains(file.relativePath) && known[file.relativePath]?.contentHash == nil {
+            try Task.checkCancellation()
+            backfilled[file.relativePath] = ContentHash.sha256(of: file.url)
         }
         let currentPaths = Set(files.map(\.relativePath))
         let removedCount = index.documents.filter { !currentPaths.contains($0.relativePath) }.count
@@ -60,26 +71,69 @@ struct ModuleAnalysisEngine: Sendable {
             || (index.groups.isEmpty && !files.isEmpty)
         // Prüfungspläne liegen meist neben dem Modulordner (Semesterordner): nur neue/geänderte Dateien lesen.
         let unscannedPlans = index.examDate == nil ? Self.unscannedPlanFiles(near: moduleURL, scanned: index.examScan ?? []) : []
-        guard needsRegroup || existing == nil || !unscannedPlans.isEmpty else {
+        guard needsRegroup || existing == nil || !unscannedPlans.isEmpty || !backfilled.isEmpty else {
             return Result(index: index, changed: false, analyzedFiles: 0, failedFiles: [])
         }
 
         var documents = known.filter { currentPaths.contains($0.key) }
+        for (path, hash) in backfilled {
+            documents[path]?.contentHash = hash
+            if documents[path]?.notes?.aiRefinedAt != nil, documents[path]?.notes?.aiSourceHash == nil { documents[path]?.notes?.aiSourceHash = hash }
+        }
+        // Gleicher Inhalt? Zuerst am selben Pfad; sonst unter den Einträgen, deren Pfad fehlt oder jetzt anderen Inhalt hat
+        // (Datei umbenannt oder verschoben): Dokument-ID, Notizen und KI-Felder ziehen mit um.
+        var hashes: [String: String] = [:]
+        for file in pending {
+            try Task.checkCancellation()
+            hashes[file.relativePath] = ContentHash.sha256(of: file.url)
+        }
+        var previous: [String: IndexedDocument] = [:]
+        for file in pending {
+            if let doc = known[file.relativePath], Self.sameContent(doc, hash: hashes[file.relativePath], fingerprint: file.fingerprint) {
+                previous[file.relativePath] = doc
+            }
+        }
+        var homeless = index.documents.filter {
+            $0.contentHash != nil && (!currentPaths.contains($0.relativePath) || (pendingPaths.contains($0.relativePath) && previous[$0.relativePath] == nil))
+        }
+        var movedIDs = Set<UUID>()
+        for file in pending where previous[file.relativePath] == nil {
+            guard let hash = hashes[file.relativePath], let i = homeless.firstIndex(where: { $0.contentHash == hash }) else { continue }
+            let doc = homeless.remove(at: i)
+            previous[file.relativePath] = doc
+            movedIDs.insert(doc.id)
+        }
+        var moves: [ChatContextMove] = []
         var examSources: [(lines: [String], source: ExamDate.Source, planFile: Bool)] = []
         var failed: [String] = []
         var chatContexts: [String: DocumentChatContext] = [:]
         progress(Progress(completed: 0, total: pending.count, currentFile: pending.first?.relativePath))
+        var reused = 0
         for (offset, file) in pending.enumerated() {
             try Task.checkCancellation()
             progress(Progress(completed: offset, total: pending.count, currentFile: file.relativePath))
-            let documentID = known[file.relativePath]?.id ?? UUID()
+            let hash = hashes[file.relativePath]
+            let old = previous[file.relativePath]
+            if let old, old.relativePath != file.relativePath || old.fingerprint != file.fingerprint {
+                moves.append(ChatContextMove(from: old.relativePath, to: file.relativePath, fingerprint: file.fingerprint ?? old.fingerprint))
+            }
+            // Gleicher Inhalt: nicht neu lesen, alles behalten. Dateien ohne Notizen (Lesefehler) bekommen einen neuen Versuch.
+            if let old, !force, old.notes != nil {
+                documents[file.relativePath] = Self.relocated(old, to: file, hash: hash, moduleName: moduleName)
+                reused += 1
+                continue
+            }
+            let documentID = old?.id ?? known[file.relativePath].flatMap { movedIDs.contains($0.id) ? nil : $0.id } ?? UUID()
             do {
                 // Pool je Datei: Dokument, Bilder und OCR-Zwischenergebnisse nach jeder Datei freigeben.
                 let detailed = try autoreleasepool {
                     try analyzer.analyzeDetailed(fileAt: file.url, relativePath: file.relativePath,
                                                  fileType: file.type, documentID: documentID, moduleName: moduleName)
                 }
-                documents[file.relativePath] = detailed.document
+                var fresh = detailed.document
+                fresh.contentHash = hash
+                if let old { fresh = LocalAIRefinement.carryAI(from: old, to: fresh) }
+                documents[file.relativePath] = fresh
                 chatContexts[file.relativePath] = DocumentChatContext(fingerprint: detailed.document.fingerprint,
                                                                       pages: detailed.pages.map { ($0.index, $0.plainText) })
                 let name = file.url.lastPathComponent
@@ -95,7 +149,7 @@ struct ModuleAnalysisEngine: Sendable {
                     id: documentID, relativePath: file.relativePath, fileType: file.type,
                     fingerprint: file.fingerprint ?? FileFingerprint(size: 0, modifiedAt: .distantPast), pageCount: 0,
                     title: DocumentStructurer.titleFromFileName(file.url.lastPathComponent), usedOCR: false,
-                    keywords: [], topics: [], analyzedAt: Date())
+                    keywords: [], topics: [], analyzedAt: Date(), contentHash: hash)
             }
         }
         progress(Progress(completed: pending.count, total: pending.count, currentFile: nil))
@@ -133,8 +187,36 @@ struct ModuleAnalysisEngine: Sendable {
         }
         index.lastAnalyzedAt = Date()
         index.schemaVersion = ModuleIndex.currentSchemaVersion
-        return Result(index: index, changed: true, analyzedFiles: pending.count - failed.count, failedFiles: failed,
-                      chatContexts: chatContexts)
+        return Result(index: index, changed: true, analyzedFiles: pending.count - failed.count - reused, failedFiles: failed,
+                      chatContexts: chatContexts, chatMoves: moves)
+    }
+
+    /// Eintrag mit gleichem Inhalt unter neuem Pfad bzw. Fingerabdruck. Nach einer Umbenennung folgen Titel (soweit er aus
+    /// dem Dateinamen stammt) und Nummer dem neuen Namen.
+    /// shortcut: Die Art (Übung, Vorlesung …) bleibt; erst „Modul neu analysieren“ bestimmt sie nach einem Ordnerwechsel neu.
+    static func relocated(_ old: IndexedDocument, to file: DocumentFile, hash: String?, moduleName: String) -> IndexedDocument {
+        var doc = old
+        doc.relativePath = file.relativePath
+        doc.fingerprint = file.fingerprint ?? old.fingerprint
+        doc.contentHash = hash ?? old.contentHash
+        if doc.notes?.aiRefinedAt != nil, doc.notes?.aiSourceHash == nil { doc.notes?.aiSourceHash = doc.contentHash }
+        let name = file.url.lastPathComponent
+        guard name != (old.relativePath as NSString).lastPathComponent else { return doc }
+        let title = DocumentTitleResolver.resolve(
+            fileName: name, moduleName: moduleName, kind: old.resolvedKind, metadataTitle: nil, contentCandidates: [old.title],
+            taskTitles: old.notes?.tasks.map(\.title) ?? [], topicTitles: NotesBuilder.overviewTopicTitles(old.topics), keywords: old.keywords)
+        if title.source == .fileName || old.titleSource == .fileName {
+            doc.displayTitle = title.title
+            doc.titleSource = title.source
+        }
+        doc.sequenceNumber = DocumentKindClassifier.sequenceNumber(fileName: name, kind: old.resolvedKind)
+        return doc
+    }
+
+    /// Gleicher Inhalt wie im Index? Mit Hash über den Hash, bei älteren Einträgen ohne Hash über den Fingerabdruck.
+    static func sameContent(_ doc: IndexedDocument, hash: String?, fingerprint: FileFingerprint?) -> Bool {
+        if let known = doc.contentHash { return known == hash }
+        return fingerprint != nil && doc.fingerprint == fingerprint
     }
 
     /// Alle unterstützten Dokumente unterhalb des Modulordners (rekursiv, ohne versteckte Dateien,

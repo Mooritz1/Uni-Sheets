@@ -18,8 +18,48 @@ enum LocalAIRefinement {
     /// offen, damit ein eingerichtetes lokales Modell sie durch die ausführlichere Auswertung ersetzt.
     static func needsRefinement(_ doc: IndexedDocument, replacingApple: Bool = false) -> Bool {
         guard let notes = doc.notes, doc.kind != .organisational, doc.pageCount > 0 else { return false }
-        if notes.aiRefinedAt == nil { return true }
+        if notes.aiRefinedAt == nil || !matchesContent(doc) { return true }
         return replacingApple && isAppleResult(notes)
+    }
+
+    /// Beruhen die KI-Felder auf dem aktuellen Dateiinhalt? Ältere Einträge ohne Hash gelten als passend.
+    static func matchesContent(_ doc: IndexedDocument) -> Bool {
+        guard let source = doc.notes?.aiSourceHash, let content = doc.contentHash else { return true }
+        return source == content
+    }
+
+    /// In voller Tiefe ausgewertet und der Inhalt ist unverändert: kein KI-Lauf fasst die Datei noch an, egal von welchem
+    /// Modell die Fassung stammt. Verworfen wird sie nur über „Neu auswerten“ (`clear`).
+    static func isFinal(_ doc: IndexedDocument) -> Bool {
+        guard let notes = doc.notes else { return false }
+        return notes.aiRefinedAt != nil && notes.aiDepth == "deep" && matchesContent(doc)
+    }
+
+    /// Übernimmt alle KI-Felder einer Datei mit gleichem Inhalt in ihre neue eingebaute Analyse („Modul neu analysieren“).
+    /// Themen bekommen dabei neue IDs, zugeordnet wird deshalb über Titel und Seite.
+    static func carryAI(from old: IndexedDocument, to fresh: IndexedDocument) -> IndexedDocument {
+        func key(_ title: String, _ page: Int) -> String { "\(page)|\(title)" }
+        var doc = fresh
+        let explanations = Dictionary(old.topics.flatMap(\.flattened).compactMap { t in t.aiExplanation.map { (key(t.title, t.pageIndex), $0) } },
+                                      uniquingKeysWith: { a, _ in a })
+        func explain(_ topic: Topic) -> Topic {
+            var t = topic
+            t.aiExplanation = explanations[key(t.title, t.pageIndex)]
+            t.subtopics = t.subtopics.map(explain)
+            return t
+        }
+        doc.topics = doc.topics.map(explain)
+        guard let from = old.notes, var notes = fresh.notes else { return doc }
+        notes.aiOverview = from.aiOverview; notes.aiKeyPoints = from.aiKeyPoints; notes.aiTerms = from.aiTerms
+        notes.aiFormulas = from.aiFormulas; notes.aiExamFocus = from.aiExamFocus
+        notes.aiModel = from.aiModel; notes.aiRefinedAt = from.aiRefinedAt; notes.aiDepth = from.aiDepth
+        notes.aiCards = from.aiCards; notes.aiCardsModel = from.aiCardsModel
+        notes.aiSourceHash = from.aiSourceHash ?? (from.aiRefinedAt == nil ? nil : fresh.contentHash)
+        notes.aiAnnotationKeys = from.aiAnnotationKeys
+        let summaries = Dictionary(from.digests.compactMap { d in d.aiSummary.map { (key(d.title, d.pageIndex), $0) } }, uniquingKeysWith: { a, _ in a })
+        for i in notes.digests.indices { notes.digests[i].aiSummary = summaries[key(notes.digests[i].title, notes.digests[i].pageIndex)] }
+        doc.notes = notes
+        return doc
     }
 
     static func isAppleResult(_ notes: DocumentNotes) -> Bool {
@@ -90,6 +130,7 @@ enum LocalAIRefinement {
         if !out.examFocus.isEmpty { notes.aiExamFocus = out.examFocus }
         notes.aiModel = out.model
         notes.aiRefinedAt = now
+        notes.aiSourceHash = doc.contentHash
         result.notes = notes
         return result
     }
@@ -100,6 +141,7 @@ enum LocalAIRefinement {
         notes.aiOverview = nil; notes.aiKeyPoints = nil; notes.aiTerms = nil; notes.aiExamFocus = nil
         notes.aiModel = nil; notes.aiRefinedAt = nil
         notes.aiDepth = nil; notes.aiCards = nil; notes.aiCardsModel = nil
+        notes.aiFormulas = nil; notes.aiSourceHash = nil; notes.aiAnnotationKeys = nil
         for i in notes.digests.indices { notes.digests[i].aiSummary = nil }
         d.notes = notes
         return d

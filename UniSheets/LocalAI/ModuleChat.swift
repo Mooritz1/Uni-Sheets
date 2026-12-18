@@ -57,13 +57,28 @@ struct DocumentChatContext: Codable, Sendable, Hashable {
     }
 }
 
+/// Datei mit gleichem Inhalt unter neuem Pfad bzw. Fingerabdruck (aus der Analyse). Spiegel: `ChatContextMove` in chat.ts.
+struct ChatContextMove: Sendable, Equatable {
+    var from: String
+    var to: String
+    var fingerprint: FileFingerprint
+}
+
 /// Alle Datei-Kontexte eines Moduls, Schlüssel = relativer Pfad. Datei `ChatContext/<modul-id>.json`.
 struct ModuleChatContext: Codable, Sendable, Equatable {
     var version = 1
     var documents: [String: DocumentChatContext] = [:]
 
-    /// Übernimmt neue Kontexte und entfernt Dateien, die es nicht mehr gibt.
-    mutating func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>) {
+    /// Übernimmt neue Kontexte und entfernt Dateien, die es nicht mehr gibt. `moves`: gleicher Inhalt unter neuem
+    /// Pfad bzw. Fingerabdruck – vorhandener Kontext wird übernommen statt neu gelesen.
+    mutating func merge(_ fresh: [String: DocumentChatContext], keeping paths: Set<String>, moves: [ChatContextMove] = []) {
+        let before = documents
+        for move in moves where fresh[move.to] == nil {
+            guard var moved = before[move.from] else { continue }
+            moved.size = move.fingerprint.size
+            moved.modifiedAt = (move.fingerprint.modifiedAt.timeIntervalSince1970 * 1_000).rounded()
+            documents[move.to] = moved
+        }
         for (path, context) in fresh { documents[path] = context }
         documents = documents.filter { paths.contains($0.key) }
     }
@@ -140,6 +155,11 @@ enum ChatRetriever {
     /// Kontext-Stellen eines Moduls: Seitentexte aus `ChatContext`, dazu für Seiten ohne (genug) Text, etwa Scans,
     /// Themen, Stichpunkte, Kurzfassungen und Begriffe aus der Analyse (inklusive Texterkennung und KI-Notizen) und je
     /// Datei ein Überblick mit Klausur-Schwerpunkten.
+    /// Formel als eine Zeile („Ohmsches Gesetz: U = R · I (U: Spannung [V])“). Spiegel: `formulaLine` in chat.ts.
+    static func formulaLine(_ f: FormulaEntry) -> String {
+        (f.label.map { "\($0): " } ?? "") + f.expression + (f.symbols.isEmpty ? "" : " (\(f.symbols.joined(separator: "; ")))")
+    }
+
     static func snippets(index: ModuleIndex, context: ModuleChatContext) -> [ChatSnippet] {
         var out: [ChatSnippet] = []
         for doc in index.documents {
@@ -157,6 +177,9 @@ enum ChatRetriever {
             }
             for term in (doc.notes?.aiTerms ?? []) + (doc.notes?.definitions ?? []) {
                 byPage[term.pageIndex, default: []].append("\(term.term): \(term.explanation)")
+            }
+            for f in doc.notes?.aiFormulas ?? [] {
+                byPage[f.pageIndex, default: []].append(ChatRetriever.formulaLine(f))
             }
             for (page, lines) in byPage.sorted(by: { $0.key < $1.key }) where !covered.contains(page) {
                 let text = DocumentChatContext.clean(lines.joined(separator: "\n"))

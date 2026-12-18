@@ -382,7 +382,7 @@ private struct ModuleOptionsMenu: View {
                 }
             }
             Divider()
-            Button("Modul neu analysieren") { Task { await model.analysis.reanalyzeCompletely(moduleID) } }
+            Button("Modul neu analysieren") { model.analysis.reanalyzeCompletely(moduleID) }
             Button("Im Finder zeigen") { model.revealInFinder(moduleID) }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
