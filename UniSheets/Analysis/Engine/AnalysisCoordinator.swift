@@ -59,6 +59,16 @@ final class AnalysisCoordinator {
     @ObservationIgnored private var knowledgeDone: Set<UUID> = []
     @ObservationIgnored private var knowledgeWindow: Date?
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// Laufende KI-Aufgabe (eine Datei oder ein Modul-Wissen), einzeln abbrechbar.
+    @ObservationIgnored private var aiTask: Task<Void, Never>?
+    /// Modelle, die seit dem letzten Entladen benutzt wurden.
+    @ObservationIgnored private var usedModels: Set<String> = []
+    /// Der Stromschutz (`AIPower`) hat die Auswertung angehalten.
+    @ObservationIgnored private var powerBlocked = false
+    /// Der Nutzer hat „Anhalten“ gedrückt: nicht von selbst weitermachen, wenn das Netzteil angeschlossen wird.
+    @ObservationIgnored private var stoppedByUser = false
+    /// Module, die `scheduleAllRefinements` gerade noch lädt.
+    @ObservationIgnored private var pendingSchedules = 0
     /// Module, deren Notizen noch mit dem lokalen Sprachmodell verfeinert werden sollen.
     @ObservationIgnored private var refineModules: [UUID] = []
     @ObservationIgnored private var failedRefinements: Set<UUID> = []
@@ -142,6 +152,7 @@ final class AnalysisCoordinator {
         queue.removeAll()
         chatBackfill.removeAll()
         refineModules.removeAll()
+        aiTask?.cancel()
         worker?.cancel()
     }
 
@@ -173,19 +184,38 @@ final class AnalysisCoordinator {
                 } else if let id = self.dequeueChatContext() {
                     _ = await self.ensureChatContext(for: id)
                 } else if let job = self.nextRefinement() {
-                    await self.refine(moduleID: job.moduleID, documentID: job.documentID)
+                    await self.runAI { await $0.refine(moduleID: job.moduleID, documentID: job.documentID) }
                 } else if let id = self.nextKnowledgeJob() {
-                    await self.improveKnowledge(id)
+                    await self.runAI { await $0.improveKnowledge(id) }
                 } else {
                     break
                 }
             }
             self?.worker = nil
             self?.refiningFile = nil
-            if let settings = self?.model?.settings.localAI, settings.isServerConfigured {
-                await LocalAIClient(settings: settings).unload()
-            }
+            self?.finishRunIfIdle()
+            await self?.unloadUsed()
         }
+    }
+
+    /// KI-Arbeit in einer eigenen Aufgabe: Anhalten und Stromschutz brechen nur sie ab, nicht die eingebaute Analyse.
+    private func runAI(_ work: @escaping @MainActor (AnalysisCoordinator) async -> Void) async {
+        let task = Task { await work(self) }
+        aiTask = task
+        await task.value
+        aiTask = nil
+    }
+
+    /// Alles ausgewertet oder angehalten: Ein Akku-Override gilt nicht für den nächsten Lauf.
+    private func finishRunIfIdle() {
+        if worker == nil, pendingSchedules == 0 { model?.aiPower.end(.analysis) }
+    }
+
+    private func unloadUsed(timeout: TimeInterval = 10) async {
+        let names = usedModels
+        usedModels = []
+        guard let settings = model?.settings.localAI, settings.isServerConfigured else { return }
+        for name in names { await LocalAIClient(settings: settings).unload(name, timeout: timeout) }
     }
 
     /// Jedes Modul bekommt seinen eigenen Chat-Kontext: alle verknüpften Module prüfen und Fehlendes nachholen
@@ -379,7 +409,8 @@ final class AnalysisCoordinator {
     // MARK: KI-Feinschliff der Lernnotizen (optional)
 
     private var refinementEnabled: Bool {
-        guard let ai = model?.settings.localAI, ai.notes else { return false }
+        guard let model, model.settings.localAI.notes, model.aiPower.block(for: .analysis) == nil, LocalAISetup.shared.benchmarking == nil else { return false }
+        let ai = model.settings.localAI
         if !manualRunOutsideWindow && !ai.schedule.allowsRefinement(at: Date()) { return false }
         switch ai.provider {
         case .off: return false
@@ -406,30 +437,93 @@ final class AnalysisCoordinator {
         guard let model else { return }
         scheduleChatContexts()
         aiLastError = nil
+        stoppedByUser = false
         failedRefinements.removeAll()
-        for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
-            Task { await self.loadIndex(for: node.id); await model.annotations.load(node.id); self.scheduleRefinement(node.id) }
+        let modules = model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }
+        pendingSchedules += modules.count
+        for node in modules {
+            Task {
+                await self.loadIndex(for: node.id)
+                await model.annotations.load(node.id)
+                self.scheduleRefinement(node.id)
+                self.pendingSchedules -= 1
+                self.finishRunIfIdle()
+            }
         }
+        finishRunIfIdle()
+    }
+
+    /// „Jetzt auswerten“ bzw. „Neu auswerten“. `onBattery`: Der Nutzer hat der Akku-Warnung für diesen einen Lauf zugestimmt.
+    /// Lässt der Stromschutz den Lauf nicht zu, passiert nichts (auch keine Ergebnisse werden verworfen).
+    func startRefinement(redo: Bool = false, onBattery: Bool = false) async {
+        guard let model else { return }
+        if onBattery {
+            // Den Lauf startet diese Funktion selbst, nicht zusätzlich `powerChanged`.
+            powerBlocked = false
+            model.aiPower.allowOnBattery(.analysis)
+        } else {
+            model.aiPower.refresh()
+        }
+        guard model.aiPower.block(for: .analysis) == nil else { return }
+        if !model.settings.localAI.schedule.allowsRefinement(at: Date()) { manualRunOutsideWindow = true }
+        if redo { await redoRefinement(nil) } else { scheduleAllRefinements() }
+    }
+
+    // MARK: Stromschutz (siehe `AIPower`)
+
+    /// Netzteil, Akkustand oder Fenster geprüft: Auswertung sofort anhalten bzw. (`resume`) danach von selbst weitermachen.
+    func powerChanged(resume: Bool) {
+        guard let model else { return }
+        let blocked = model.aiPower.block(for: .analysis) != nil
+        guard blocked != powerBlocked else { return }
+        powerBlocked = blocked
+        if blocked {
+            logger.notice("Lokale KI pausiert (Stromschutz)")
+            cancelRefinement()
+            Task { await unloadUsed() }
+        } else if resume, !stoppedByUser {
+            scheduleAllRefinements()
+        }
+    }
+
+    /// Bricht die laufende Anfrage ab und leert die Warteschlange. Fertige Dateien sind schon gespeichert, die unterbrochene
+    /// bleibt offen und kommt beim nächsten `scheduleAllRefinements` erneut dran.
+    private func cancelRefinement() {
+        aiTask?.cancel()
+        refineModules.removeAll()
+        knowledgeQueue.removeAll()
+        refinement = [:]
+        refiningFile = nil
+    }
+
+    /// Vor dem Beenden der App: KI anhalten und den Speicher des Servers freigeben (kurz, damit das Beenden nicht hängt).
+    func shutDownAI() async {
+        cancelRefinement()
+        await unloadUsed(timeout: 2)
     }
 
     /// Verwirft die KI-Ergebnisse eines Moduls (oder aller) und wertet neu aus, z. B. nach einem Modellwechsel.
     func redoRefinement(_ moduleID: UUID?) async {
         guard let model else { return }
         let ids = moduleID.map { [$0] } ?? model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }.map(\.id)
+        // Zählt schon als Lauf, damit ein Akku-Override nicht mittendrin endet.
+        pendingSchedules += 1
         for id in ids {
             guard await loadIndex(for: id) != nil else { continue }
+            // Netzteil weg: nichts verwerfen, was gerade nicht neu ausgewertet werden darf.
+            guard model.aiPower.block(for: .analysis) == nil else { break }
             _ = try? await mutateIndex(id) { index in index.documents = index.documents.map(LocalAIRefinement.clear) }
         }
+        pendingSchedules -= 1
         scheduleAllRefinements()
     }
 
     /// Hält die KI-Auswertung an (bis zur nächsten Einstellungsänderung oder „Jetzt auswerten“).
-    func stopRefinement() {
+    func stopRefinement(byUser: Bool = false) {
         manualRunOutsideWindow = false
-        refineModules.removeAll()
-        knowledgeQueue.removeAll()
-        refinement = [:]
-        refiningFile = nil
+        stoppedByUser = byUser
+        cancelRefinement()
+        model?.aiPower.end(.analysis)
     }
 
     private func scheduleRefinement(_ moduleID: UUID) {
@@ -523,6 +617,7 @@ final class AnalysisCoordinator {
         var ai = model.settings.localAI.nightRun(override: nightModelOverride)
         ai.preset = .thorough
         refiningFile = "Modul-Wissen: \(title)"
+        usedModels.insert(ai.model)
         let prompt = ModuleKnowledge.improvePrompt(moduleTitle: title, knowledge: ModuleKnowledge.digest(text, limit: 5_000), material: material,
                                                    existingNotes: ModuleKnowledge.keep("notizen", in: text) ?? "",
                                                    replaceSummary: ModuleKnowledge.summaryIsReplaceable(text))
@@ -530,11 +625,15 @@ final class AnalysisCoordinator {
             let reply = try await LocalAIEngine(settings: ai, timeout: 1_800).client.chat(AIChatRequest(system: LocalAIPrompts.system, prompt: prompt,
                                                                                   schema: ModuleKnowledge.improveSchema, maxTokens: 2_400, temperature: 0.3))
             let improvement = ModuleKnowledge.parseImprovement(reply, index: index, model: ai.model, date: date)
+            try Task.checkCancellation()
             // Datei erneut lesen: Moritz oder „Merken“ könnten sie inzwischen geändert haben.
             let latest = ModuleKnowledge.read(url) ?? text
             let updated = ModuleKnowledge.applying(improvement, to: latest, model: ai.model, date: date)
             if updated != latest { try ModuleKnowledge.write(updated, to: url) }
             logger.info("Modul-Wissen verbessert: \(improvement.notes.count) Notiz(en)")
+        } catch where Task.isCancelled {
+            // Unterbrochen (z. B. Netzteil weg): dieses Modul beim Weitermachen erneut.
+            knowledgeDone.remove(moduleID)
         } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
             if error.kind != .cancelled { aiLastError = error.message }
             stopRefinement()
@@ -603,6 +702,7 @@ final class AnalysisCoordinator {
             if ai.schedule.thorough || ai.schedule.deepAnalysis { ai.preset = .thorough }
         }
         let engine = LocalAIEngine(settings: ai, timeout: night == nil ? 300 : 1_800)
+        usedModels.insert(ai.model)
         let access = SecurityScopedAccess(moduleURL)
         refiningFile = LocalAIEngine.title(of: document)
         do {
@@ -624,6 +724,7 @@ final class AnalysisCoordinator {
                 updated.notes?.aiCardsModel = ai.model
             }
             withExtendedLifetime(access) {}
+            try Task.checkCancellation()
             _ = try await mutateIndex(moduleID) { index in
                 guard let d = index.documents.firstIndex(where: { $0.id == documentID }),
                       index.documents[d].fingerprint == document.fingerprint else { return }
@@ -631,6 +732,9 @@ final class AnalysisCoordinator {
             }
             runStats.refined += 1
             aiLastError = nil
+        } catch where Task.isCancelled {
+            // Angehalten oder Stromschutz: Die Datei ist weder fertig noch fehlgeschlagen und kommt später erneut dran.
+            logger.notice("KI-Auswertung unterbrochen")
         } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
             // Server aus oder Modell fehlt: nicht jede Datei einzeln scheitern lassen, sondern anhalten.
             if error.kind != .cancelled { aiLastError = error.message }
@@ -673,12 +777,12 @@ final class AnalysisCoordinator {
                 digests[i].aiSummary = text
             }
             // Analyse hat Vorrang: neue Arbeit in der Warteschlange → später weitermachen.
-            if !queue.isEmpty { break }
+            if !queue.isEmpty || Task.isCancelled { break }
         }
         withExtendedLifetime(access) {}
         let summaries = digests.map { "\($0.title): \($0.aiSummary ?? $0.summary)" }
         let overview = try? await writer.overview(documentTitle: title, topicSummaries: summaries)
-        let finished = queue.isEmpty || digests.allSatisfy { $0.aiSummary != nil }
+        let finished = !Task.isCancelled && (queue.isEmpty || digests.allSatisfy { $0.aiSummary != nil })
         do {
             _ = try await mutateIndex(moduleID) { index in
                 guard let d = index.documents.firstIndex(where: { $0.id == documentID }),

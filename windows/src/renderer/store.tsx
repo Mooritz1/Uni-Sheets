@@ -6,6 +6,7 @@ import { defaultSettings } from "../core/types";
 import type { AppState } from "../shared/api";
 import { api, onEvent } from "./lib/bridge";
 import { initialTimer, pause as tPause, reset as tReset, skip as tSkip, start as tStart, tick, type TimerState } from "./lib/timer";
+import { startBatteryReports } from "./lib/power";
 import { playSignal } from "./lib/sound";
 
 export interface Nav { id: string; origin?: { x: number; y: number }; back?: boolean }
@@ -77,6 +78,8 @@ export function AppProvider({ children: content }: { children: React.ReactNode }
       else if (e.type === "aiCards") setAICards(e.done >= e.total ? null : { done: e.done, total: e.total, file: e.file });
     });
   }, []);
+
+  useEffect(() => startBatteryReports(), []);
 
   // Timer-Takt
   useEffect(() => {

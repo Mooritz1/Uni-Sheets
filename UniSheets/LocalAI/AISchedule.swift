@@ -1,7 +1,7 @@
 import Foundation
 
 /// Geplanter KI-Durchlauf, z. B. jede Nacht von 01:00 bis 07:00 (Spiegel: `windows/src/core/localai/schedule.ts`).
-/// Uni-Sheets muss dafür laufen (das Fenster darf geschlossen sein) oder `wake` ist eingerichtet (siehe `NightWake`).
+/// Der Durchlauf arbeitet nur, solange das Fenster offen ist und der Mac am Netzteil hängt (siehe `AIPower`).
 struct AISchedule: Codable, Equatable, Sendable {
     var enabled = false
     /// Beginn und Ende in Minuten nach Mitternacht. Ende vor Beginn = über Mitternacht.
@@ -25,8 +25,6 @@ struct AISchedule: Codable, Equatable, Sendable {
     var improveKnowledge = true
     /// Optional: Speicherverbraucher beenden, solange das große Nachtmodell auswertet (Standard: aus, siehe `MemoryRelief`).
     var freeMemory = MemoryReliefSettings()
-    /// Optional: Mac zum Nachtlauf wecken und Uni-Sheets unsichtbar starten (Standard: aus, siehe `NightWake`).
-    var wake = NightWakeSettings()
 
     init() {}
 
@@ -46,7 +44,6 @@ struct AISchedule: Codable, Equatable, Sendable {
         prepareCards = (try? c.decodeIfPresent(Bool.self, forKey: .prepareCards)) ?? d.prepareCards
         improveKnowledge = (try? c.decodeIfPresent(Bool.self, forKey: .improveKnowledge)) ?? d.improveKnowledge
         freeMemory = (try? c.decodeIfPresent(MemoryReliefSettings.self, forKey: .freeMemory)) ?? d.freeMemory
-        wake = (try? c.decodeIfPresent(NightWakeSettings.self, forKey: .wake)) ?? d.wake
     }
 
     /// Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden).

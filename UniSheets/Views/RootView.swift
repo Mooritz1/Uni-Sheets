@@ -43,6 +43,7 @@ struct RootView: View {
             }
         }
         .modifier(BubbleEditingDialogs())
+        .modifier(LegacyWakePrompt())
         .environment(editor)
         .environment(\.themeContext, themeContext)
         .tint(Theme.controlTint(model.settings.accent))

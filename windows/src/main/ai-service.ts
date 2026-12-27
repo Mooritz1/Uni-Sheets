@@ -12,7 +12,7 @@ import {
   BENCHMARK_TITLE, benchmarkBatch, scoreBenchmark, forRole,
   BENCHMARK_CHAT_MODULE, BENCHMARK_ANSWER_QUESTION, BENCHMARK_HONESTY_QUESTION, benchmarkChatPrompt, chatSystemPrompt, scoreAnswer, scoreCards, scoreHonesty,
   scoreDepth, scoreRelevance, aiGenKey, IMPROVE_SCHEMA, applyingImprovement, improvePrompt, isLean, keepBlock, knowledgeDigest, knowledgeMaterial,
-  knowledgeSkeleton, parseImprovement, summaryIsReplaceable, today, type Depth,
+  knowledgeSkeleton, parseImprovement, summaryIsReplaceable, today, powerText, type Depth, type PowerBlock, type PowerInfo, type PowerScope,
   type AICard, type AIStatus, type BenchmarkResult, type LocalAISettings, type ModelInfo, type NotesResult,
 } from "../core/localai";
 import { benchmarkSlideJPEG } from "./benchmark-slide";
@@ -35,6 +35,8 @@ export interface AIActivity {
   scheduledUntil: number | null;
   /** Außerhalb des geplanten Zeitraums trotzdem auswerten („Jetzt trotzdem auswerten“). */
   manualRun: boolean;
+  /** Stromschutz: Sperre, Override und Akkustand (setzt `AppService.checkPower`). */
+  power: PowerInfo;
 }
 
 export interface AIHost {
@@ -55,6 +57,10 @@ export interface AIHost {
   knowledge?: KnowledgeStore;
   /** Markierungen, Kommentare, Lesezeichen des Moduls. */
   annotations?(moduleID: string): ModuleAnnotations;
+  /** Stromschutz: Grund, warum die KI für diesen Zweck gerade nicht laufen darf (null = sie darf). */
+  powerBlock?(scope: PowerScope): PowerBlock | null;
+  /** Ein Lauf ist zu Ende: Ein Override für ihn gilt nicht weiter. */
+  runFinished?(scope: PowerScope): void;
 }
 
 /** Was der geplante Durchlauf an schon ausgewerteten Dateien noch tun soll. Spiegel: `AnalysisCoordinator.NightPlan`. */
@@ -111,7 +117,7 @@ const docTitle = (d: IndexedDocument) => d.displayTitle || d.title || path.basen
 const flat = (ts: Topic[]): Topic[] => ts.flatMap((t) => [t, ...flat(t.subtopics)]);
 
 export class AIService {
-  activity: AIActivity = { refining: null, pull: null, lastError: null, scheduledUntil: null, manualRun: false, benchmark: { running: false, done: 0, total: 0, results: [] } };
+  activity: AIActivity = { refining: null, pull: null, lastError: null, scheduledUntil: null, manualRun: false, power: { block: null, override: null, canOverride: false, percent: null }, benchmark: { running: false, done: 0, total: 0, results: [] } };
   private benchAbort: AbortController | null = null;
   private queue: string[] = [];
   private running = false;
@@ -126,6 +132,8 @@ export class AIService {
   nightModelOverride: string | null = null;
   /** Vom Nachtlauf ausgewertete bzw. fehlgeschlagene Dateien (setzt `AppService` zu Beginn zurück). */
   runStats = { refined: 0, failed: 0 };
+  /** Modelle, die die Hintergrund-Auswertung seit dem letzten Entladen benutzt hat. */
+  private used = new Set<string>();
   private nightSettings(s = this.host.settings()): LocalAISettings { const n = forRole(s, "night"); return this.nightModelOverride ? { ...n, model: this.nightModelOverride } : n; }
 
   constructor(private host: AIHost) {
@@ -157,12 +165,32 @@ export class AIService {
   private emit(patch: Partial<AIActivity>) { this.activity = { ...this.activity, ...patch }; this.host.emitActivity(this.activity); }
   private get enabled() {
     const s = this.host.settings();
-    return isConfigured(s) && s.notes && (this.activity.manualRun || allowsRefinement(s.schedule, new Date()));
+    return isConfigured(s) && s.notes && !this.blocked("analysis") && (this.activity.manualRun || allowsRefinement(s.schedule, new Date()));
+  }
+  private blocked(scope: PowerScope) { return this.host.powerBlock?.(scope) ?? null; }
+  /** Abbruch-Schalter für die nächste Anfrage der Hintergrund-Auswertung. Wirft, wenn sie inzwischen gar nicht mehr laufen darf. */
+  private beginRequest(): AbortController {
+    if (this.stopped || this.blocked("analysis")) throw new LocalAIError("Abgebrochen", "cancelled");
+    return (this.refineAbort = new AbortController());
   }
   /** Läuft gerade eine Hintergrund-Auswertung? */
   get busy() { return this.running; }
-  /** Geplanten Durchlauf beginnen (bis `until`) bzw. beenden (null). */
-  setScheduled(until: number | null) { this.emit({ scheduledUntil: until, ...(until === null ? { manualRun: false } : {}) }); }
+  /** Geplanten Durchlauf beginnen (bis `until`) bzw. beenden oder pausieren (null). */
+  setScheduled(until: number | null) { if (this.activity.scheduledUntil !== until) this.emit({ scheduledUntil: until }); }
+  setPower(power: PowerInfo) { if (JSON.stringify(power) !== JSON.stringify(this.activity.power)) this.emit({ power }); }
+
+  /**
+   * Netzteil weg, Akku leer oder Fenster zu: laufende Anfrage sofort abbrechen und die Modelle entladen. Die Warteschlange
+   * bleibt stehen; die unterbrochene Datei kommt beim Weitermachen erneut dran, fertige Dateien sind schon gespeichert.
+   */
+  async pauseForPower(): Promise<void> {
+    this.refineAbort?.abort();
+    await this.unloadUsed();
+  }
+  private async unloadUsed(): Promise<void> {
+    const models = [...this.used]; this.used.clear();
+    if (isConfigured(this.host.settings())) await Promise.all(models.map((m) => this.client().unload(m).catch(() => {})));
+  }
   /** „Jetzt trotzdem auswerten“: Zeitplan einmalig übergehen (bis zum Stoppen oder Ende des nächsten Zeitraums). */
   setManualRun(on: boolean) { if (this.activity.manualRun !== on) this.emit({ manualRun: on }); }
 
@@ -198,27 +226,33 @@ export class AIService {
    * Die Hintergrund-Auswertung pausiert so lange; das gerade verwendete Modell kommt zuletzt und bleibt geladen.
    */
   async benchmark(models: string[]): Promise<BenchmarkResult[]> {
-    if (this.benchRunning || !models.length) return this.activity.benchmark.results;
+    if (this.benchRunning || !models.length || this.blocked("benchmark")) return this.activity.benchmark.results;
     const base = this.host.settings();
     const order = [...models.filter((m) => !sameModel(m, base.model)), ...models.filter((m) => sameModel(m, base.model))];
     const ctrl = new AbortController(); this.benchAbort = ctrl;
     this.benchRunning = true;
     this.refineAbort?.abort();
     // Ältere Ergebnisse anderer Modelle bleiben stehen; die verglichenen werden ersetzt.
-    const results: BenchmarkResult[] = this.activity.benchmark.results.filter((r) => !models.some((m) => sameModel(m, r.model)));
+    const before = this.activity.benchmark.results;
+    const results: BenchmarkResult[] = before.filter((r) => !models.some((m) => sameModel(m, r.model)));
     let done = 0;
     const update = (step?: string) => this.emit({ benchmark: { running: this.benchRunning, step, done, total: order.length, results: [...results] } });
     try {
       for (const model of order) {
         if (ctrl.signal.aborted) break;
         update(model);
-        results.push(await this.benchmarkOne(model, base, sameModel(model, base.model), ctrl.signal));
+        const result = await this.benchmarkOne(model, base, sameModel(model, base.model), ctrl.signal);
+        if (ctrl.signal.aborted) { await this.client(base).unload(model).catch(() => {}); break; }
+        results.push(result);
         done++;
         this.host.saveBenchmark?.(results);
       }
     } finally {
       this.benchRunning = false; this.benchAbort = null;
+      // Abgebrochen: Für nicht mehr getestete Modelle gilt das vorige Ergebnis weiter.
+      results.push(...before.filter((r) => !results.some((x) => sameModel(x.model, r.model))));
       update(undefined);
+      this.host.runFinished?.("benchmark");
       if (this.queue.length) void this.drain();
     }
     return results;
@@ -350,8 +384,10 @@ export class AIService {
     if (!material) return false;
     const s: LocalAISettings = { ...this.nightSettings(), preset: "thorough" };
     this.emit({ refining: { moduleID, done: 0, total: 0, currentFile: `Modul-Wissen: ${mod.name}` } });
-    const ctrl = new AbortController(); this.refineAbort = ctrl;
+    let ctrl: AbortController | null = null;
     try {
+      ctrl = this.beginRequest();
+      this.used.add(s.model);
       const reply = await new LocalAIClient(s, undefined, 1_800_000).chat({
         system: SYSTEM_PROMPT, schema: IMPROVE_SCHEMA, maxTokens: 2400, temperature: 0.3,
         prompt: improvePrompt({ moduleTitle: mod.name || "Modul", knowledge: knowledgeDigest(text, 5000), material, existingNotes: keepBlock("notizen", text) ?? "", replaceSummary: summaryIsReplaceable(text) }),
@@ -365,9 +401,11 @@ export class AIService {
       return updated !== latest;
     } catch (e: any) {
       if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "model")) { this.emit({ lastError: e.message }); this.knowledgeQueue = []; }
-      else if (!(e instanceof LocalAIError && e.kind === "cancelled")) this.host.log("warn", `Modul-Wissen nicht verbessert: ${e?.message ?? e}`);
+      // Unterbrochen (z. B. Netzteil weg): dieses Modul beim Weitermachen erneut.
+      else if (e instanceof LocalAIError && e.kind === "cancelled") { this.knowledgeDone.delete(moduleID); if (!this.stopped) this.knowledgeQueue.push(moduleID); }
+      else this.host.log("warn", `Modul-Wissen nicht verbessert: ${e?.message ?? e}`);
       return false;
-    } finally { if (this.refineAbort === ctrl) this.refineAbort = null; }
+    } finally { if (ctrl && this.refineAbort === ctrl) this.refineAbort = null; }
   }
   resume() { this.stopped = false; }
   /** Neuer Anlauf: frühere Fehler vergessen (Spiegel: `scheduleAllRefinements` auf dem Mac). */
@@ -388,12 +426,15 @@ export class AIService {
         if (this.host.analysisBusy()) await new Promise((r) => setTimeout(r, 1500));
       }
       while (this.knowledgeQueue.length && this.nightPlan && this.enabled && !this.stopped) {
+        if (this.benchRunning || this.cardsRunning) { await new Promise((r) => setTimeout(r, 1500)); continue; }
         await this.improveKnowledge(this.knowledgeQueue.shift()!);
       }
     } finally {
       this.running = false;
       this.emit({ refining: null });
-      if (isConfigured(this.host.settings())) void this.client().unload().catch(() => {});
+      if (isConfigured(this.host.settings())) { this.used.add(this.host.settings().model); void this.unloadUsed(); }
+      // Pausiert der Stromschutz den Lauf, hat `AppService` den Override schon beendet.
+      this.host.runFinished?.("analysis");
     }
   }
 
@@ -437,9 +478,9 @@ export class AIService {
         this.queue = [];
         return true;
       }
-      // Vom Modell-Vergleich unterbrochen: dieselbe Datei danach erneut.
-      if (e instanceof LocalAIError && e.kind === "cancelled" && this.benchRunning) return false;
-      if (e instanceof LocalAIError && e.kind === "cancelled") { this.queue = []; return true; }
+      // Angehalten: Warteschlange ist schon leer. Vom Modell-Vergleich oder Stromschutz unterbrochen: dieselbe Datei später erneut
+      // (`drain` hört auf, solange die KI nicht laufen darf).
+      if (e instanceof LocalAIError && e.kind === "cancelled") return this.stopped;
       this.failed.add(doc.id);
       this.runStats.failed++;
       this.host.log("warn", `KI-Auswertung übersprungen: ${e?.message ?? e}`);
@@ -453,6 +494,7 @@ export class AIService {
     // Im geplanten Durchlauf: Nachtmodell und auf Wunsch gründlich (Zeit spielt nachts keine Rolle).
     const night = this.activity.scheduledUntil !== null;
     const s: LocalAISettings = night ? { ...this.nightSettings(configured), ...(configured.schedule.thorough || configured.schedule.deepAnalysis ? { preset: "thorough" as const } : {}) } : configured;
+    this.used.add(s.model);
     // Nachts dürfen große Modelle sich Zeit lassen.
     return { s, c: new LocalAIClient(s, undefined, night ? 1_800_000 : 300_000) };
   }
@@ -465,7 +507,7 @@ export class AIService {
     const { s, c } = this.refineClient();
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
-    const ctrl = new AbortController(); this.refineAbort = ctrl;
+    const ctrl = this.beginRequest();
     const src = await aiSource({ filePath: path.join(moduleDir, ...doc.relativePath.split("/")), type: doc.fileType, sections: supplementSpecs(doc, newAnnotationKeys(doc, annotations)), vision, tuning: tuningOf(s) });
     const results: NotesResult[] = [], cards: AICard[] = [], prepared = doc.notes?.aiCards;
     for (const b of attachHints(annotations, src.batches)) {
@@ -493,7 +535,7 @@ export class AIService {
     const deep = depth === "deep", factor = deep ? 2 : 1;
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
-    const ctrl = new AbortController(); this.refineAbort = ctrl;
+    const ctrl = this.beginRequest();
     const file = path.join(moduleDir, ...doc.relativePath.split("/"));
     const src = await aiSource({ filePath: file, type: doc.fileType, sections: sectionSpecs(doc), vision, tuning: tuningOf(s) });
     const title = docTitle(doc), kind = doc.kind ?? "other";
@@ -533,7 +575,7 @@ export class AIService {
     const c = new LocalAIClient(s, undefined, 1_800_000);
     const caps = await c.capabilities();
     const vision = s.vision && (s.provider !== "ollama" || caps.length === 0 || caps.includes("vision"));
-    const ctrl = new AbortController(); this.refineAbort = ctrl;
+    const ctrl = this.beginRequest();
     const src = await aiSource({ filePath: path.join(moduleDir, ...doc.relativePath.split("/")), type: doc.fileType, sections: sectionSpecs(doc), vision, tuning: tuningOf(s) });
     const wanted = preparedCardCount(doc);
     const total = Math.max(1, src.batches.reduce((n, x) => n + x.sections.length, 0));
@@ -590,6 +632,10 @@ export class AIService {
   async generateCards(moduleID: string, o: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }, onProgress: (done: number, total: number, file?: string) => void): Promise<{ cards: AICardResult[]; errors: string[] }> {
     const s = this.host.settings();
     if (!isConfigured(s)) throw new LocalAIError("Lokale KI ist nicht eingerichtet", "model");
+    // Vorbereitete Karten brauchen kein Modell und damit auch kein Netzteil.
+    const denied = () => { const b = o.onlyPrepared ? null : this.blocked("cards"); return b && `Angehalten: ${powerText(b, this.activity.power.percent)}`; };
+    const no = denied();
+    if (no) return { cards: [], errors: [no] };
     const idx = this.host.loadIndex(moduleID), mod = this.host.resolveModule(moduleID);
     if (!idx || !mod) return { cards: [], errors: ["Modul nicht analysiert"] };
     const docs = idx.documents.filter((d) => !d.failed && d.pageCount > 0 && d.kind !== "organisational" && (!o.documentPaths?.length || o.documentPaths.includes(d.relativePath)));
@@ -602,6 +648,8 @@ export class AIService {
     this.cardsRunning = true;
     try {
     for (let i = 0; i < docs.length; i++) {
+      const stop = denied();
+      if (stop) { errors.push(stop); break; }
       const d = docs[i];
       onProgress(i, docs.length, docTitle(d));
       try {
@@ -621,7 +669,7 @@ export class AIService {
           for (const card of new AIGrounding(b).cards(parseCards(text, b))) { out.push({ ...card, documentPath: d.relativePath, documentTitle: docTitle(d) }); fronts.push(card.front); }
         }
       } catch (e: any) {
-        if (e instanceof LocalAIError && e.kind === "cancelled") break;
+        if (e instanceof LocalAIError && e.kind === "cancelled") { const why = denied(); if (why) errors.push(why); break; }
         if (e instanceof LocalAIError && (e.kind === "unreachable" || e.kind === "model")) { errors.push(e.message); break; }
         errors.push(`${docTitle(d)}: ${e?.message ?? e}`);
       }
@@ -629,6 +677,7 @@ export class AIService {
     } finally { this.cardsRunning = false; if (this.cardsAbort === ctrl) this.cardsAbort = null; }
     onProgress(docs.length, docs.length);
     if (!this.running && !o.onlyPrepared) void c.unload().catch(() => {});
+    if (!o.onlyPrepared) this.host.runFinished?.("cards");
     return { cards: out, errors };
   }
 

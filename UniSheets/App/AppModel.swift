@@ -69,7 +69,10 @@ final class AppModel {
     @ObservationIgnored private var scheduler: AIScheduler?
     /// Speicher-Freimachen für den Nachtlauf (Protokoll und beendete Apps), erst nach `load()` vorhanden.
     var memoryRelief: MemoryReliefRunner? { scheduler?.relief }
-    var nightRun: NightRun? { scheduler?.nightRun }
+    /// Stromschutz: Die lokale KI läuft nur bei offenem Fenster und am Netzteil.
+    let aiPower = AIPowerGuard()
+    /// Der Systemdienst des früheren „Mac zum Nachtlauf wecken“ ist noch eingerichtet.
+    private(set) var legacyWakeInstalled = false
     /// Lernfortschritt (Themenstatus, Lernkarten, erledigte Aufgaben) je Modul.
     let study: StudyController
     /// Eigene Titel, Lesezeichen, Markierungen, Kommentare und Mitschriften je Modul.
@@ -146,10 +149,34 @@ final class AppModel {
         restartWatchers()
         analysis.attach(self)
         if scheduler == nil { scheduler = AIScheduler(model: self) }
+        aiPower.start()
+        aiPower.onChange = { [weak self] in self?.powerChanged() }
         scheduler?.start()
+        powerChanged()
+        legacyWakeInstalled = NightWakeCleanup().guardInstalled
         planner.onModuleFilesChanged = { [weak self] id in self?.analysis.enqueue(id) }
         // Alle verknüpften Module inkrementell prüfen (unveränderte Dateien werden übersprungen).
         analysis.enqueueAllModules()
+    }
+
+    /// Netzteil, Akkustand oder offene Fenster geprüft (`AIPowerGuard`): erst der Nachtlauf, dann die übrige Auswertung.
+    private func powerChanged() {
+        scheduler?.tick()
+        analysis.powerChanged(resume: scheduler?.isInWindow != true)
+    }
+
+    /// Vor dem Beenden: laufende KI-Anfragen abbrechen und Modelle entladen.
+    func stopAI() async {
+        LocalAISetup.shared.cancelBenchmark()
+        await analysis.shutDownAI()
+    }
+
+    /// Entfernt den alten Weck-Dienst (macOS fragt nach dem Passwort).
+    func removeLegacyWake() {
+        do { try NightWakeCleanup().removeGuard() } catch {
+            alert = UserAlert(title: "Nächtliches Wecken nicht entfernt", message: error.localizedDescription)
+        }
+        legacyWakeInstalled = NightWakeCleanup().guardInstalled
     }
 
     private func initialNodeID() -> UUID {

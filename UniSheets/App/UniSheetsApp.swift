@@ -15,9 +15,8 @@ struct UniSheetsApp: App {
         WindowGroup("Uni-Sheets", id: "main") {
             RootView()
                 .environment(model)
-                .task {
-                    if let load = appDelegate.nightLoad { await load.value } else { await model.load() }
-                }
+                .background(WindowPresence(power: model.aiPower))
+                .task { await model.load() }
         }
         .defaultSize(width: 1280, height: 820)
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
@@ -43,42 +42,33 @@ struct UniSheetsApp: App {
                 .environment(model)
                 .padding(.top, Theme.Spacing.m)
                 .frame(width: 620, height: 640)
+                .background(WindowPresence(power: model.aiPower))
         }
     }
 }
 
-/// Sichert ausstehende Änderungen beim Beenden.
+/// Sichert ausstehende Änderungen beim Beenden und hält die lokale KI an.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
-    /// Für den Nachtlauf gestartet: Laden hängt nicht daran, dass ein Fenster erscheint.
-    private(set) var nightLoad: Task<Void, Never>?
 
+    /// Der frühere Nachtlauf startete Uni-Sheets unsichtbar. Das gibt es nicht mehr: Auftrag löschen und gleich wieder beenden.
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if NightRun.isLaunch, let model { nightLoad = Task { await model.load() } }
+        guard CommandLine.arguments.contains(NightWakeCleanup.launchArgument) else { return }
+        NightWakeCleanup().removeAgent()
+        exit(0)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         CaretFix.install()
-        if NightRun.isLaunch { NSApp.hide(nil) }
-    }
-
-    /// Der Nutzer hat die unsichtbar gestartete App selbst geöffnet: nach dem Nachtlauf nicht beenden.
-    func applicationDidBecomeActive(_ notification: Notification) {
-        model?.nightRun?.quitWhenDone = false
-    }
-
-    /// Läuft Uni-Sheets beim Beginn des Nachtlaufs schon, „öffnet“ der LaunchAgent es erneut: dann kein Fenster zeigen.
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        guard let schedule = model?.settings.localAI.schedule, schedule.enabled, schedule.wake.enabled, !sender.isActive else { return true }
-        let now = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        return (now.hour ?? 0) * 60 + (now.minute ?? 0) != schedule.startMinutes
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { NightWakeCleanup().removeAgent() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         Task {
             await model.flush()
+            await model.stopAI()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

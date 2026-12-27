@@ -376,10 +376,10 @@ struct LocalAIClient: Sendable {
     }
 
     /// Gibt den Arbeitsspeicher sofort frei (Ollama: Modell entladen).
-    func unload(_ model: String? = nil) async {
+    func unload(_ model: String? = nil, timeout: TimeInterval = 10) async {
         let name = model ?? settings.model
         guard settings.provider == .ollama, !name.isEmpty else { return }
-        _ = try? await request("\(Self.ollamaBase(settings.baseURL))/api/generate", body: ["model": name, "keep_alive": 0], timeout: 10)
+        _ = try? await request("\(Self.ollamaBase(settings.baseURL))/api/generate", body: ["model": name, "keep_alive": 0], timeout: timeout)
     }
 
     // MARK: Modellverwaltung (Ollama)

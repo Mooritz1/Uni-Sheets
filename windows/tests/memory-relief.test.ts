@@ -237,7 +237,7 @@ describe("Nachtlauf im Service mit Speicher freimachen", () => {
     fakeSystem.available = 4 * GIB; fakeSystem.apps = [app("big", 9)];
     store.write("settings.json", { ...d, localAI: { ...d.localAI, provider: "ollama", model: "qwen3.5:4b", nightModel: "qwen3.5:9b",
       schedule: { ...defaultSchedule(), enabled: true, freeMemory: { enabled: true, allowed: [{ id: "big", name: "big" }], unloadOtherModels: false, restartAfter: true } } } });
-    const svc = new AppService(store, { notify: () => {}, reliefSystem: fakeSystem } as any);
+    const svc = new AppService(store, { notify: () => {}, reliefSystem: fakeSystem, onBattery: () => false, windowOpen: () => true } as any);
     // Ollama-Anbindung ersetzen.
     const models = new FakeModels(); models.sizes["qwen3.5:9b"] = 6 * GIB; models.system = fakeSystem;
     (svc as any).relief = new MemoryReliefRunner(fakeSystem, models, (svc as any).reliefStore, { pause: async () => {} });

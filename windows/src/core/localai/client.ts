@@ -71,6 +71,8 @@ export class LocalAIClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(new LocalAIError("Zeitüberschreitung", "timeout")), init.timeoutMs ?? this.timeoutMs);
     const onAbort = () => ctrl.abort(new LocalAIError("Abgebrochen", "cancelled"));
+    // Schon vorher abgebrochen (z. B. Netzteil gezogen, während Seiten gelesen wurden): gar nicht erst anfragen.
+    if (init.signal?.aborted) { clearTimeout(timer); throw new LocalAIError("Abgebrochen", "cancelled"); }
     init.signal?.addEventListener("abort", onAbort);
     try {
       const res = await this.fetchImpl(url, {

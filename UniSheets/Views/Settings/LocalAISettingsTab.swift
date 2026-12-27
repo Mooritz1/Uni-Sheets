@@ -9,6 +9,7 @@ struct LocalAISettingsTab: View {
     @State private var setup = LocalAISetup.shared
     @State private var customModel = ""
     @State private var confirmRedo = false
+    @State private var pendingRun: BatteryRun?
     @State private var showAdvanced = false
     @State private var downloadName = ""
     @State private var confirmDelete: String?
@@ -45,7 +46,7 @@ struct LocalAISettingsTab: View {
                 scheduleSection
                 if ai.provider == .ollama, ai.schedule.enabled { MemoryReliefSection() }
             }
-            if NightWakeSection.isNeeded(ai) { NightWakeSection() }
+            if model.legacyWakeInstalled || (ai.provider.usesServer && ai.schedule.enabled) { NightRunSection() }
             if ai.provider.usesServer, setup.reachable { compareSection }
             if ai.provider == .ollama, setup.reachable {
                 manageSection
@@ -78,10 +79,16 @@ struct LocalAISettingsTab: View {
             Text("Das Modell wird von deinem Mac entfernt und gibt den Speicherplatz frei. Du kannst es jederzeit wieder herunterladen. Bereits erzeugte Zusammenfassungen und Karten bleiben erhalten.")
         }
         .confirmationDialog("Alle Dateien neu mit der KI auswerten?", isPresented: $confirmRedo, titleVisibility: .visible) {
-            Button("Neu auswerten") { Task { await model.analysis.redoRefinement(nil) } }
+            // Auf Akku steht die Warnung gleich mit in dieser Rückfrage.
+            let onBattery = model.aiPower.canOverride
+            Button(onBattery ? AIPower.overrideButton : "Neu auswerten", role: onBattery ? .destructive : nil) {
+                Task { await model.analysis.startRefinement(redo: true, onBattery: onBattery) }
+            }
         } message: {
-            Text("Die bisherigen KI-Ergebnisse werden verworfen und im Hintergrund neu erzeugt, z. B. nach einem Modellwechsel. Die eingebaute Analyse und dein Lernstand bleiben unverändert.")
+            Text("Die bisherigen KI-Ergebnisse werden verworfen und im Hintergrund neu erzeugt, z. B. nach einem Modellwechsel. Die eingebaute Analyse und dein Lernstand bleiben unverändert."
+                 + (model.aiPower.canOverride ? "\n\nAchtung: " + AIPower.overrideWarning(percent: model.aiPower.state.percent) : ""))
         }
+        .modifier(BatteryRunDialog(pending: $pendingRun))
     }
 
     // MARK: Bindings
@@ -358,13 +365,11 @@ struct LocalAISettingsTab: View {
                         .font(.callout)
                     Spacer()
                     Button("Jetzt testen") {
-                        setup.runBenchmark(setup.newlyInstalled, settings: ai,
-                                           pause: { model.analysis.stopRefinement() },
-                                           resume: { model.analysis.scheduleAllRefinements() })
-                        setup.dismissNewModels()
+                        let names = setup.newlyInstalled
+                        benchmark(names) { setup.dismissNewModels() }
                     }
                     .controlSize(.small)
-                    .disabled(setup.benchmarking != nil)
+                    .disabled(setup.benchmarking != nil || model.aiPower.isLocked)
                     Button { setup.dismissNewModels() } label: { Image(systemName: "xmark") }
                         .buttonStyle(.borderless).help("Hinweis ausblenden")
                 }
@@ -519,36 +524,49 @@ struct LocalAISettingsTab: View {
 
     // MARK: Auswertung
 
+    /// Modell-Vergleich starten: am Netzteil sofort, auf Akku erst nach der Warnung.
+    private func benchmark(_ names: [String], started: @escaping @MainActor () -> Void = {}) {
+        pendingRun = model.aiPower.request { onBattery in
+            setup.runBenchmark(names, model: model, onBattery: onBattery)
+            started()
+        }
+    }
+
     private var runSection: some View {
-        let p = model.analysis.aiProgress
-        return Section("Auswertung") {
+        let p = model.analysis.aiProgress, power = model.aiPower
+        return Section {
             LabeledContent {
                 HStack {
                     if p.running {
-                        Button("Anhalten") { model.analysis.stopRefinement() }
+                        Button("Anhalten") { model.analysis.stopRefinement(byUser: true) }
                     } else {
                         let waiting = !ai.schedule.allowsRefinement(at: Date())
-                        Button(waiting ? "Jetzt trotzdem auswerten" : "Jetzt auswerten") {
-                            if waiting { model.analysis.manualRunOutsideWindow = true }
-                            model.analysis.scheduleAllRefinements()
+                        Button(power.canOverride ? "Trotzdem auf Akku auswerten …" : waiting ? "Jetzt trotzdem auswerten" : "Jetzt auswerten") {
+                            pendingRun = power.request { onBattery in Task { await model.analysis.startRefinement(onBattery: onBattery) } }
                         }
-                        .disabled(!ready)
+                        .disabled(!ready || power.isLocked)
                     }
                     Button("Neu auswerten …") { confirmRedo = true }
-                        .disabled(!ready || p.done == 0)
+                        .disabled(!ready || p.done == 0 || power.isLocked)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.total > 0 ? "\(p.done) von \(p.total) Dateien ausgewertet" : "Noch keine analysierten Dateien geladen")
-                    if let until = model.analysis.scheduledRunUntil {
+                    if let until = model.analysis.scheduledRunUntil, power.block() == nil {
                         Text("Geplanter Durchlauf bis \(until.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary)
                     }
                     if let file = model.analysis.refiningFile {
                         Text("Gerade: \(file)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    } else if ready, let block = power.block(for: .analysis) {
+                        Text(AIPower.pausedText(block, percent: power.state.percent)).font(.caption).foregroundStyle(.orange)
                     } else if !ai.schedule.allowsRefinement(at: Date()) && !model.analysis.manualRunOutsideWindow {
                         Text("Wartet auf den geplanten Durchlauf (\(ai.schedule.statusText(now: Date())))").font(.caption).foregroundStyle(.secondary)
                     } else if !ready, ai.provider.usesServer {
                         Text("Startet, sobald die Schritte oben erledigt sind.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if power.override != nil {
+                        Text("Läuft auf Akku\(power.state.percent.map { " (\($0) %)" } ?? ""), nur dieser Lauf. Automatischer Stopp bei \(AIPower.lowBatteryPercent) %.")
+                            .font(.caption).foregroundStyle(.orange)
                     }
                 }
             }
@@ -559,6 +577,10 @@ struct LocalAISettingsTab: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
             }
+        } header: {
+            Text("Auswertung")
+        } footer: {
+            Text("Die KI wertet nur aus, solange Uni-Sheets offen ist und der Mac am Netzteil hängt. Ziehst du das Netzteil ab oder schließt das Fenster, pausiert sie sofort und macht später an derselben Stelle weiter.")
         }
     }
 
@@ -624,7 +646,7 @@ struct LocalAISettingsTab: View {
                 Toggle(isOn: binding(\.schedule.keepAwake)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Mac währenddessen wach halten")
-                        Text("Nur solange noch Dateien offen sind; der Bildschirm darf ausgehen.")
+                        Text("Nur am Netzteil und solange noch Dateien offen sind; der Bildschirm darf ausgehen.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -645,7 +667,7 @@ struct LocalAISettingsTab: View {
             Text("Geplanter Durchlauf")
         } footer: {
             if s.enabled {
-                Text("Uni-Sheets muss dafür geöffnet sein (das Fenster darf zu sein) und der Mac eingeschaltet, am besten am Netzteil. Soll er dafür aufwachen und auch zugeklappt durchlaufen, schalte unten „Mac zum Nachtlauf wecken“ ein. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.")
+                Text("Dafür muss das Fenster von Uni-Sheets offen sein (im Dock abgelegt reicht) und der Mac aufgeklappt und eingeschaltet am Netzteil hängen. Fehlt eins davon, wartet der Durchlauf und startet von selbst, sobald beides passt und der Zeitraum noch läuft.")
             }
         }
     }
@@ -825,18 +847,15 @@ struct LocalAISettingsTab: View {
                     Spacer()
                     if !results.isEmpty, !untested.isEmpty {
                         Button("Nur neue testen (\(untested.count))") {
-                            setup.runBenchmark(untested, settings: ai,
-                                               pause: { model.analysis.stopRefinement() },
-                                               resume: { model.analysis.scheduleAllRefinements() })
+                            benchmark(untested)
                         }
+                        .disabled(model.aiPower.isLocked)
                     }
                     Button(results.isEmpty ? "Modelle vergleichen" : "Erneut vergleichen") {
-                        setup.runBenchmark(candidates, settings: ai,
-                                           pause: { model.analysis.stopRefinement() },
-                                           resume: { model.analysis.scheduleAllRefinements() })
+                        benchmark(candidates)
                     }
                     .buttonStyle(.accentProminent)
-                    .disabled(candidates.isEmpty)
+                    .disabled(candidates.isEmpty || model.aiPower.isLocked)
                 }
             }
             ForEach(results) { r in
