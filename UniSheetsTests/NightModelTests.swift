@@ -122,6 +122,7 @@ struct NightModelTests {
         ai.schedule.enabled = true
         ai.schedule.prepareCards = false
         ai.schedule.improveKnowledge = false
+        ai.schedule.improveDayFiles = true
         // Tagsüber: Das Einschalten wertet beide Dateien mit dem Tagesmodell aus.
         model.settings.localAI = ai
         model.analysis.scheduleAllRefinements()

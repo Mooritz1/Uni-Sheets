@@ -93,6 +93,8 @@ export interface DocumentNotes {
   aiSourceHash?: string;
   /** Anmerkungen, die die KI schon kennt: je Eintrag „Seite:Kurz-Hash“ (siehe `annotationKeys`). */
   aiAnnotationKeys?: string[];
+  /** Gescheiterte Auswertungen dieses Inhalts. Nach `MAX_FAILURES` wartet die Datei auf „Jetzt auswerten“ oder eine Änderung. */
+  aiFailures?: number;
 }
 
 export interface IndexedDocument {

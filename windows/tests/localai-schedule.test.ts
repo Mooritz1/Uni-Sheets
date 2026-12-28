@@ -65,6 +65,7 @@ describe("Geplanter Durchlauf im Service", () => {
     const redo = vi.spyOn(ai, "redo").mockImplementation(() => {}), all = vi.spyOn(ai, "scheduleAll").mockImplementation(() => {}), stop = vi.spyOn(ai, "stop");
     (svc as any).linkedModuleIDs = () => ["m1"];
     (svc as any).prepareNightModel = async () => "m";   // spricht sonst mit dem echten Ollama
+    vi.spyOn(ai, "hasNightWork").mockReturnValue(true);
     svc.scheduleTick(at(15, 2));
     expect(ai.activity.scheduledUntil).toBe(at(15, 7).getTime());
     await vi.waitFor(() => expect(redo).toHaveBeenCalledWith("m1"));
@@ -84,7 +85,8 @@ describe("Geplanter Durchlauf im Service", () => {
     expect(ai.activity.manualRun).toBe(true);
     await svc.aiStop();
     expect(ai.activity.manualRun).toBe(false);
-    expect(awake).toEqual([]);
+    // Wach nur im Zeitraum, danach darf der Rechner schlafen.
+    expect(awake).toEqual([true, false]);
     svc.flush();
   });
 });

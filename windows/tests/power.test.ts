@@ -54,8 +54,9 @@ const make = (schedule: object = {}) => {
   };
   (svc as any).linkedModuleIDs = () => ["m1"];
   (svc as any).prepareNightModel = async () => "m";
+  const work = vi.spyOn(ai, "hasNightWork").mockReturnValue(true);
   const busy = (on: boolean) => { (ai as any).running = on; };
-  return { svc, ai, power, awake, busy, log: () => svc.nightRun.lines().join("\n"), ...spies };
+  return { svc, ai, power, awake, work, busy, log: () => svc.nightRun.lines().join("\n"), ...spies };
 };
 
 describe("Stromschutz im Service", () => {

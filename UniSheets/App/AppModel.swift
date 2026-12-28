@@ -167,6 +167,7 @@ final class AppModel {
 
     /// Vor dem Beenden: laufende KI-Anfragen abbrechen und Modelle entladen.
     func stopAI() async {
+        scheduler?.stop()
         LocalAISetup.shared.cancelBenchmark()
         await analysis.shutDownAI()
     }
@@ -371,6 +372,8 @@ final class AppModel {
         watchers.removeAll()
         for task in rescanTasks.values { task.cancel() }
         rescanTasks.removeAll()
+        // Vor dem Löschen: Der Merker für „zugeklappt wach“ liegt im Datenordner.
+        scheduler?.stop()
         analysis.stopAll()
         flashcards.reset()
         let fm = FileManager.default

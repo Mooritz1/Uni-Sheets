@@ -61,7 +61,12 @@ export function ollamaBase(url: string): string {
 /** Liest eine NDJSON-Zeile tolerant. */
 function parseLine(line: string): any { try { return JSON.parse(line); } catch { return null; } }
 
+/** Merkt sich Antworten einer noch nicht fertigen Datei (siehe `main/reply-journal.ts`). */
+export interface ReplyMemory { get(request: string): string | null; set(request: string, reply: string): void }
+
 export class LocalAIClient {
+  /** Gesetzt: Schon beantwortete Anfragen kommen von hier statt noch einmal vom Modell. */
+  memory: ReplyMemory | null = null;
   private capabilityCache = new Map<string, string[]>();
   constructor(private settings: LocalAISettings, private fetchImpl: FetchLike = (globalThis.fetch as unknown as FetchLike), private timeoutMs = 300_000) {}
 
@@ -256,7 +261,16 @@ export class LocalAIClient {
 
   /** Eine Anfrage, Antwort als Text (bei Schema: JSON-Text). */
   async chat(req: ChatRequest, signal?: AbortSignal): Promise<string> {
-    return (await this.chatDetailed(req, signal)).text;
+    if (!this.memory) return (await this.chatDetailed(req, signal)).text;
+    if (signal?.aborted) throw new LocalAIError("Abgebrochen", "cancelled");
+    // Das Tagesdatum im Prompt zählt nicht mit: Ein Nachtlauf geht über Mitternacht. Den Dateiinhalt sichert `ReplyMemory` ab.
+    const key = JSON.stringify([this.settings.model, tuningOf(this.settings), req.system, req.prompt.replace(/Heute ist der \d{4}-\d\d-\d\d/, ""),
+      req.schema ?? null, req.maxTokens ?? null, req.temperature ?? null, req.images?.length ?? 0]);
+    const known = this.memory.get(key);
+    if (known !== null) return known;
+    const { text } = await this.chatDetailed(req, signal);
+    this.memory.set(key, text);
+    return text;
   }
 
   /** Wie `chat`, mit Dauer und Tempo. */

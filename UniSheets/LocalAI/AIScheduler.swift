@@ -1,9 +1,10 @@
 import Foundation
 import IOKit.pwr_mgt
 
-/// Startet und beendet den geplanten KI-Durchlauf (siehe `AISchedule`) und hält den Mac währenddessen wach.
+/// Startet und beendet den geplanten KI-Durchlauf (siehe `AISchedule`) und hält den Mac dafür wach, auch zugeklappt.
 /// Prüft alle 30 Sekunden und bei jeder Änderung der Stromquelle. Ohne offenes Fenster oder Netzteil wartet der Durchlauf
-/// und startet, sobald beides passt und der Zeitraum noch läuft (siehe `AIPower`).
+/// und startet, sobald beides passt und der Zeitraum noch läuft (siehe `AIPower`). Uni-Sheets startet nie von selbst und weckt
+/// den Mac nicht: War die App beim Sperren oder Zuklappen nicht offen, läuft nachts nichts.
 @MainActor
 final class AIScheduler {
     private weak var model: AppModel?
@@ -30,9 +31,15 @@ final class AIScheduler {
     /// Neue Anläufe nach einem Fehler, der den Lauf angehalten hat (Ollama abgestürzt, Speicher inzwischen knapp).
     private var retries = 0
     static let maxRetries = 2
+    private let lid: LidSleep
+    private var stopped = false
+    /// Wartet Arbeit auf den nächsten Durchlauf? Liest alle Indizes, deshalb höchstens alle 10 Minuten.
+    private var workCheck: (at: Date, open: Bool)?
+    private var checkingWork = false
 
-    init(model: AppModel) {
+    init(model: AppModel, lid: LidSleep? = nil) {
         self.model = model
+        self.lid = lid ?? LidSleep(paths: model.paths)
         nightRun = NightRun(paths: model.paths)
         relief = MemoryReliefRunner(system: MacMemorySystem(),
                                     models: OllamaMemoryModels(settings: { [weak model] in model?.settings.localAI ?? LocalAISettings() }),
@@ -45,11 +52,20 @@ final class AIScheduler {
         if !relief.closed.isEmpty, !model.settings.localAI.schedule.isActive(at: Date()) {
             Task { await relief.restoreLeftovers(settings: model.settings.localAI) }
         }
+        // Reste eines Absturzes: Zuklappen lässt den Mac wieder schlafen.
+        lid.release()
         tick()
         // Prüft auch Netzteil und Akku, falls macOS eine Änderung nicht gemeldet hat; `tick` folgt über `AIPowerGuard.onChange`.
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak model] _ in
             Task { @MainActor in model?.aiPower.refresh() }
         }
+    }
+
+    /// Vor dem Beenden: Mac freigeben.
+    func stop() {
+        stopped = true
+        timer?.invalidate()
+        setAwake(false)
     }
 
     /// Läuft gerade ein Zeitraum, in dem der Nachtlauf selbst auswertet (oder auf das Netzteil wartet)?
@@ -63,7 +79,7 @@ final class AIScheduler {
 
     /// Ein Zeitschritt des Planers (von Tests direkt aufgerufen).
     func advance(now: Date) {
-        guard let model else { return }
+        guard let model, !stopped else { return }
         let schedule = model.settings.localAI.schedule
         let analysis = model.analysis
         let windowStart = schedule.windowStart(containing: now)
@@ -102,8 +118,31 @@ final class AIScheduler {
                 }
             }
         }
-        // Nur am Netzteil wach halten, nie mit Akku-Override.
-        setAwake(windowStart != nil && schedule.keepAwake && analysis.aiProgress.running && model.aiPower.block() == nil)
+        updateAwake(now: now)
+    }
+
+    /// Wach bleiben, auch zugeklappt: im Durchlauf, bis er fertig ist, und in den Stunden davor, wenn es etwas zu tun gibt.
+    /// Nur am Netzteil und bei offenem Fenster, nie mit Akku-Override.
+    private func updateAwake(now: Date) {
+        guard let model, !stopped else { return }
+        let ai = model.settings.localAI
+        guard ai.schedule.enabled, ai.schedule.keepAwake, model.analysis.isAIReady, model.aiPower.block() == nil else { return setAwake(false) }
+        if activeWindow != nil { return setAwake(!finished || model.analysis.aiProgress.running) }
+        setAwake(ai.schedule.startsSoon(after: now) && workWaiting(now: now))
+    }
+
+    /// Stand der letzten Prüfung; ist er älter als 10 Minuten, folgt eine neue im Hintergrund.
+    private func workWaiting(now: Date) -> Bool {
+        if !checkingWork, workCheck.map({ abs(now.timeIntervalSince($0.at)) >= 600 }) ?? true {
+            checkingWork = true
+            Task {
+                let open = await model?.analysis.hasNightWork() ?? false
+                workCheck = (now, open)
+                checkingWork = false
+                updateAwake(now: now)
+            }
+        }
+        return workCheck?.open ?? false
     }
 
     /// Nachtlauf nur am Netzteil und bei offenem Fenster (ein Override gilt hier nie): sonst warten, danach weitermachen.
@@ -141,6 +180,15 @@ final class AIScheduler {
         preparing = true
         Task {
             defer { preparing = false }
+            // Neue Dateien liest gerade noch die eingebaute Analyse: beim nächsten Zeitschritt noch einmal nachsehen.
+            guard !model.analysis.isWorking else { return }
+            let open = await model.analysis.hasNightWork()
+            guard activeWindow != nil, !finished, !model.analysis.isWorking else { return }
+            guard open else {
+                finish("Nichts Neues, kein Modell geladen")
+                setAwake(false)
+                return
+            }
             if settings.schedule.freeMemory.enabled {
                 guard await relief.prepare(settings: model.settings.localAI) == .proceed, activeWindow != nil else { return }
             }
@@ -178,9 +226,9 @@ final class AIScheduler {
         }
     }
 
-    /// Verhindert den Ruhezustand bei Untätigkeit (Bildschirm darf aus). Zugeklappt ohne externen Bildschirm schläft ein MacBook
-    /// trotzdem.
+    /// Verhindert den Ruhezustand bei Untätigkeit (Bildschirm darf aus) und beim Zuklappen.
     private func setAwake(_ on: Bool) {
+        if on { lid.hold() } else { lid.release() }
         if on, !holdsAssertion {
             holdsAssertion = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                                                          IOPMAssertionLevel(kIOPMAssertionLevelOn),

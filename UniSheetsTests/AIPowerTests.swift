@@ -264,6 +264,96 @@ struct AIPowerTests {
     }
 }
 
+/// Sparsamer Nachtlauf über HTTP mit Attrappe. Spiegelt `windows/tests/night-economy.test.ts`; Teile ohne Modell: `NightEconomyTests`.
+extension AIPowerTests {
+    private static let night = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 2))!
+
+    @Test func nightWithoutOpenFilesLoadsNoModel() async throws {
+        URLProtocol.registerClass(SlowOllama.self)
+        defer { URLProtocol.unregisterClass(SlowOllama.self) }
+        SlowOllama.reset()
+        let base = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let (model, id) = try await makeModel(base)
+        model.simulateMainsPower()
+        enableAI(model) { $0.schedule.enabled = true; $0.nightModel = "gross:27b" }
+        try await until("tagsüber ausgewertet") { await refined(model, id) == 2 && !model.analysis.isBusy }
+        let chats = SlowOllama.state.withLock { $0.chats }
+        #expect(await model.analysis.hasNightWork() == false)
+
+        let scheduler = AIScheduler(model: model), log = NightRunLog(paths: model.paths)
+        scheduler.advance(now: Self.night)
+        try await until("Ende") { log.lastRun().contains { $0.contains("Ende: Nichts Neues, kein Modell geladen") } }
+        #expect(!log.lastRun().contains { $0.contains("bereit") })
+        #expect(SlowOllama.state.withLock { $0.chats } == chats)
+        let first = try #require(model.analysis.index(for: id)?.documents.first)
+        #expect(!FileManager.default.fileExists(atPath: ReplyJournal.file(model.paths, first.id).path))
+
+        // Nur auf ausdrücklichen Wunsch noch einmal gründlicher.
+        model.settings.localAI.schedule.improveDayFiles = true
+        #expect(await model.analysis.hasNightWork())
+        scheduler.stop()
+        await model.flush()
+    }
+
+    @Test func givesUpAfterThreeFailuresUntilAsked() async throws {
+        URLProtocol.registerClass(SlowOllama.self)
+        defer { URLProtocol.unregisterClass(SlowOllama.self) }
+        SlowOllama.reset()
+        SlowOllama.state.withLock { $0.fails = true }
+        let base = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let (model, id) = try await makeModel(base)
+        model.simulateMainsPower()
+        enableAI(model)
+        for _ in 0..<5 {
+            try await Task.sleep(for: .milliseconds(300))
+            try await until("Lauf") { !model.analysis.isBusy }
+            model.analysis.scheduleAllRefinements()
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try await until("Lauf") { !model.analysis.isBusy }
+        #expect(SlowOllama.state.withLock { $0.chats } == 6) // zwei Dateien, je drei Versuche
+        #expect(await model.analysis.hasNightWork() == false)
+
+        SlowOllama.state.withLock { $0.fails = false }
+        await model.analysis.startRefinement()
+        try await until("fertig") { await refined(model, id) == 2 && !model.analysis.isBusy }
+        #expect(model.analysis.index(for: id)?.documents.allSatisfy { $0.notes?.aiFailures == nil } == true)
+        await model.flush()
+    }
+
+    @Test func staysAwakeOnlyWhileWorkIsWaiting() async throws {
+        URLProtocol.registerClass(SlowOllama.self)
+        defer { URLProtocol.unregisterClass(SlowOllama.self) }
+        SlowOllama.reset()
+        let base = try TestDocuments.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let (model, _) = try await makeModel(base)
+        enableAI(model) { $0.schedule.enabled = true; $0.schedule.onlyInWindow = true; $0.schedule.redoAllNext = true }
+        model.simulateMainsPower()
+        let lid = LidSleep(paths: model.paths, setDisabled: { _ in true })
+        let scheduler = AIScheduler(model: model, lid: lid)
+        scheduler.advance(now: Self.night.addingTimeInterval(-11 * 3_600)) // 15 Uhr: noch zu früh
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!lid.isHeld)
+        let evening = Self.night.addingTimeInterval(-4 * 3_600)
+        scheduler.advance(now: evening)
+        try await until("wach") { lid.isHeld }
+        model.simulatePower(p(false, 80))
+        scheduler.advance(now: evening.addingTimeInterval(30))
+        #expect(!lid.isHeld)
+        model.simulateMainsPower()
+        scheduler.advance(now: evening.addingTimeInterval(60))
+        #expect(lid.isHeld)
+        scheduler.stop()
+        #expect(!lid.isHeld)
+        scheduler.advance(now: evening.addingTimeInterval(90))
+        #expect(!lid.isHeld)
+        await model.flush()
+    }
+}
+
 /// Früheres nächtliches Wecken: wird entfernt, mit Passwort nur, wenn der Systemdienst wirklich noch da ist.
 @MainActor
 struct NightWakeCleanupTests {
@@ -317,6 +407,8 @@ final class SlowOllama: URLProtocol, @unchecked Sendable {
         /// Anfragen nach dieser Anzahl bekommen keine Antwort (nil = alle antworten).
         var hangAfter: Int?
         var unloaded: [String] = []
+        /// Jede Auswertung scheitert mit einem Fehler, der nur diese Datei betrifft.
+        var fails = false
     }
     static let url = "http://127.0.0.1:59322"
     static let state = Mutex(State())
@@ -336,6 +428,7 @@ final class SlowOllama: URLProtocol, @unchecked Sendable {
         }
         let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         var json: [String: Any] = [:]
+        var status = 200
         switch request.url?.path {
         case "/api/version": json = ["version": "1"]
         case "/api/tags": json = ["models": [["name": "klein:4b", "size": 3_000_000_000] as [String: Any]]]
@@ -351,9 +444,10 @@ final class SlowOllama: URLProtocol, @unchecked Sendable {
                 return s.hangAfter.map { s.chats > $0 } ?? false
             }
             if hangs { return }
+            if !isProbe, Self.state.withLock({ $0.fails }) { status = 500; json = ["error": "unexpected EOF"] }
         default: break
         }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: (try? JSONSerialization.data(withJSONObject: json)) ?? Data())
         client?.urlProtocolDidFinishLoading(self)
     }

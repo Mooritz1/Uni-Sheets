@@ -381,14 +381,9 @@ struct LocalAISettingsTab: View {
                 model.settings.localAI.nightModel = $0
             }
             nightSuggestion(installed: installed)
-            if !ai.nightModel.isEmpty, !LocalAISetup.sameModel(ai.nightModel, ai.model) {
-                Toggle("Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern", isOn: Binding(
-                    get: { ai.schedule.upgradeToNightModel }, set: { model.settings.localAI.schedule.upgradeToNightModel = $0 }))
-                    .font(.callout)
-                if !ai.schedule.enabled {
-                    Label("Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.", systemImage: "moon.zzz")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            if !ai.nightModel.isEmpty, !LocalAISetup.sameModel(ai.nightModel, ai.model), !ai.schedule.enabled {
+                Label("Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.", systemImage: "moon.zzz")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             RolePicker(title: "Chat und Erklärungen", subtitle: "Fragen im Modul und „Erklären“. Hier zählt eine flüssige Antwort.",
                        selection: ai.chatModel, sameAsLabel: "Wie tagsüber", models: installed, recommended: rec.chat) {
@@ -601,7 +596,7 @@ struct LocalAISettingsTab: View {
             Toggle(isOn: binding(\.schedule.enabled)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Durchlauf planen")
-                    Text("Z. B. nachts: Die KI wertet im gewählten Zeitraum alle offenen Dateien aus, während du den Rechner nicht brauchst.")
+                    Text("Z. B. nachts: Die KI wertet im gewählten Zeitraum neue, geänderte und unvollständige Dateien aus, während du den Rechner nicht brauchst.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -625,7 +620,14 @@ struct LocalAISettingsTab: View {
                 Toggle(isOn: binding(\.schedule.deepAnalysis)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Tiefenanalyse mit dem Nachtmodell")
-                        Text("Wertet jede Datei einmal ausführlich aus, auch tagsüber schon ausgewertete: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.")
+                        Text("Wertet Dateien, die nachts drankommen, ausführlich aus: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: binding(\.schedule.improveDayFiles)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tagsüber Ausgewertetes nachts noch einmal gründlicher auswerten")
+                        Text("Kostet deutlich mehr Strom, weil jede Datei zweimal drankommt. Aus: Fertige Dateien bleiben, wie sie sind.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -639,14 +641,14 @@ struct LocalAISettingsTab: View {
                 Toggle(isOn: binding(\.schedule.improveKnowledge)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Modul-Wissen verbessern")
-                        Text("Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.")
+                        Text("Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Nur für Module, in denen sich etwas geändert hat. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Toggle(isOn: binding(\.schedule.keepAwake)) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Mac währenddessen wach halten")
-                        Text("Nur am Netzteil und solange noch Dateien offen sind; der Bildschirm darf ausgehen.")
+                        Text("Mac dafür wach halten, auch zugeklappt")
+                        Text("Ab 6 Stunden vor Beginn, nur am Netzteil, bei offener App und solange etwas auszuwerten ist. Sperren und Zuklappen sind erlaubt. Ist alles fertig, darf der Mac schlafen.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -667,7 +669,7 @@ struct LocalAISettingsTab: View {
             Text("Geplanter Durchlauf")
         } footer: {
             if s.enabled {
-                Text("Dafür muss das Fenster von Uni-Sheets offen sein (im Dock abgelegt reicht) und der Mac aufgeklappt und eingeschaltet am Netzteil hängen. Fehlt eins davon, wartet der Durchlauf und startet von selbst, sobald beides passt und der Zeitraum noch läuft.")
+                Text("Dafür muss das Fenster von Uni-Sheets offen sein (im Dock abgelegt reicht) und der Mac eingeschaltet am Netzteil hängen, er darf gesperrt und zugeklappt sein. Uni-Sheets startet nie von selbst und weckt den Mac nicht. Fehlt eins davon, wartet der Durchlauf und startet von selbst, sobald beides passt und der Zeitraum noch läuft.")
             }
         }
     }

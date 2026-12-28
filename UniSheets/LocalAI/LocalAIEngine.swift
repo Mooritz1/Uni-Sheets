@@ -6,9 +6,12 @@ struct LocalAIEngine: Sendable {
     var settings: LocalAISettings
     /// Zeitlimit je Anfrage; der Nachtlauf erlaubt großen Modellen deutlich mehr.
     var timeout: TimeInterval = 300
+    /// Zwischenstand der Datei, damit ein unterbrochener Lauf dort weitermacht.
+    var journal: ReplyJournal?
     var client: LocalAIClient {
         var c = LocalAIClient(settings: settings)
         c.timeout = timeout
+        c.journal = journal
         return c
     }
 

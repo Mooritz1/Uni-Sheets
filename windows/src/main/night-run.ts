@@ -1,4 +1,4 @@
-// Nachtlauf unter Windows: Ollama starten, Protokoll und Aufräumen des früheren Weckens (Aufgabenplanung, Deckel-Einstellung).
+// Nachtlauf unter Windows: Ollama starten, zugeklappt weiterlaufen, Protokoll und Aufräumen des früheren Weckens (Aufgabenplanung, Deckel-Einstellung).
 // Spiegel: `NightRun.swift` und `NightWakeCleanup.swift` in `UniSheets/LocalAI/`.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -10,6 +10,14 @@ export type Exec = (file: string, args: string[]) => Promise<{ stdout: string; c
 const defaultExec: Exec = (file, args) => new Promise((resolve) => {
   execFile(file, args, { windowsHide: true, timeout: 30_000 }, (err, stdout) => resolve({ stdout: String(stdout ?? ""), code: err ? 1 : 0 }));
 });
+
+/** Wert von „Beim Zuklappen“ im Netzbetrieb (0 nichts, 1 Energie sparen, 2 Ruhezustand, 3 herunterfahren) aus `powercfg /qh`. */
+export function parseLidAction(output: string): number | null {
+  // Sprachunabhängig: Die beiden letzten Hexwerte sind „Netzbetrieb“ und „Akkubetrieb“.
+  const values = output.match(/0x[0-9a-f]{8}\b/gi) ?? [];
+  const ac = values.length >= 2 ? parseInt(values[values.length - 2], 16) : NaN;
+  return ac >= 0 && ac <= 3 ? ac : null;
+}
 
 const LID = ["SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"];
 
@@ -32,15 +40,30 @@ export class NightRun {
     this.log(ok ? "Früheres Wecken zum Nachtlauf entfernt." : "Früheres Wecken ließ sich nicht entfernen: Aufgabe „Uni-Sheets Nachtlauf“ bitte in der Aufgabenplanung löschen.");
     return ok;
   }
-  private async releaseLid(): Promise<void> {
-    if (!fs.existsSync(this.lidFile)) return;
+
+  // ----- Zugeklappt weiterlaufen (nur solange der Durchlauf ansteht oder läuft, siehe `AppService.updateAwake`) -----
+
+  /** Zuklappen im Netzbetrieb ohne Wirkung. Der alte Wert wird vorher gesichert, damit ihn auch ein Neustart zurückholt. */
+  async holdLid(): Promise<void> {
+    if (this.platform !== "win32" || fs.existsSync(this.lidFile)) return;
+    const old = parseLidAction((await this.exec("powercfg.exe", ["/qh", ...LID])).stdout);
+    if (old === null) { this.log("Einstellung „Beim Zuklappen“ nicht lesbar, bleibt unverändert."); return; }
+    if (old === 0) return;
+    fs.mkdirSync(path.dirname(this.lidFile), { recursive: true });
+    fs.writeFileSync(this.lidFile, JSON.stringify({ ac: old }));
+    await this.setLid(0);
+  }
+  async releaseLid(): Promise<void> {
+    if (this.platform !== "win32" || !fs.existsSync(this.lidFile)) return;
     let old: unknown;
     try { old = JSON.parse(fs.readFileSync(this.lidFile, "utf8"))?.ac; } catch { /* beschädigt */ }
     // 1 = Energie sparen (Windows-Standard), falls die Sicherung unlesbar ist.
-    const value = old === 1 || old === 2 || old === 3 ? old : 1;
+    if (await this.setLid(old === 1 || old === 2 || old === 3 ? old : 1)) fs.rmSync(this.lidFile, { force: true });
+  }
+  private async setLid(value: number): Promise<boolean> {
     const a = await this.exec("powercfg.exe", ["/setacvalueindex", ...LID, String(value)]);
     const b = await this.exec("powercfg.exe", ["/setactive", "SCHEME_CURRENT"]);
-    if (a.code === 0 && b.code === 0) fs.rmSync(this.lidFile, { force: true });
+    return a.code === 0 && b.code === 0;
   }
 
   // ----- Ollama -----

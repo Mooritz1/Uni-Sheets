@@ -35,6 +35,10 @@ enum LocalAIRefinement {
         return notes.aiRefinedAt != nil && notes.aiDepth == "deep" && matchesContent(doc)
     }
 
+    /// So oft versucht die KI eine Datei mit gleichem Inhalt von selbst; danach kostet jeder weitere Lauf nur Strom.
+    static let maxFailures = 3
+    static func hasGivenUp(_ doc: IndexedDocument) -> Bool { (doc.notes?.aiFailures ?? 0) >= maxFailures }
+
     /// Übernimmt alle KI-Felder einer Datei mit gleichem Inhalt in ihre neue eingebaute Analyse („Modul neu analysieren“).
     /// Themen bekommen dabei neue IDs, zugeordnet wird deshalb über Titel und Seite.
     static func carryAI(from old: IndexedDocument, to fresh: IndexedDocument) -> IndexedDocument {
@@ -198,7 +202,7 @@ enum LocalAIRefinement {
         notes.aiOverview = nil; notes.aiKeyPoints = nil; notes.aiTerms = nil; notes.aiExamFocus = nil
         notes.aiModel = nil; notes.aiRefinedAt = nil
         notes.aiDepth = nil; notes.aiCards = nil; notes.aiCardsModel = nil
-        notes.aiFormulas = nil; notes.aiSourceHash = nil; notes.aiAnnotationKeys = nil
+        notes.aiFormulas = nil; notes.aiSourceHash = nil; notes.aiAnnotationKeys = nil; notes.aiFailures = nil
         for i in notes.digests.indices { notes.digests[i].aiSummary = nil }
         d.notes = notes
         return d

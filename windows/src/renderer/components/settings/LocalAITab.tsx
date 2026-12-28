@@ -290,11 +290,7 @@ export function LocalAITab() {
               <div className="small muted">{pick.blurb} Danach unter „Bestes Modell finden“ vergleichen.</div></span>
               <button className="btn small" disabled={!!pulling} onClick={() => pull(pick.id)}>Herunterladen</button></div>;
           })()}
-          {!!ai.nightModel && !sameModel(ai.nightModel, ai.model) && <>
-            <div className="line"><span>Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern</span>
-              <input type="checkbox" checked={ai.schedule.upgradeToNightModel} onChange={(e) => setSchedule({ upgradeToNightModel: e.target.checked })} /></div>
-            {!ai.schedule.enabled && <div className="small muted">Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.</div>}
-          </>}
+          {!!ai.nightModel && !sameModel(ai.nightModel, ai.model) && !ai.schedule.enabled && <div className="small muted">Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.</div>}
           <RolePicker label="Chat und Erklärungen" hint="Fragen im Modul und „Erklären“. Hier zählt eine flüssige Antwort." value={ai.chatModel} sameAs="Wie tagsüber" models={candidates} recommended={recs.chat} onChange={(v) => setAI({ chatModel: v })} />
           {!bench.results.length && <div className="small muted">Empfehlungen erscheinen, sobald du unten unter „Bestes Modell finden“ die Modelle verglichen hast.</div>}
           <div className="small muted">Es ist immer nur ein Modell gleichzeitig im Arbeitsspeicher. Wechselt die Aufgabe, lädt {program} das andere Modell nach (einige Sekunden).</div>
@@ -353,7 +349,7 @@ export function LocalAITab() {
 
         <div className="group glass-card">
           <h3>Geplanter Durchlauf</h3>
-          <div className="line"><span>Durchlauf planen<div className="small muted">Z. B. nachts: Die KI wertet im gewählten Zeitraum alle offenen Dateien aus, während du den Rechner nicht brauchst.</div></span>
+          <div className="line"><span>Durchlauf planen<div className="small muted">Z. B. nachts: Die KI wertet im gewählten Zeitraum neue, geänderte und unvollständige Dateien aus, während du den Rechner nicht brauchst.</div></span>
             <input type="checkbox" checked={ai.schedule.enabled} onChange={(e) => setSchedule({ enabled: e.target.checked })} /></div>
           {ai.schedule.enabled && <>
             <div className="line"><span>Zeitraum</span>
@@ -363,18 +359,20 @@ export function LocalAITab() {
               <input type="checkbox" checked={ai.schedule.onlyInWindow} onChange={(e) => setSchedule({ onlyInWindow: e.target.checked })} /></div>
             <div className="line"><span>Im Durchlauf gründlich auswerten<div className="small muted">Mehr Text und Seitenbilder je Anfrage, höhere Auflösung, das Modell denkt nach. Genauer, aber etwa dreimal langsamer.</div></span>
               <input type="checkbox" checked={ai.schedule.thorough} onChange={(e) => setSchedule({ thorough: e.target.checked })} /></div>
-            <div className="line"><span>Rechner währenddessen wach halten<div className="small muted">Nur am Netzteil und solange noch Dateien offen sind; der Bildschirm darf ausgehen.</div></span>
+            <div className="line"><span>Rechner dafür wach halten, auch zugeklappt<div className="small muted">Ab 6 Stunden vor Beginn, nur am Netzteil, bei offener App und solange etwas auszuwerten ist. Sperren und Zuklappen sind erlaubt. Ist alles fertig, darf der Rechner schlafen.</div></span>
               <input type="checkbox" checked={ai.schedule.keepAwake} onChange={(e) => setSchedule({ keepAwake: e.target.checked })} /></div>
-            <div className="line"><span>Tiefenanalyse mit dem Nachtmodell<div className="small muted">Wertet jede Datei einmal ausführlich aus, auch tagsüber schon ausgewertete: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.</div></span>
+            <div className="line"><span>Tiefenanalyse mit dem Nachtmodell<div className="small muted">Wertet Dateien, die nachts drankommen, ausführlich aus: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.</div></span>
               <input type="checkbox" checked={ai.schedule.deepAnalysis} onChange={(e) => setSchedule({ deepAnalysis: e.target.checked })} /></div>
+            <div className="line"><span>Tagsüber Ausgewertetes nachts noch einmal gründlicher auswerten<div className="small muted">Kostet deutlich mehr Strom, weil jede Datei zweimal drankommt. Aus: Fertige Dateien bleiben, wie sie sind.</div></span>
+              <input type="checkbox" checked={ai.schedule.improveDayFiles} onChange={(e) => setSchedule({ improveDayFiles: e.target.checked })} /></div>
             <div className="line"><span>Ausführliche Lernkarten vorbereiten<div className="small muted">Je Datei Karten mit erklärenden Antworten. „Karten erzeugen › Lokale KI“ übernimmt sie dann ohne Wartezeit; in deine Stapel kommen sie erst dort.</div></span>
               <input type="checkbox" checked={ai.schedule.prepareCards} onChange={(e) => setSchedule({ prepareCards: e.target.checked })} /></div>
-            <div className="line"><span>Modul-Wissen verbessern<div className="small muted">Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.</div></span>
+            <div className="line"><span>Modul-Wissen verbessern<div className="small muted">Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Nur für Module, in denen sich etwas geändert hat. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.</div></span>
               <input type="checkbox" checked={ai.schedule.improveKnowledge} onChange={(e) => setSchedule({ improveKnowledge: e.target.checked })} /></div>
             <div className="line"><span>Beim nächsten Durchlauf alles neu auswerten<div className="small muted">Einmalig: verwirft alle KI-Ergebnisse und wertet vollständig neu aus, z. B. nach einem Modellwechsel. Danach wieder nur Offenes.</div></span>
               <input type="checkbox" checked={ai.schedule.redoAllNext} onChange={(e) => setSchedule({ redoAllNext: e.target.checked })} /></div>
             <div className="line"><span>Nächster Durchlauf</span><span className="muted">{scheduleStatus(ai.schedule, now)}</span></div>
-            <div className="small muted">Dafür muss das Fenster von Uni-Sheets offen sein (minimiert reicht) und der Rechner eingeschaltet am Netzteil hängen. Fehlt eins davon, wartet der Durchlauf und startet von selbst, sobald beides passt und der Zeitraum noch läuft.</div>
+            <div className="small muted">Dafür muss das Fenster von Uni-Sheets offen sein (minimiert reicht) und der Rechner eingeschaltet am Netzteil hängen, er darf gesperrt und zugeklappt sein. Uni-Sheets startet nie von selbst und weckt den Rechner nicht. Fehlt eins davon, wartet der Durchlauf und startet von selbst, sobald beides passt und der Zeitraum noch läuft.</div>
           </>}
         </div>
 
