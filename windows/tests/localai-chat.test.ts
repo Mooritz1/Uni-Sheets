@@ -75,7 +75,7 @@ describe("Modelle je Aufgabe und erweiterter Modelltest", () => {
     expect(forRole(s, "night").model).toBe("qwen3.5:4b");
     const t = normalizeLocalAI({ ...s, nightModel: " qwen3.5:9b ", chatModel: "qwen3.5:2b" });
     expect([forRole(t, "night").model, forRole(t, "chat").model, forRole(t, "background").model]).toEqual(["qwen3.5:9b", "qwen3.5:2b", "qwen3.5:4b"]);
-    expect(normalizeLocalAI({}).schedule.upgradeToNightModel).toBe(true);
+    expect(normalizeLocalAI({ schedule: { upgradeToNightModel: true } }).schedule.improveDayFiles).toBe(false);
     const doc = { notes: { aiRefinedAt: "x", aiModel: "qwen3.5:4b" } } as unknown as IndexedDocument;
     expect(needsNightUpgrade(doc, "qwen3.5:9b")).toBe(true);
     expect(needsNightUpgrade(doc, "qwen3.5:4b")).toBe(false);

@@ -4,6 +4,8 @@ import { AI_FORMAT, addNote, buildAIPrompt, createDeck, deckAndDescendants, deck
 import { clozeNumbers, renderCloze, segsToText } from "../../../core/cards/cloze";
 import type { AICardResult } from "../../../shared/api";
 import { api } from "../../lib/bridge";
+import { confirmBatteryRun } from "../../lib/power";
+import { powerText } from "../../../core/localai/power";
 import { confirmDialog } from "../../ui";
 import { useApp } from "../../store";
 import { Modal } from "./Modal";
@@ -196,13 +198,18 @@ export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast:
     setBusy(false); toast(`${added} Karten erzeugt${removed ? `, ${removed} veraltete entfernt` : ""}`); onClose();
   };
   const [found, setFound] = useState<FoundCard[]>([]); const [note, setNote] = useState("");
+  const power = app.ai.power;
+  const locked = power.block !== null && !power.canOverride;
   const runAI = async (onlyPrepared = false) => {
+    // Neue Karten brauchen das Modell: auf Akku nur nach Warnung. Schon vorbereitete kommen ohne aus.
+    const go = onlyPrepared ? { onBattery: false } : await confirmBatteryRun(power);
+    if (!go) return;
     setBusy(true); setStopped(false); stoppedRef.current = false; setNote(""); const cards: FoundCard[] = []; const errors: string[] = [];
     for (const id of sel) {
       const node = app.nodes[id]; if (!node) continue;
       const deck = store.decks.find((d) => d.moduleID === id);
       const existingFronts = deck ? store.cards.filter((c) => c.deckID === deck.id).map((c) => c.front) : [];
-      const r = await api.aiGenerateCards(id, { perDocument: perFile === "auto" ? undefined : Number(perFile), focus: focus.trim() || undefined, existingFronts, onlyPrepared })
+      const r = await api.aiGenerateCards(id, { perDocument: perFile === "auto" ? undefined : Number(perFile), focus: focus.trim() || undefined, existingFronts, onlyPrepared, onBattery: go.onBattery })
         .catch((e) => ({ cards: [], errors: [String(e?.message ?? e)] }));
       errors.push(...r.errors); cards.push(...r.cards.map((c) => ({ ...c, moduleID: id })));
       if (stoppedRef.current) break;
@@ -249,11 +256,12 @@ export function GenerateDialog({ onClose, toast }: { onClose: () => void; toast:
       </div>
       {busy && method === "ai" && <div className="small">{progress ? `Datei ${Math.min(progress.done + 1, progress.total)} von ${progress.total}${progress.file ? ` · ${progress.file}` : ""}` : "Bereite vor …"}
         <div className="ai-bar" style={{ marginTop: 6 }}><div style={{ width: `${progress && progress.total ? Math.round((progress.done / progress.total) * 100) : 3}%` }} /></div></div>}
+      {power.block && !busy && method === "ai" && aiReady && <div className="small warn-text">{powerText(power.block, power.percent)} {locked ? "Neue Karten gehen erst wieder am Netzteil." : "Neue Karten starten erst nach einer Rückfrage."}</div>}
       {note && !busy && method === "ai" && <div className="small muted">{note}</div>}
       <div className="row"><button className="btn small" disabled={busy} onClick={() => setSel(new Set(modules.map((m) => m.id)))}>Alle</button>
         {busy && method === "ai" ? <button className="btn" disabled={stopped} onClick={stop}>{stopped ? "Halte an …" : "Anhalten"}</button> : <button className="btn" onClick={onClose}>Abbrechen</button>}
         {method === "ai" && <button className="btn" disabled={!sel.size || busy || !aiReady} title="Zeigt nur die Karten, die der Nachtlauf schon vorbereitet hat, ohne Wartezeit" onClick={() => void runAI(true)}>Vorbereitete ansehen</button>}
-        <button className="btn primary" disabled={!sel.size || busy || (method === "ai" && !aiReady)} onClick={() => void (method === "ai" ? runAI() : runBuiltin())}>{busy ? "Erzeuge …" : "Erzeugen"}</button></div>
+        <button className="btn primary" disabled={!sel.size || busy || (method === "ai" && (!aiReady || locked))} onClick={() => void (method === "ai" ? runAI() : runBuiltin())}>{busy ? "Erzeuge …" : "Erzeugen"}</button></div>
     </Modal>
   );
 }

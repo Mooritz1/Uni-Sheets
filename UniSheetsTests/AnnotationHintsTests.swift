@@ -112,6 +112,7 @@ struct AnnotationSupplementAppTests {
         ])
         let model = AppModel(paths: AppSupportPaths(base: base.appending(path: "Support")))
         await model.load()
+        model.simulateMainsPower()
         func settle() async throws {
             for _ in 0..<600 where model.analysis.isWorking || model.analysis.aiProgress.running { try await Task.sleep(for: .milliseconds(50)) }
         }

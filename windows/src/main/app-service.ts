@@ -24,8 +24,8 @@ import { AIService } from "./ai-service";
 import { parseModuleSummary } from "../core/module-summary";
 import { KnowledgeStore } from "./knowledge-store";
 import { ChatService, type ChatFocus } from "./chat-service";
-import { NIGHT_BEGIN_MARKER, allowsRefinement, beginMinutes, checkNightModel, isActive, isConfigured, isLoopbackURL, lastNightRun, modelFor, nextStart, nightLaunchDecision, offerable, sameModel, scheduleTransition, windowEnd, LocalAIClient, LocalAIError, type LocalAISettings, type ModelInfo, type NightWakeStatus, type RunningApp, type ClosedApp } from "../core/localai";
-import { NightWake } from "./night-wake";
+import { NIGHT_BEGIN_MARKER, allowsRefinement, checkNightModel, isConfigured, isLoopbackURL, lastNightRun, modelFor, offerable, powerBlock, powerInfo, powerText, sameModel, scheduleTransition, startsSoon, windowEnd, LocalAIClient, LocalAIError, type LocalAISettings, type ModelInfo, type PowerBlock, type PowerInfo, type PowerScope, type PowerState, type RunningApp, type ClosedApp } from "../core/localai";
+import { NightRun } from "./night-run";
 import { FileReliefStore, MemoryReliefRunner, WindowsReliefSystem, ollamaReliefModels, type ReliefSystem } from "./memory-relief";
 import { JSONStore } from "./store";
 import { FolderWatcher } from "./watcher";
@@ -55,12 +55,12 @@ export interface Platform {
   idleSeconds?(): number;
   /** Ersatz für den Windows-Zugriff auf Programme (Tests). */
   reliefSystem?: ReliefSystem;
-  /** Läuft der Rechner gerade im Akkubetrieb? */
+  /** Läuft der Rechner gerade im Akkubetrieb? Fehlt die Angabe, startet die lokale KI nicht. */
   onBattery?(): boolean;
-  /** App beenden (nach einem Nachtlauf, für den sie eigens gestartet wurde). */
-  quit?(): void;
+  /** Ist das Fenster offen (minimiert zählt, im Infobereich versteckt nicht)? Fehlt die Angabe, startet die lokale KI nicht. */
+  windowOpen?(): boolean;
   /** Ersatz für Aufgabenplanung und Energieoptionen (Tests). */
-  nightWake?: NightWake;
+  nightRun?: NightRun;
 }
 
 export class AppService implements Omit<Api, never> {
@@ -89,18 +89,14 @@ export class AppService implements Omit<Api, never> {
   relief: MemoryReliefRunner;
   private reliefStore: FileReliefStore;
   private runStarted = false;
-  private redoThisRun = false;
   private preparing = false;
-  private idleTicks = 0;
-  /** Wecken, Deckel, Ollama-Start und Protokoll des Nachtlaufs. */
-  nightWake: NightWake;
+  /** Seit wann nichts mehr auszuwerten ist (nach 25 Sekunden ist der Durchlauf fertig). */
+  private idleSince: number | null = null;
+  /** Ollama-Start und Protokoll des Nachtlaufs. */
+  nightRun: NightRun;
   private nightFinished = false;
   /** Neue Anläufe nach einem Fehler, der den Lauf angehalten hat (Ollama abgestürzt, Speicher inzwischen knapp). */
   private nightRetries = 0;
-  /** Von der Aufgabenplanung geweckt: bis zum Ende des Laufs wach halten. */
-  private nightHold = false;
-  /** Nur für den Nachtlauf gestartet: danach beenden. Öffnet der Nutzer das Fenster, bleibt die App offen. */
-  quitWhenDone = false;
   emit: (e: AppEvent) => void = () => {};
 
   constructor(public store: JSONStore, public platform: Platform) {
@@ -146,10 +142,14 @@ export class AppService implements Omit<Api, never> {
       annotations: (id) => normalizeAnnotations(this.store.read(`Annotations/${id}.json`), id),
       saveBenchmark: (results) => this.store.write("Cache/model-benchmark.json", results),
       loadBenchmark: () => this.store.read("Cache/model-benchmark.json"),
+      store,
+      powerBlock: (scope) => this.powerBlock(scope),
+      runFinished: (scope) => this.endOverride(scope),
     });
-    this.nightWake = platform.nightWake ?? new NightWake(store.root);
-    // Wurde die App im Nachtlauf hart beendet, gilt noch die geänderte Deckel-Einstellung.
-    void this.nightWake.releaseLid().catch(() => {});
+    this.nightRun = platform.nightRun ?? new NightRun(store.root);
+    // Das frühere Wecken zum Nachtlauf startete die KI ohne offene App: Aufgabe entfernen, Deckel-Einstellung zurückholen.
+    // Holt auch „Beim Zuklappen“ zurück, falls Uni-Sheets im letzten Nachtlauf abgestürzt ist.
+    this.lid = this.nightRun.removeLegacyWake().then(() => {}).catch((e) => this.logs.add("warn", `Früheres Wecken: ${e?.message ?? e}`));
     this.reliefStore = new FileReliefStore(store.root);
     this.relief = new MemoryReliefRunner(
       platform.reliefSystem ?? new WindowsReliefSystem(() => platform.idleSeconds?.() ?? 0),
@@ -370,6 +370,8 @@ export class AppService implements Omit<Api, never> {
   async resetApp() {
     this.resetting = true;
     this.ai.stop();
+    // Vor dem Löschen: Die Sicherung der Deckel-Einstellung liegt im Datenordner.
+    this.setAwake(false); await this.lid;
     this.watcher.setRoots([]);
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     for (const entry of fs.readdirSync(this.store.root)) {
@@ -475,14 +477,11 @@ export class AppService implements Omit<Api, never> {
   async revealNode(id: string) { const d = this.dirOf(id); if (d) await this.platform.reveal(d); }
 
   async updateSettings(patch: Partial<AppSettings>) {
-    const wakeBefore = this.nightWakeBegin();
     this.settings = mergeSettings({ ...this.settings, ...patch, timer: { ...this.settings.timer, ...(patch.timer ?? {}) } });
     this.emit({ type: "settings", settings: this.settings });
     this.saveSoon();
     if ("liveSyncEnabled" in patch) this.restartWatchers();
     if (patch.localAI) { this.ai.resume(); this.ai.scheduleAll(this.linkedModuleIDs()); this.chat.scheduleContexts(this.linkedModuleIDs()); this.scheduleTick(); }
-    // Uhrzeit geändert oder Durchlauf aus: Aufgabe nachziehen (braucht keine Adminrechte).
-    if (patch.localAI && this.nightWakeBegin() !== wakeBefore) void this.syncNightWake();
     if ("hideFileExtensions" in patch) {
       syncOptions.hideExtensions = this.settings.hideFileExtensions !== false;
       if (applyExtensionVisibility(this.graph, syncOptions.hideExtensions)) this.pushGraph();
@@ -501,46 +500,138 @@ export class AppService implements Omit<Api, never> {
     this.scheduledWindow = window;
     if (action === "start" || action === "startRedo") {
       this.ai.resume();
-      this.ai.setScheduled(windowEnd(sched, now)?.getTime() ?? null);
       this.logs.add("info", `Geplanter KI-Durchlauf beginnt (${action === "startRedo" ? "alles neu" : "offene Dateien"})`);
-      this.runStarted = false; this.idleTicks = 0;
+      this.runStarted = false; this.idleSince = null;
       this.nightFinished = false; this.nightRetries = 0;
       this.ai.nightModelOverride = null; this.ai.runStats = { refined: 0, failed: 0 };
-      this.nightWake.log(`${NIGHT_BEGIN_MARKER} (${this.quitWhenDone ? "Uni-Sheets dafür gestartet" : "Uni-Sheets lief schon"}), Netzbetrieb: ${this.platform.onBattery?.() ? "nein" : "ja"}`);
-      if (sched.wake.enabled) this.holdForNight();
-      this.redoThisRun = action === "startRedo";
-      if (action === "startRedo") {
-        this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...sched, redoAllNext: false } } });
-        this.emit({ type: "settings", settings: this.settings }); this.saveSoon();
-      }
+      this.nightRun.log(`${NIGHT_BEGIN_MARKER}, Netzbetrieb: ${this.powerState().onAC ? "ja" : "nein"}`);
+      this.nightBlock = null;
     } else if (action === "end") {
-      this.ai.setScheduled(null);
+      this.ai.setScheduled(null); this.ai.setManualRun(false);
       this.runStarted = false;
       this.logs.add("info", "Geplanter KI-Durchlauf beendet");
       if (sched.enabled && sched.onlyInWindow) this.ai.stop();
       this.finishNight("Zeitraum beendet");
       this.ai.nightModelOverride = null;
     }
-    if (window !== null && !this.runStarted && !this.nightFinished) this.startRun();
+    // Erst nach dem Zeitraum-Wechsel: So startet ein Nachtlauf nicht nebenbei die Auswertung mit dem Tagesmodell.
+    this.checkPower();
+    if (window !== null && !this.nightFinished) this.updateNightPower(now);
+    if (window !== null && !this.runStarted && !this.nightFinished && !this.nightBlock) this.startRun();
     // Nichts mehr zu tun: Durchlauf schon vor dem Ende des Zeitraums abschließen (Apps zurückholen, Rechner darf schlafen).
     if (window !== null && this.runStarted && !this.nightFinished) {
-      this.idleTicks = this.ai.busy || this.analysis.isBusy() ? 0 : this.idleTicks + 1;
-      if (this.idleTicks >= 2) {
-        this.idleTicks = 0;
+      if (this.ai.busy || this.analysis.isBusy()) this.idleSince = null; else this.idleSince ??= now.getTime();
+      if (this.idleSince !== null && now.getTime() - this.idleSince >= 25_000) {
+        this.idleSince = null;
         const error = this.ai.activity.lastError;
         if (error && this.nightRetries < 2) {
           this.nightRetries++; this.runStarted = false;
-          this.nightWake.log(`Angehalten: ${error} Neuer Versuch (${this.nightRetries} von 2).`);
+          this.nightRun.log(`Angehalten: ${error} Neuer Versuch (${this.nightRetries} von 2).`);
         } else this.finishNight(error ? "Nach Fehler beendet" : "Alles ausgewertet");
       }
     }
+    this.updateAwake(now);
+  }
+  /**
+   * Wach bleiben, auch zugeklappt: im Durchlauf, bis er fertig ist, und in den Stunden davor, wenn es etwas zu tun gibt.
+   * Uni-Sheets weckt den Rechner nie; war die App beim Sperren oder Zuklappen nicht offen, läuft nachts nichts.
+   * Nur am Netzteil und bei offenem Fenster, nie mit Akku-Override.
+   */
+  private updateAwake(now = new Date()) {
+    const s = this.settings.localAI;
+    this.setAwake(s.schedule.enabled && s.schedule.keepAwake && isConfigured(s) && !this.powerInfo().block
+      && (this.scheduledWindow !== null ? !this.nightFinished || this.ai.busy : startsSoon(s.schedule, now) && this.workWaiting(now)));
+  }
+  private setAwake(awake: boolean) {
+    if (awake === this.awake || (awake && this.resetting)) return;
+    this.awake = awake;
+    this.platform.keepAwake?.(awake);
+    this.lid = this.lid.then(() => (awake ? this.nightRun.holdLid() : this.nightRun.releaseLid())).catch((e) => this.logs.add("warn", `Deckel-Einstellung: ${e?.message ?? e}`));
+  }
+  /** Änderungen der Deckel-Einstellung laufen nacheinander. */
+  private lid: Promise<void> = Promise.resolve();
+  /** Wartet Arbeit auf den nächsten Durchlauf? Liest alle Indizes, deshalb höchstens alle 10 Minuten. */
+  private workCheck: { at: number; open: boolean } | null = null;
+  private workWaiting(now: Date): boolean {
+    if (!this.workCheck || Math.abs(now.getTime() - this.workCheck.at) >= 10 * 60_000) this.workCheck = { at: now.getTime(), open: this.nightHasWork() };
+    return this.workCheck.open;
+  }
+  private nightHasWork() { return this.settings.localAI.schedule.redoAllNext || this.ai.hasNightWork(this.linkedModuleIDs()); }
+
+  // ----- Stromschutz der lokalen KI (Spiegel: UniSheets/LocalAI/AIPower.swift) -----
+  /** Letzte Meldung des Fensters; ältere als 5 Minuten gelten als unbekannt. */
+  private battery: { percent: number; charging: boolean; at: number } | null = null;
+  /** Nur im Arbeitsspeicher und nur für einen Lauf: Der Nutzer hat der Akku-Warnung zugestimmt. */
+  private powerOverride: PowerScope | null = null;
+  private analysisBlocked = true;
+  /** Grund, aus dem der laufende Nachtlauf gerade wartet. */
+  private nightBlock: PowerBlock | null = null;
+  private probeAbort: AbortController | null = null;
+
+  private powerState(): PowerState {
+    const onBattery = this.platform.onBattery?.();
+    const b = this.battery && Date.now() - this.battery.at < 5 * 60_000 ? this.battery : null;
+    return { onAC: onBattery === undefined ? null : !onBattery, percent: b?.percent ?? null, charging: b?.charging ?? false };
+  }
+  private appOpen() { return this.platform.windowOpen?.() ?? false; }
+  /** Sperre ohne Override; nur ohne sie darf etwas von selbst starten. */
+  private powerInfo(): PowerInfo { return powerInfo(this.powerState(), this.appOpen(), this.powerOverride); }
+  private powerBlock(scope: PowerScope): PowerBlock | null { return powerBlock(this.powerState(), this.appOpen(), this.powerOverride === scope); }
+  private grantOverride(scope: PowerScope) {
+    if (this.powerInfo().canOverride) {
+      this.powerOverride = scope;
+      // Der Aufrufer startet den Lauf selbst, hier nichts zusätzlich anstoßen.
+      if (scope === "analysis") this.analysisBlocked = false;
+      this.logs.add("info", `Lokale KI läuft nach Bestätigung auf Akku (${scope})`);
+    }
+    this.checkPower();
+  }
+  private endOverride(scope: PowerScope) { if (this.powerOverride === scope) { this.powerOverride = null; this.checkPower(); } }
+
+  /** Netzteil, Akkustand oder Fenster haben sich geändert (Ereignisse aus `main.ts`, dazu alle 30 Sekunden). */
+  powerChanged() { if (!this.resetting) this.scheduleTick(); }
+  async reportBattery(percent: number, charging: boolean) {
+    if (!Number.isFinite(percent)) return;
+    this.battery = { percent: Math.max(0, Math.min(100, Math.floor(percent))), charging: charging === true, at: Date.now() };
+    this.checkPower();
+  }
+  private checkPower() {
+    // Ein Override endet, sobald er nicht mehr nötig (Netzteil) oder nicht mehr erlaubt ist (Akku leer, Fenster zu).
+    if (this.powerOverride && (!this.powerInfo().block || this.powerBlock(this.powerOverride))) this.powerOverride = null;
+    const info = this.powerInfo();
+    this.ai.setPower(info);
+    const blocked = this.powerBlock("analysis");
+    if (blocked && !this.analysisBlocked) { this.analysisBlocked = true; this.logs.add("info", `Lokale KI pausiert (${blocked})`); void this.ai.pauseForPower(); }
+    else if (!blocked && this.analysisBlocked) {
+      this.analysisBlocked = false;
+      // Im Nachtlauf startet `scheduleTick` selbst (mit Nachtmodell).
+      if (this.scheduledWindow === null || this.nightFinished) this.ai.scheduleAll(this.linkedModuleIDs());
+    }
+    if (this.powerBlock("benchmark")) this.ai.cancelBenchmark();
+    if (this.powerBlock("cards")) this.ai.cancelCards();
+    if (info.block) this.probeAbort?.abort();
     this.updateAwake();
   }
-  private updateAwake() {
-    const s = this.settings.localAI.schedule;
-    // Mit Wecken nie im Akkubetrieb wach halten: Der Rechner könnte zugeklappt in der Tasche stecken.
-    const awake = this.nightHold || (this.scheduledWindow !== null && s.keepAwake && this.ai.busy && !(s.wake.enabled && this.platform.onBattery?.()));
-    if (awake !== this.awake) { this.awake = awake; this.platform.keepAwake?.(awake); }
+  /** Vor dem Beenden: laufende Anfrage abbrechen und Modelle entladen. */
+  async stopAI() {
+    if (this.scheduleTimer) { clearInterval(this.scheduleTimer); this.scheduleTimer = null; }
+    this.probeAbort?.abort(); this.ai.cancelBenchmark(); this.ai.cancelCards(); this.ai.stop();
+    this.setAwake(false);
+    await Promise.all([this.lid, this.ai.pauseForPower()]);
+  }
+
+  /** Nachtlauf nur am Netzteil und bei offenem Fenster (ein Override gilt hier nie): sonst warten, danach weitermachen. */
+  private updateNightPower(now: Date) {
+    const info = this.powerInfo();
+    if (info.block !== this.nightBlock) {
+      this.nightRun.log(info.block ? `Pausiert: ${powerText(info.block, info.percent)}` : "Netzteil angeschlossen und Fenster offen, es geht weiter.");
+      this.nightBlock = info.block;
+    }
+    this.ai.setScheduled(info.block ? null : windowEnd(this.settings.localAI.schedule, now)?.getTime() ?? null);
+    if (!info.block) return;
+    this.runStarted = false; this.idleSince = null;
+    // Zum Speicher-Freimachen beendete Apps nicht bis zum Morgen geschlossen lassen.
+    if (!this.preparing && this.relief.closed.length) void this.relief.restore(this.settings.localAI, "Nachtlauf pausiert").catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`));
   }
   /** Durchlauf einmal je Zeitraum abschließen. */
   private finishNight(reason: string) {
@@ -548,73 +639,24 @@ export class AppService implements Omit<Api, never> {
     this.nightFinished = true;
     const { refined, failed } = this.ai.runStats, error = this.ai.activity.lastError;
     void this.relief.restore(this.settings.localAI, reason).catch((e) => this.logs.add("warn", `Apps zurückholen: ${e?.message ?? e}`)).then(async () => {
-      if (error) this.nightWake.log(`Angehalten: ${error}`);
-      this.nightWake.log(`Ende: ${reason}. ${refined} Datei(en) ausgewertet, ${failed} fehlgeschlagen.`);
-      await this.releaseNight();
+      if (error) this.nightRun.log(`Angehalten: ${error}`);
+      this.nightRun.log(`Ende: ${reason}. ${refined} Datei(en) ausgewertet, ${failed} fehlgeschlagen.`);
     });
   }
 
-  // ----- Nachtlauf: wecken und absichern -----
-  private holdForNight() {
-    if (this.platform.onBattery?.()) return;
-    this.nightHold = true; this.updateAwake();
-    if (this.settings.localAI.schedule.wake.lidStaysAwake) void this.nightWake.holdLid().catch((e) => this.logs.add("warn", `Deckel-Einstellung: ${e?.message ?? e}`));
-  }
-  private async releaseNight() {
-    this.nightHold = false; this.updateAwake();
-    await this.nightWake.releaseLid().catch((e) => this.logs.add("warn", `Deckel-Einstellung: ${e?.message ?? e}`));
-    if (this.quitWhenDone) this.platform.quit?.();
-  }
-  /** Start mit `--nightrun` (Aufgabenplanung). `launched`: Die App wurde eigens dafür gestartet, sonst lief sie schon. */
-  async nightRunTriggered(launched: boolean, now = new Date()) {
-    const sched = this.settings.localAI.schedule;
-    if (launched) this.quitWhenDone = true;
-    if (nightLaunchDecision(isActive(sched, now), nextStart(sched, now), now, sched.wake.leadMinutes) !== "quit") { if (!this.nightFinished || this.scheduledWindow === null) this.holdForNight(); return; }
-    if (!launched) return;
-    this.nightWake.log("Nachtlauf verpasst: Der Rechner ist erst nach dem Zeitraum aufgewacht, oder der Durchlauf ist ausgeschaltet.");
-    await this.releaseNight();
-  }
-  /** Netzteil abgezogen: nicht länger wach halten (zugeklappt in der Tasche droht Überhitzung). */
-  async nightOnBattery() {
-    if (!this.nightHold) return;
-    this.nightWake.log("Akkubetrieb: Der Rechner darf wieder schlafen.");
-    this.nightHold = false; this.updateAwake();
-    await this.nightWake.releaseLid().catch(() => {});
-  }
-  /** Weckzeit in Minuten nach Mitternacht, null = kein Wecken gewünscht. */
-  private nightWakeBegin(): number | null {
-    const s = this.settings.localAI.schedule;
-    return s.enabled && s.wake.enabled ? beginMinutes(s.startMinutes, s.wake.leadMinutes) : null;
-  }
-  private nightWakeQueue: Promise<unknown> = Promise.resolve();
-  private syncNightWake(): Promise<boolean> {
-    // Nacheinander, immer mit dem neuesten Stand (beim Tippen der Uhrzeit kommen mehrere Änderungen kurz hintereinander).
-    const run = this.nightWakeQueue.then(async () => {
-      const begin = this.nightWakeBegin();
-      const ok = await (begin === null ? this.nightWake.uninstall() : this.nightWake.install(begin));
-      if (!ok) this.logs.add("warn", "Aufgabe für den Nachtlauf ließ sich nicht ändern");
-      return ok;
-    }).catch((e) => { this.logs.add("warn", `Aufgabe für den Nachtlauf: ${e?.message ?? e}`); return false; });
-    this.nightWakeQueue = run;
-    return run;
-  }
-  /** Einstellungen › „Aktualisieren“: Aufgabe neu anlegen bzw. entfernen. */
-  async nightWakeApply() { return this.syncNightWake(); }
-  async nightWakeStatus(): Promise<{ supported: boolean; status: NightWakeStatus; lastRun: string[]; logPath: string }> {
-    await this.nightWakeQueue;
-    const s = this.settings.localAI.schedule;
-    return { supported: this.nightWake.supported, status: await this.nightWake.status(beginMinutes(s.startMinutes, s.wake.leadMinutes)), lastRun: lastNightRun(this.nightWake.lines()).slice(-8), logPath: this.nightWake.logFile };
+  async nightRunStatus(): Promise<{ lastRun: string[]; logPath: string }> {
+    return { lastRun: lastNightRun(this.nightRun.lines()).slice(-8), logPath: this.nightRun.logFile };
   }
   /** KI-Server erreichbar machen und ein Modell finden, das lädt (null = Lauf nicht möglich). */
-  private async prepareNightModel(s: LocalAISettings): Promise<string | null> {
+  private async prepareNightModel(s: LocalAISettings, signal?: AbortSignal): Promise<string | null> {
     if (s.provider === "off") return null;
-    const log = (t: string) => this.nightWake.log(t);
+    const log = (t: string) => this.nightRun.log(t);
     if (!isConfigured(s)) { log("Lokale KI ist nicht fertig eingerichtet."); return null; }
     const client = new LocalAIClient(s);
     let st = await client.status();
     if (!st.reachable && s.provider === "ollama" && isLoopbackURL(s.baseURL)) {
       log("Ollama läuft nicht, wird gestartet.");
-      if (this.nightWake.startOllama()) for (let i = 0; i < 24 && !st.reachable; i++) { await new Promise((r) => setTimeout(r, 5000)); st = await client.status(); }
+      if (this.nightRun.startOllama()) for (let i = 0; i < 24 && !st.reachable && !signal?.aborted; i++) { await new Promise((r) => setTimeout(r, 5000)); st = await client.status(); }
     }
     if (!st.reachable) { log("KI-Server nicht erreichbar. Nichts ausgewertet."); return null; }
     const infos: Record<string, ModelInfo | null> = {};
@@ -623,10 +665,11 @@ export class AppService implements Omit<Api, never> {
     const probing: LocalAISettings = s.schedule.thorough || s.schedule.deepAnalysis ? { ...s, preset: "thorough" } : s;
     const r = await checkNightModel({ night: modelFor(s, "night"), day: s.model, installed: st.models, infos, ramGB: Math.round(os.totalmem() / 1024 ** 3) }, async (model) => {
       try {
-        await new LocalAIClient({ ...probing, model }, undefined, 900_000).chat({ system: "Antworte knapp auf Deutsch.", prompt: "Antworte nur mit dem Wort: Bereit", maxTokens: 16 });
+        await new LocalAIClient({ ...probing, model }, undefined, 900_000).chat({ system: "Antworte knapp auf Deutsch.", prompt: "Antworte nur mit dem Wort: Bereit", maxTokens: 16 }, signal);
         return null;
       } catch (e: any) { return e instanceof LocalAIError ? e : new LocalAIError(e?.message ?? String(e)); }
     });
+    if (signal?.aborted) return null;
     r.notes.forEach(log);
     if (r.model && !r.notes.length) log(`Modell „${r.model}“ bereit.`);
     return r.model;
@@ -638,15 +681,21 @@ export class AppService implements Omit<Api, never> {
     void this.prepareRun().catch((e) => this.logs.add("warn", `Nachtlauf vorbereiten: ${e?.message ?? e}`)).finally(() => { this.preparing = false; });
   }
   private async prepareRun() {
+    // Neue Dateien liest gerade noch die eingebaute Analyse: beim nächsten Zeitschritt noch einmal nachsehen.
+    if (this.analysis.isBusy()) return;
+    if (!this.nightHasWork()) { this.finishNight("Nichts Neues, kein Modell geladen"); this.updateAwake(); return; }
     if (this.settings.localAI.schedule.freeMemory.enabled) {
       const outcome = await this.relief.prepare(this.settings.localAI).catch((e) => { this.logs.add("warn", `Speicher freimachen fehlgeschlagen: ${e?.message ?? e}`); return "proceed"; });
       if (outcome !== "proceed" || this.scheduledWindow === null) return;
     }
-    const ai = this.settings.localAI, chosen = await this.prepareNightModel(ai);
+    // Beim Freimachen und beim Laden des Modells vergeht Zeit: Hängt der Rechner noch am Netzteil?
+    if (this.powerInfo().block) return;
+    const ai = this.settings.localAI, probe = new AbortController(); this.probeAbort = probe;
+    const chosen = await this.prepareNightModel(ai, probe.signal).finally(() => { if (this.probeAbort === probe) this.probeAbort = null; });
     if (this.scheduledWindow === null || this.runStarted || this.nightFinished) return;
+    if (probe.signal.aborted || this.powerInfo().block) { void new LocalAIClient(ai).unload(modelFor(ai, "night")).catch(() => {}); return; }
     if (chosen === null) {
       // Nichts verwerfen, wenn gar kein Modell lädt: „alles neu“ bleibt für den nächsten Durchlauf vorgemerkt.
-      if (this.redoThisRun) { this.settings = mergeSettings({ ...this.settings, localAI: { ...this.settings.localAI, schedule: { ...this.settings.localAI.schedule, redoAllNext: true } } }); this.emit({ type: "settings", settings: this.settings }); this.saveSoon(); }
       this.finishNight("Kein Modell verfügbar");
       return;
     }
@@ -654,10 +703,15 @@ export class AppService implements Omit<Api, never> {
     this.beginRun();
   }
   private beginRun() {
-    this.runStarted = true; this.idleTicks = 0;
+    this.runStarted = true; this.idleSince = null;
     this.ai.clearErrors();
-    if (this.redoThisRun) { this.redoThisRun = false; for (const id of this.linkedModuleIDs()) this.ai.redo(id); }
-    else this.ai.scheduleAll(this.linkedModuleIDs());
+    const { localAI } = this.settings;
+    if (localAI.schedule.redoAllNext) {
+      // Den Wunsch erst verbrauchen, wenn der Lauf wirklich beginnt (nicht, solange er auf das Netzteil wartet).
+      this.settings = mergeSettings({ ...this.settings, localAI: { ...localAI, schedule: { ...localAI.schedule, redoAllNext: false } } });
+      this.emit({ type: "settings", settings: this.settings }); this.saveSoon();
+      for (const id of this.linkedModuleIDs()) this.ai.redo(id);
+    } else this.ai.scheduleAll(this.linkedModuleIDs());
   }
   /** Programme, die im Nachtlauf beendet werden dürfen (ohne geschützte), samt Speicher; für die Einstellungen. */
   async memoryReliefApps(): Promise<RunningApp[]> {
@@ -668,8 +722,6 @@ export class AppService implements Omit<Api, never> {
   async memoryReliefStatus(): Promise<{ closed: ClosedApp[]; log: string[]; logPath: string }> {
     return { closed: this.relief.closed, log: this.relief.recentLog(12), logPath: this.reliefStore.logPath };
   }
-  /** Soll die App beim Schließen des Fensters weiterlaufen (Infobereich)? */
-  keepsRunningForSchedule() { const s = this.settings.localAI; return s.provider !== "off" && s.schedule.enabled; }
 
   async aiStatus(override?: Partial<AppSettings["localAI"]>) { return this.ai.status(override); }
   async aiTest() { return this.ai.test(); }
@@ -678,20 +730,34 @@ export class AppService implements Omit<Api, never> {
   async aiDeleteModel(model: string) { return this.ai.deleteModel(model); }
   async aiUnloadModel(model: string) { return this.ai.unloadModel(model); }
   async aiModelInfos() { return this.ai.modelInfos(); }
-  async aiBenchmark(models: string[]) { return this.ai.benchmark(models); }
+  async aiBenchmark(models: string[], onBattery = false) {
+    this.checkPower();
+    if (onBattery === true) this.grantOverride("benchmark");
+    return this.ai.benchmark(models);
+  }
   async aiCancelBenchmark() { this.ai.cancelBenchmark(); }
-  async aiRefine(moduleID: string | null, redo: boolean) {
+  /** false = der Stromschutz lässt den Lauf nicht zu (dann bleibt auch bei `redo` alles, wie es ist). */
+  async aiRefine(moduleID: string | null, redo: boolean, onBattery = false) {
+    this.checkPower();
+    if (onBattery === true) this.grantOverride("analysis");
+    if (this.powerBlock("analysis")) return false;
     this.ai.resume();
     if (!allowsRefinement(this.settings.localAI.schedule, new Date())) this.ai.setManualRun(true);
     const ids = moduleID ? [moduleID] : this.linkedModuleIDs();
+    if (!redo) this.ai.retryFailed(ids);
     for (const id of ids) { if (redo) this.ai.redo(id); else this.ai.schedule(id); }
+    // Nichts zu tun: Der Override gilt nicht für später.
+    if (!this.ai.busy) this.endOverride("analysis");
+    return true;
   }
-  async aiStop() { this.ai.stop(); }
+  async aiStop() { this.ai.stop(); this.endOverride("analysis"); }
   async aiExplain(moduleID: string, topicID: string) {
     try { return await this.ai.explain(moduleID, topicID); }
     catch (e: any) { this.logs.add("warn", `KI-Erklärung: ${e?.message ?? e}`); return null; }
   }
-  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }) {
+  async aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean; onBattery?: boolean }) {
+    this.checkPower();
+    if (opts.onBattery === true && !opts.onlyPrepared) this.grantOverride("cards");
     return this.ai.generateCards(moduleID, opts, (done, total, file) => this.emit({ type: "aiCards", done, total, file }));
   }
   async aiCancelCards() { this.ai.cancelCards(); }

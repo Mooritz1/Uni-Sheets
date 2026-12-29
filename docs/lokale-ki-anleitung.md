@@ -9,7 +9,7 @@ System-Prompt“ lässt sich auch direkt in andere Werkzeuge kopieren.
 
 1. **Eingebaute Analyse (ohne KI):** liest jede Datei, erkennt Überschriften, Themen mit Seitenbereich, Begriffe, Formeln und Aufgaben.
 2. **Auswertung tagsüber:** ein kleines, schnelles Modell formuliert Überblick, Kurzfassungen, Stichpunkte und Begriffe.
-3. **Nachtlauf:** ein gründlicheres Modell macht die Tiefenanalyse (`aiDepth = "deep"`) und bereitet Karteikarten vor.
+3. **Nachtlauf:** ein gründlicheres Modell wertet offene Dateien als Tiefenanalyse aus (`aiDepth = "deep"`) und bereitet fehlende Karteikarten vor.
 4. **Modul-Wissen:** Kurzbeschreibung und Zusammenfassung des ganzen Moduls. Sie stehen im Lernzettel unter „Überblick“.
 5. **Modul-Chat:** beantwortet Fragen aus den Unterlagen, mit Quelle und Seite.
 
@@ -106,6 +106,9 @@ Die Statuszeile `_Status: von KI geprüft, …_` erlaubt späteren Läufen, die 
 | Situation | Was passiert |
 |---|---|
 | Inhalt unverändert, Tiefenanalyse vorhanden | wird übersprungen, auch mit einem anderen Nachtmodell |
+| Inhalt unverändert, tagsüber ausgewertet | bleibt, wie sie ist; der Nachtlauf bereitet höchstens fehlende Karten vor. Ein zweiter, gründlicherer Durchgang nur auf Wunsch (Einstellung unter „Geplanter Durchlauf“) |
+| Auswertung unterbrochen | geht bei der ersten offenen Anfrage weiter |
+| Auswertung dreimal gescheitert | wartet, bis sich die Datei ändert oder „Jetzt auswerten“ geklickt wird |
 | Datei umbenannt, verschoben oder von der Cloud neu geschrieben | Ergebnisse bleiben erhalten (Vergleich über SHA-256) |
 | Inhalt geändert | Datei wird neu gelesen und neu ausgewertet |
 | Neue Markierungen oder Kommentare | nur die betroffenen Abschnitte werden ergänzt |

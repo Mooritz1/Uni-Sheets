@@ -60,11 +60,12 @@ describe("Geplanter Durchlauf im Service", () => {
     const d = defaultSettings();
     store.write("settings.json", { ...d, localAI: { ...d.localAI, provider: "ollama", model: "m", schedule: { ...defaultSchedule(), enabled: true, onlyInWindow: true, redoAllNext: true } } });
     const awake: boolean[] = [];
-    const svc = new AppService(store, { notify: () => {}, keepAwake: (on: boolean) => awake.push(on) } as any);
+    const svc = new AppService(store, { notify: () => {}, keepAwake: (on: boolean) => awake.push(on), onBattery: () => false, windowOpen: () => true } as any);
     const ai = (svc as any).ai;
     const redo = vi.spyOn(ai, "redo").mockImplementation(() => {}), all = vi.spyOn(ai, "scheduleAll").mockImplementation(() => {}), stop = vi.spyOn(ai, "stop");
     (svc as any).linkedModuleIDs = () => ["m1"];
     (svc as any).prepareNightModel = async () => "m";   // spricht sonst mit dem echten Ollama
+    vi.spyOn(ai, "hasNightWork").mockReturnValue(true);
     svc.scheduleTick(at(15, 2));
     expect(ai.activity.scheduledUntil).toBe(at(15, 7).getTime());
     await vi.waitFor(() => expect(redo).toHaveBeenCalledWith("m1"));
@@ -76,7 +77,6 @@ describe("Geplanter Durchlauf im Service", () => {
     svc.scheduleTick(at(16, 8));
     expect(ai.activity.scheduledUntil).toBeNull();
     expect(stop).toHaveBeenCalled();
-    expect(svc.keepsRunningForSchedule()).toBe(true);
     // Außerhalb des Zeitraums: „Jetzt trotzdem auswerten“ übergeht den Zeitplan.
     // Uhr feststellen: aiRefine fragt die echte Zeit ab, nachts (1–7 Uhr) schlug der Test sonst fehl.
     vi.useFakeTimers({ toFake: ["Date"], now: at(16, 12) });
@@ -85,7 +85,8 @@ describe("Geplanter Durchlauf im Service", () => {
     expect(ai.activity.manualRun).toBe(true);
     await svc.aiStop();
     expect(ai.activity.manualRun).toBe(false);
-    expect(awake).toEqual([]);
+    // Wach nur im Zeitraum, danach darf der Rechner schlafen.
+    expect(awake).toEqual([true, false]);
     svc.flush();
   });
 });

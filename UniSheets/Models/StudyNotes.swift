@@ -138,6 +138,9 @@ struct DocumentNotes: Codable, Sendable, Hashable {
     /// Anmerkungen (Markierungen, Kommentare, Lesezeichen), die die KI schon kennt: je Eintrag „Seite:Kurz-Hash“.
     /// Kommen neue hinzu, ergänzt der nächste Lauf nur die betroffenen Abschnitte.
     var aiAnnotationKeys: [String]? = nil
+    /// Gescheiterte Auswertungen dieses Inhalts. Nach `LocalAIRefinement.maxFailures` wartet die Datei auf „Jetzt auswerten“
+    /// oder eine Änderung.
+    var aiFailures: Int? = nil
 
     static let empty = DocumentNotes(overview: "", digests: [], importantPoints: [], definitions: [], formulas: [],
                                      tasks: [], examHints: [])

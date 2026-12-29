@@ -85,6 +85,8 @@ struct LocalAIClient: Sendable {
     var settings: LocalAISettings
     var session: URLSession = .shared
     var timeout: TimeInterval = 300
+    /// Gesetzt: Schon beantwortete Anfragen kommen von hier statt noch einmal vom Modell.
+    var journal: ReplyJournal?
 
     static func ollamaBase(_ url: String) -> String {
         var b = url.trimmingCharacters(in: .whitespaces)
@@ -238,7 +240,13 @@ struct LocalAIClient: Sendable {
     // MARK: Anfragen
 
     func chat(_ r: AIChatRequest) async throws -> String {
-        try await chatDetailed(r).text
+        guard let journal else { return try await chatDetailed(r).text }
+        try Task.checkCancellation()
+        let key = ReplyJournal.key(r, settings: settings)
+        if let known = journal.reply(for: key) { return known }
+        let text = try await chatDetailed(r).text
+        journal.store(text, for: key)
+        return text
     }
 
     /// Wie `chat`, mit Dauer und Tempo.
@@ -376,10 +384,10 @@ struct LocalAIClient: Sendable {
     }
 
     /// Gibt den Arbeitsspeicher sofort frei (Ollama: Modell entladen).
-    func unload(_ model: String? = nil) async {
+    func unload(_ model: String? = nil, timeout: TimeInterval = 10) async {
         let name = model ?? settings.model
         guard settings.provider == .ollama, !name.isEmpty else { return }
-        _ = try? await request("\(Self.ollamaBase(settings.baseURL))/api/generate", body: ["model": name, "keep_alive": 0], timeout: 10)
+        _ = try? await request("\(Self.ollamaBase(settings.baseURL))/api/generate", body: ["model": name, "keep_alive": 0], timeout: timeout)
     }
 
     // MARK: Modellverwaltung (Ollama)

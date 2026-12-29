@@ -1,7 +1,7 @@
 import Foundation
 
 /// Geplanter KI-Durchlauf, z. B. jede Nacht von 01:00 bis 07:00 (Spiegel: `windows/src/core/localai/schedule.ts`).
-/// Uni-Sheets muss dafür laufen (das Fenster darf geschlossen sein) oder `wake` ist eingerichtet (siehe `NightWake`).
+/// Der Durchlauf arbeitet nur, solange das Fenster offen ist und der Mac am Netzteil hängt (siehe `AIPower`).
 struct AISchedule: Codable, Equatable, Sendable {
     var enabled = false
     /// Beginn und Ende in Minuten nach Mitternacht. Ende vor Beginn = über Mitternacht.
@@ -11,13 +11,14 @@ struct AISchedule: Codable, Equatable, Sendable {
     var onlyInWindow = false
     /// Im Zeitraum gründlicher auswerten (Voreinstellung „Gründlich“), Zeit spielt nachts keine Rolle.
     var thorough = false
-    /// Rechner während des Durchlaufs nicht einschlafen lassen (solange noch Dateien offen sind).
+    /// Mac für den Durchlauf nicht einschlafen lassen, auch zugeklappt (nur am Netzteil und solange noch Dateien offen sind).
     var keepAwake = true
     /// Beim nächsten Durchlauf einmal alles verwerfen und vollständig neu auswerten.
     var redoAllNext = false
-    /// Mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachts damit nachbessern.
-    var upgradeToNightModel = true
-    /// Tiefenanalyse: Nachts jede Datei ausführlicher auswerten (auch tagsüber schon ausgewertete), nur Lernstoff.
+    /// Tagsüber schon ausgewertete Dateien nachts noch einmal auswerten (Tiefenanalyse, Nachtmodell). Standard aus: Jede Datei
+    /// wird sonst nur einmal ausgewertet (Moritz, 2026-12-28). Ersetzt `upgradeToNightModel`, das von selbst an war.
+    var improveDayFiles = false
+    /// Tiefenanalyse: Dateien, die nachts drankommen, ausführlich auswerten (ohne Organisatorisches und Wiederholungen).
     var deepAnalysis = true
     /// Nachts je Datei ausführliche Lernkarten vorbereiten („Karten erzeugen“ übernimmt sie ohne Wartezeit).
     var prepareCards = true
@@ -25,8 +26,6 @@ struct AISchedule: Codable, Equatable, Sendable {
     var improveKnowledge = true
     /// Optional: Speicherverbraucher beenden, solange das große Nachtmodell auswertet (Standard: aus, siehe `MemoryRelief`).
     var freeMemory = MemoryReliefSettings()
-    /// Optional: Mac zum Nachtlauf wecken und Uni-Sheets unsichtbar starten (Standard: aus, siehe `NightWake`).
-    var wake = NightWakeSettings()
 
     init() {}
 
@@ -41,12 +40,11 @@ struct AISchedule: Codable, Equatable, Sendable {
         thorough = (try? c.decodeIfPresent(Bool.self, forKey: .thorough)) ?? d.thorough
         keepAwake = (try? c.decodeIfPresent(Bool.self, forKey: .keepAwake)) ?? d.keepAwake
         redoAllNext = (try? c.decodeIfPresent(Bool.self, forKey: .redoAllNext)) ?? d.redoAllNext
-        upgradeToNightModel = (try? c.decodeIfPresent(Bool.self, forKey: .upgradeToNightModel)) ?? d.upgradeToNightModel
+        improveDayFiles = (try? c.decodeIfPresent(Bool.self, forKey: .improveDayFiles)) ?? d.improveDayFiles
         deepAnalysis = (try? c.decodeIfPresent(Bool.self, forKey: .deepAnalysis)) ?? d.deepAnalysis
         prepareCards = (try? c.decodeIfPresent(Bool.self, forKey: .prepareCards)) ?? d.prepareCards
         improveKnowledge = (try? c.decodeIfPresent(Bool.self, forKey: .improveKnowledge)) ?? d.improveKnowledge
         freeMemory = (try? c.decodeIfPresent(MemoryReliefSettings.self, forKey: .freeMemory)) ?? d.freeMemory
-        wake = (try? c.decodeIfPresent(NightWakeSettings.self, forKey: .wake)) ?? d.wake
     }
 
     /// Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden).
@@ -84,6 +82,14 @@ struct AISchedule: Codable, Equatable, Sendable {
                let start = calendar.date(byAdding: .minute, value: startMinutes, to: base), start > date { return start }
         }
         return nil
+    }
+
+    /// So lange vor dem Beginn bleibt der Mac für den Durchlauf wach (Uni-Sheets weckt ihn nie).
+    static let waitAwakeHours = 6.0
+
+    /// Beginnt der nächste Durchlauf bald genug, um bis dahin wach zu bleiben?
+    func startsSoon(after date: Date, calendar: Calendar = .current) -> Bool {
+        nextStart(after: date, calendar: calendar).map { $0.timeIntervalSince(date) <= Self.waitAwakeHours * 3_600 } ?? false
     }
 
     /// Darf die KI jetzt im Hintergrund auswerten?

@@ -291,6 +291,7 @@ struct GenerateSheet: View {
     @State private var found: [FoundCard] = []
     @State private var skipped = Set<UUID>()
     @State private var confirmDiscard = false
+    @State private var pendingRun: BatteryRun?
 
     private struct FoundCard: Identifiable {
         let id = UUID()
@@ -306,6 +307,7 @@ struct GenerateSheet: View {
         }
         .onAppear { if aiReady { method = .localAI } }
         .onDisappear { job?.cancel() }
+        .modifier(BatteryRunDialog(pending: $pendingRun))
     }
 
     private var form: some View {
@@ -352,6 +354,12 @@ struct GenerateSheet: View {
             }
             .frame(maxHeight: 220)
             .disabled(busy)
+            if method == .localAI, aiReady, !busy, let block = model.aiPower.block() {
+                Label(AIPower.reason(block, percent: model.aiPower.state.percent)
+                      + (model.aiPower.isLocked ? " Neue Karten gehen erst wieder am Netzteil." : " Neue Karten starten erst nach einer Rückfrage."),
+                      systemImage: "battery.50percent")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if method == .localAI, !status.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     if busy { ProgressView(value: fraction) }
@@ -372,13 +380,13 @@ struct GenerateSheet: View {
                 }
                 Button(busy ? "Erzeuge …" : "Erzeugen") {
                     if method == .localAI {
-                        job = Task { await runAI() }
+                        pendingRun = model.aiPower.request(startAI)
                     } else {
                         Task { await run() }
                     }
                 }
                 .buttonStyle(.accentProminent)
-                .disabled(selected.isEmpty || busy || (method == .localAI && !aiReady))
+                .disabled(selected.isEmpty || busy || (method == .localAI && (!aiReady || model.aiPower.isLocked)))
             }
         }, width: 500)
     }
@@ -512,6 +520,14 @@ struct GenerateSheet: View {
         dismiss()
     }
 
+    /// Neue Karten brauchen das Modell und damit das Netzteil (oder die bestätigte Warnung); vorbereitete kommen ohne aus.
+    private func startAI(onBattery: Bool) {
+        if onBattery { model.aiPower.allowOnBattery(.cards) }
+        guard model.aiPower.block(for: .cards) == nil else { return }
+        job = Task { await runAI() }
+        model.aiPower.track(job, for: .cards)
+    }
+
     /// Karten mit der lokalen KI: Datei für Datei, danach zur Ansicht (Stoppen zeigt das bis dahin Erzeugte).
     /// `onlyPrepared`: nur Karten aus dem Nachtlauf, ohne neue Anfragen an das Modell.
     private func runAI(onlyPrepared: Bool = false) async {
@@ -555,7 +571,15 @@ struct GenerateSheet: View {
             }
             withExtendedLifetime(access) {}
         }
-        if !onlyPrepared { await engine.client.unload() }
+        if !onlyPrepared {
+            if stopError == nil, let block = model.aiPower.block(for: .cards) {
+                stopError = "Angehalten: \(AIPower.reason(block, percent: model.aiPower.state.percent))"
+            }
+            model.aiPower.track(nil, for: .cards)
+            model.aiPower.end(.cards)
+            // Eigene Aufgabe: Nach dem Stoppen ginge aus dieser keine Anfrage mehr hinaus.
+            await Task { await engine.client.unload() }.value
+        }
         if let stopError { status = "Lokale KI: \(stopError)" }
         else if failed > 0 { status = "\(failed) Datei(en) übersprungen" }
         else if found.isEmpty { status = onlyPrepared ? "Für diese Auswahl liegen keine neuen vorbereiteten Karten vor. Der Nachtlauf legt sie an." : "Keine neuen Karten gefunden." }

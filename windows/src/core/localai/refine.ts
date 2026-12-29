@@ -20,6 +20,16 @@ export const matchesContent = (doc: IndexedDocument): boolean => !doc.notes?.aiS
  */
 export const isFinal = (doc: IndexedDocument): boolean => !!doc.notes?.aiRefinedAt && doc.notes.aiDepth === "deep" && matchesContent(doc);
 
+/** So oft versucht die KI eine Datei mit gleichem Inhalt von selbst; danach kostet jeder weitere Lauf nur Strom. */
+export const MAX_FAILURES = 3;
+export const hasGivenUp = (doc: IndexedDocument): boolean => (doc.notes?.aiFailures ?? 0) >= MAX_FAILURES;
+/** Fehlversuche ändern (0 = vergessen). */
+export function withFailures(doc: IndexedDocument, count: number): IndexedDocument {
+  if (!doc.notes) return doc;
+  const { aiFailures: _f, ...notes } = doc.notes;
+  return { ...doc, notes: count > 0 ? { ...notes, aiFailures: count } : notes };
+}
+
 /** Vorhandene KI-Auswertung ohne Hash (ältere Indizes) an den aktuellen Inhalts-Hash binden. */
 export const withSourceHash = (doc: IndexedDocument): IndexedDocument =>
   doc.notes?.aiRefinedAt && !doc.notes.aiSourceHash && doc.contentHash ? { ...doc, notes: { ...doc.notes, aiSourceHash: doc.contentHash } } : doc;
@@ -168,7 +178,7 @@ export function applySupplement(doc: IndexedDocument, results: NotesResult[], ca
 /** KI-Ergebnisse einer Datei verwerfen (z. B. „Mit neuem Modell neu auswerten“). */
 export function clearRefinement(doc: IndexedDocument): IndexedDocument {
   if (!doc.notes) return doc;
-  const { aiOverview: _o, aiKeyPoints: _k, aiTerms: _t, aiExamFocus: _e, aiModel: _m, aiRefinedAt: _r, aiDepth: _d, aiCards: _c, aiCardsModel: _cm, aiFormulas: _f, aiSourceHash: _h, aiAnnotationKeys: _a, ...rest } = doc.notes;
+  const { aiOverview: _o, aiKeyPoints: _k, aiTerms: _t, aiExamFocus: _e, aiModel: _m, aiRefinedAt: _r, aiDepth: _d, aiCards: _c, aiCardsModel: _cm, aiFormulas: _f, aiSourceHash: _h, aiAnnotationKeys: _a, aiFailures: _x, ...rest } = doc.notes;
   return { ...doc, notes: { ...rest, digests: rest.digests.map(({ aiSummary: _s, ...d }) => d) } };
 }
 

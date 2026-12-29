@@ -59,6 +59,16 @@ final class AnalysisCoordinator {
     @ObservationIgnored private var knowledgeDone: Set<UUID> = []
     @ObservationIgnored private var knowledgeWindow: Date?
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// Laufende KI-Aufgabe (eine Datei oder ein Modul-Wissen), einzeln abbrechbar.
+    @ObservationIgnored private var aiTask: Task<Void, Never>?
+    /// Modelle, die seit dem letzten Entladen benutzt wurden.
+    @ObservationIgnored private var usedModels: Set<String> = []
+    /// Der Stromschutz (`AIPower`) hat die Auswertung angehalten.
+    @ObservationIgnored private var powerBlocked = false
+    /// Der Nutzer hat „Anhalten“ gedrückt: nicht von selbst weitermachen, wenn das Netzteil angeschlossen wird.
+    @ObservationIgnored private var stoppedByUser = false
+    /// Module, die `scheduleAllRefinements` gerade noch lädt.
+    @ObservationIgnored private var pendingSchedules = 0
     /// Module, deren Notizen noch mit dem lokalen Sprachmodell verfeinert werden sollen.
     @ObservationIgnored private var refineModules: [UUID] = []
     @ObservationIgnored private var failedRefinements: Set<UUID> = []
@@ -142,6 +152,7 @@ final class AnalysisCoordinator {
         queue.removeAll()
         chatBackfill.removeAll()
         refineModules.removeAll()
+        aiTask?.cancel()
         worker?.cancel()
     }
 
@@ -173,19 +184,38 @@ final class AnalysisCoordinator {
                 } else if let id = self.dequeueChatContext() {
                     _ = await self.ensureChatContext(for: id)
                 } else if let job = self.nextRefinement() {
-                    await self.refine(moduleID: job.moduleID, documentID: job.documentID)
+                    await self.runAI { await $0.refine(moduleID: job.moduleID, documentID: job.documentID) }
                 } else if let id = self.nextKnowledgeJob() {
-                    await self.improveKnowledge(id)
+                    await self.runAI { await $0.improveKnowledge(id) }
                 } else {
                     break
                 }
             }
             self?.worker = nil
             self?.refiningFile = nil
-            if let settings = self?.model?.settings.localAI, settings.isServerConfigured {
-                await LocalAIClient(settings: settings).unload()
-            }
+            self?.finishRunIfIdle()
+            await self?.unloadUsed()
         }
+    }
+
+    /// KI-Arbeit in einer eigenen Aufgabe: Anhalten und Stromschutz brechen nur sie ab, nicht die eingebaute Analyse.
+    private func runAI(_ work: @escaping @MainActor (AnalysisCoordinator) async -> Void) async {
+        let task = Task { await work(self) }
+        aiTask = task
+        await task.value
+        aiTask = nil
+    }
+
+    /// Alles ausgewertet oder angehalten: Ein Akku-Override gilt nicht für den nächsten Lauf.
+    private func finishRunIfIdle() {
+        if worker == nil, pendingSchedules == 0 { model?.aiPower.end(.analysis) }
+    }
+
+    private func unloadUsed(timeout: TimeInterval = 10) async {
+        let names = usedModels
+        usedModels = []
+        guard let settings = model?.settings.localAI, settings.isServerConfigured else { return }
+        for name in names { await LocalAIClient(settings: settings).unload(name, timeout: timeout) }
     }
 
     /// Jedes Modul bekommt seinen eigenen Chat-Kontext: alle verknüpften Module prüfen und Fehlendes nachholen
@@ -379,13 +409,42 @@ final class AnalysisCoordinator {
     // MARK: KI-Feinschliff der Lernnotizen (optional)
 
     private var refinementEnabled: Bool {
-        guard let ai = model?.settings.localAI, ai.notes else { return false }
+        guard let model, model.settings.localAI.notes, model.aiPower.block(for: .analysis) == nil, LocalAISetup.shared.benchmarking == nil else { return false }
+        let ai = model.settings.localAI
         if !manualRunOutsideWindow && !ai.schedule.allowsRefinement(at: Date()) { return false }
         switch ai.provider {
         case .off: return false
         case .apple: return LocalAIAvailability.isFoundationModelsAvailable
         case .ollama, .openAI: return ai.isServerConfigured
         }
+    }
+
+    /// Ist die KI-Auswertung eingerichtet (unabhängig von Zeitraum und Strom)?
+    var isAIReady: Bool {
+        guard let ai = model?.settings.localAI, ai.notes else { return false }
+        return ai.provider == .apple ? LocalAIAvailability.isFoundationModelsAvailable : ai.isServerConfigured
+    }
+
+    /// Lohnt sich ein Nachtlauf? Sonst wird weder Speicher freigemacht noch ein Modell geladen.
+    func hasNightWork() async -> Bool {
+        guard let model, isAIReady else { return false }
+        if model.settings.localAI.schedule.redoAllNext { return true }
+        let plan = planForNight()
+        for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
+            guard let index = await loadIndex(for: node.id) else { continue }
+            await model.annotations.load(node.id)
+            // Frühere Fehler vergisst der Nachtlauf zu Beginn (`scheduleAllRefinements`), bis die Datei aufgegeben ist.
+            if index.documents.contains(where: { isOpen($0, plan: plan, moduleID: node.id) }) { return true }
+            if usesServerAI, model.settings.localAI.schedule.improveKnowledge, knowledgeJob(node.id, index: index) != nil { return true }
+        }
+        return false
+    }
+
+    /// Hat die KI an dieser Datei etwas zu tun? Nur neue, geänderte und unvollständige Dateien, keine aufgegebenen.
+    private func isOpen(_ document: IndexedDocument, plan: NightPlan?, moduleID: UUID) -> Bool {
+        guard usesServerAI else { return Self.needsRefinement(document) }
+        return !LocalAIRefinement.hasGivenUp(document) && (LocalAIRefinement.needsRefinement(document, replacingApple: true)
+            || Self.needsNightWork(document, plan) || Self.needsSupplement(document, docAnnotations(moduleID, document.relativePath)))
     }
 
     private var usesServerAI: Bool { model?.settings.localAI.provider.usesServer == true }
@@ -406,30 +465,101 @@ final class AnalysisCoordinator {
         guard let model else { return }
         scheduleChatContexts()
         aiLastError = nil
+        stoppedByUser = false
         failedRefinements.removeAll()
-        for node in model.graph.allNodes where node.kind == .module && node.link?.target == .folder {
-            Task { await self.loadIndex(for: node.id); await model.annotations.load(node.id); self.scheduleRefinement(node.id) }
+        let modules = model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }
+        pendingSchedules += modules.count
+        for node in modules {
+            Task {
+                await self.loadIndex(for: node.id)
+                await model.annotations.load(node.id)
+                self.scheduleRefinement(node.id)
+                self.pendingSchedules -= 1
+                self.finishRunIfIdle()
+            }
         }
+        finishRunIfIdle()
+    }
+
+    /// „Jetzt auswerten“ bzw. „Neu auswerten“. `onBattery`: Der Nutzer hat der Akku-Warnung für diesen einen Lauf zugestimmt.
+    /// Lässt der Stromschutz den Lauf nicht zu, passiert nichts (auch keine Ergebnisse werden verworfen).
+    func startRefinement(redo: Bool = false, onBattery: Bool = false) async {
+        guard let model else { return }
+        if onBattery {
+            // Den Lauf startet diese Funktion selbst, nicht zusätzlich `powerChanged`.
+            powerBlocked = false
+            model.aiPower.allowOnBattery(.analysis)
+        } else {
+            model.aiPower.refresh()
+        }
+        guard model.aiPower.block(for: .analysis) == nil else { return }
+        if !model.settings.localAI.schedule.allowsRefinement(at: Date()) { manualRunOutsideWindow = true }
+        if redo { return await redoRefinement(nil) }
+        // Auch Dateien wieder versuchen, die nach mehreren Fehlern aufgegeben wurden.
+        for (id, index) in indexes where index.documents.contains(where: { $0.notes?.aiFailures != nil }) {
+            _ = try? await mutateIndex(id) { index in
+                for i in index.documents.indices { index.documents[i].notes?.aiFailures = nil }
+            }
+        }
+        scheduleAllRefinements()
+    }
+
+    // MARK: Stromschutz (siehe `AIPower`)
+
+    /// Netzteil, Akkustand oder Fenster geprüft: Auswertung sofort anhalten bzw. (`resume`) danach von selbst weitermachen.
+    func powerChanged(resume: Bool) {
+        guard let model else { return }
+        let blocked = model.aiPower.block(for: .analysis) != nil
+        guard blocked != powerBlocked else { return }
+        powerBlocked = blocked
+        if blocked {
+            logger.notice("Lokale KI pausiert (Stromschutz)")
+            cancelRefinement()
+            Task { await unloadUsed() }
+        } else if resume, !stoppedByUser {
+            scheduleAllRefinements()
+        }
+    }
+
+    /// Bricht die laufende Anfrage ab und leert die Warteschlange. Fertige Dateien sind schon gespeichert, die unterbrochene
+    /// bleibt offen und kommt beim nächsten `scheduleAllRefinements` erneut dran.
+    private func cancelRefinement() {
+        aiTask?.cancel()
+        refineModules.removeAll()
+        knowledgeQueue.removeAll()
+        refinement = [:]
+        refiningFile = nil
+    }
+
+    /// Vor dem Beenden der App: KI anhalten und den Speicher des Servers freigeben (kurz, damit das Beenden nicht hängt).
+    func shutDownAI() async {
+        cancelRefinement()
+        await unloadUsed(timeout: 2)
     }
 
     /// Verwirft die KI-Ergebnisse eines Moduls (oder aller) und wertet neu aus, z. B. nach einem Modellwechsel.
     func redoRefinement(_ moduleID: UUID?) async {
         guard let model else { return }
         let ids = moduleID.map { [$0] } ?? model.graph.allNodes.filter { $0.kind == .module && $0.link?.target == .folder }.map(\.id)
+        // Zählt schon als Lauf, damit ein Akku-Override nicht mittendrin endet.
+        pendingSchedules += 1
         for id in ids {
             guard await loadIndex(for: id) != nil else { continue }
-            _ = try? await mutateIndex(id) { index in index.documents = index.documents.map(LocalAIRefinement.clear) }
+            // Netzteil weg: nichts verwerfen, was gerade nicht neu ausgewertet werden darf.
+            guard model.aiPower.block(for: .analysis) == nil else { break }
+            let cleared = try? await mutateIndex(id) { index in index.documents = index.documents.map(LocalAIRefinement.clear) }
+            for document in cleared?.documents ?? [] { ReplyJournal.remove(model.paths, document.id) }
         }
+        pendingSchedules -= 1
         scheduleAllRefinements()
     }
 
     /// Hält die KI-Auswertung an (bis zur nächsten Einstellungsänderung oder „Jetzt auswerten“).
-    func stopRefinement() {
+    func stopRefinement(byUser: Bool = false) {
         manualRunOutsideWindow = false
-        refineModules.removeAll()
-        knowledgeQueue.removeAll()
-        refinement = [:]
-        refiningFile = nil
+        stoppedByUser = byUser
+        cancelRefinement()
+        model?.aiPower.end(.analysis)
     }
 
     private func scheduleRefinement(_ moduleID: UUID) {
@@ -465,10 +595,7 @@ final class AnalysisCoordinator {
             let server = usesServerAI
             let night = nightPlan
             let extra: (IndexedDocument) -> Bool = { [self] in Self.needsNightWork($0, night) || Self.needsSupplement($0, docAnnotations(moduleID, $0.relativePath)) }
-            let candidates = documents.filter {
-                (server ? LocalAIRefinement.needsRefinement($0, replacingApple: true) || extra($0)
-                        : Self.needsRefinement($0)) && !failedRefinements.contains($0.id)
-            }
+            let candidates = documents.filter { isOpen($0, plan: night, moduleID: moduleID) && !failedRefinements.contains($0.id) }
             if let next = candidates.first {
                 if server {
                     let p = LocalAIRefinement.progress(documents, replacingApple: true)
@@ -493,7 +620,8 @@ final class AnalysisCoordinator {
     private func queueKnowledge(_ moduleID: UUID) {
         guard usesServerAI, nightPlan != nil, model?.settings.localAI.schedule.improveKnowledge == true else { return }
         if knowledgeWindow != scheduledRunUntil { knowledgeWindow = scheduledRunUntil; knowledgeDone = [] }
-        guard !knowledgeDone.contains(moduleID), !knowledgeQueue.contains(moduleID) else { return }
+        guard !knowledgeDone.contains(moduleID), !knowledgeQueue.contains(moduleID),
+              let index = indexes[moduleID], knowledgeJob(moduleID, index: index) != nil else { return }
         knowledgeQueue.append(moduleID)
     }
 
@@ -502,27 +630,34 @@ final class AnalysisCoordinator {
         return knowledgeQueue.removeFirst()
     }
 
+    /// Was am Modul-Wissen zu tun ist; nil, wenn sich seit dem letzten Mal nichts geändert hat oder es nichts zu verbessern gibt.
+    private func knowledgeJob(_ moduleID: UUID, index: ModuleIndex) -> (url: URL, title: String, text: String, material: String)? {
+        guard let model else { return nil }
+        let url = ModuleKnowledge.locate(base: model.paths.base, moduleID: moduleID, graph: model.graph)
+        let title = model.graph[moduleID]?.title ?? "Modul"
+        let existing = ModuleKnowledge.read(url)
+        if let existing {
+            guard !ModuleKnowledge.isLean(existing) else { return nil }
+        } else {
+            guard index.documents.contains(where: { [.lecture, .script, .exercise].contains($0.resolvedKind) }) else { return nil }
+        }
+        let material = ModuleKnowledge.material(index)
+        guard !material.isEmpty,
+              !KnowledgeState(paths: model.paths).isCurrent(moduleID, material: material, fileExists: existing != nil) else { return nil }
+        return (url, title, existing ?? ModuleKnowledge.skeleton(title: title, moduleID: moduleID, date: ModuleKnowledge.today()), material)
+    }
+
     /// Kurzbeschreibung (nur Entwurf oder KI-Text) und belegte Notizen im keep-Bereich von `Modul.md` – nie auto-Abschnitte,
     /// nie Verwaltungsordner. Module ohne Datei bekommen eine, wenn sie Lernstoff enthalten.
     private func improveKnowledge(_ moduleID: UUID) async {
         knowledgeDone.insert(moduleID)
-        guard let model, nightPlan != nil, let index = await loadIndex(for: moduleID) else { return }
-        let url = ModuleKnowledge.locate(base: model.paths.base, moduleID: moduleID, graph: model.graph)
+        guard let model, nightPlan != nil, let index = await loadIndex(for: moduleID),
+              let (url, title, text, material) = knowledgeJob(moduleID, index: index) else { return }
         let date = ModuleKnowledge.today()
-        let title = model.graph[moduleID]?.title ?? "Modul"
-        let text: String
-        if let existing = ModuleKnowledge.read(url) {
-            guard !ModuleKnowledge.isLean(existing) else { return }
-            text = existing
-        } else {
-            guard index.documents.contains(where: { [.lecture, .script, .exercise].contains($0.resolvedKind) }) else { return }
-            text = ModuleKnowledge.skeleton(title: title, moduleID: moduleID, date: date)
-        }
-        let material = ModuleKnowledge.material(index)
-        guard !material.isEmpty else { return }
         var ai = model.settings.localAI.nightRun(override: nightModelOverride)
         ai.preset = .thorough
         refiningFile = "Modul-Wissen: \(title)"
+        usedModels.insert(ai.model)
         let prompt = ModuleKnowledge.improvePrompt(moduleTitle: title, knowledge: ModuleKnowledge.digest(text, limit: 5_000), material: material,
                                                    existingNotes: ModuleKnowledge.keep("notizen", in: text) ?? "",
                                                    replaceSummary: ModuleKnowledge.summaryIsReplaceable(text))
@@ -530,11 +665,16 @@ final class AnalysisCoordinator {
             let reply = try await LocalAIEngine(settings: ai, timeout: 1_800).client.chat(AIChatRequest(system: LocalAIPrompts.system, prompt: prompt,
                                                                                   schema: ModuleKnowledge.improveSchema, maxTokens: 2_400, temperature: 0.3))
             let improvement = ModuleKnowledge.parseImprovement(reply, index: index, model: ai.model, date: date)
+            try Task.checkCancellation()
             // Datei erneut lesen: Moritz oder „Merken“ könnten sie inzwischen geändert haben.
             let latest = ModuleKnowledge.read(url) ?? text
             let updated = ModuleKnowledge.applying(improvement, to: latest, model: ai.model, date: date)
             if updated != latest { try ModuleKnowledge.write(updated, to: url) }
+            KnowledgeState(paths: model.paths).save(moduleID, material: material, fileExists: ModuleKnowledge.read(url) != nil)
             logger.info("Modul-Wissen verbessert: \(improvement.notes.count) Notiz(en)")
+        } catch where Task.isCancelled {
+            // Unterbrochen (z. B. Netzteil weg): dieses Modul beim Weitermachen erneut.
+            knowledgeDone.remove(moduleID)
         } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
             if error.kind != .cancelled { aiLastError = error.message }
             stopRefinement()
@@ -543,7 +683,8 @@ final class AnalysisCoordinator {
         }
     }
 
-    /// Was der Nachtlauf zusätzlich erledigt: Tiefenanalyse, Karten vorbereiten, Dateien eines anderen Modells nachbessern.
+    /// Was der Nachtlauf an schon ausgewerteten Dateien zusätzlich erledigt: fehlende Karten vorbereiten und, nur mit
+    /// `improveDayFiles`, vertiefen (`deep`) bzw. mit dem Nachtmodell nachbessern (`upgrade`).
     struct NightPlan: Sendable, Equatable {
         var model: String
         var deep: Bool
@@ -556,10 +697,14 @@ final class AnalysisCoordinator {
 
     /// Nur während des geplanten Durchlaufs.
     var nightPlan: NightPlan? {
-        guard scheduledRunUntil != nil, let ai = model?.settings.localAI else { return nil }
+        scheduledRunUntil == nil ? nil : planForNight()
+    }
+
+    private func planForNight() -> NightPlan? {
+        guard let ai = model?.settings.localAI else { return nil }
         let night = ai.nightRun(override: nightModelOverride).model
-        return NightPlan(model: night, deep: ai.schedule.deepAnalysis, cards: ai.schedule.prepareCards,
-                         upgrade: ai.schedule.upgradeToNightModel && !ai.nightModel.isEmpty && !LocalAISetup.sameModel(night, ai.model),
+        return NightPlan(model: night, deep: ai.schedule.improveDayFiles && ai.schedule.deepAnalysis, cards: ai.schedule.prepareCards,
+                         upgrade: ai.schedule.improveDayFiles && !ai.nightModel.isEmpty && !LocalAISetup.sameModel(night, ai.model),
                          upgradeOnlyFrom: nightModelOverride == nil ? nil : ai.model)
     }
 
@@ -602,7 +747,9 @@ final class AnalysisCoordinator {
             ai = ai.nightRun(override: nightModelOverride)
             if ai.schedule.thorough || ai.schedule.deepAnalysis { ai.preset = .thorough }
         }
-        let engine = LocalAIEngine(settings: ai, timeout: night == nil ? 300 : 1_800)
+        let journal = ReplyJournal(paths: model.paths, document: document)
+        let engine = LocalAIEngine(settings: ai, timeout: night == nil ? 300 : 1_800, journal: journal)
+        usedModels.insert(ai.model)
         let access = SecurityScopedAccess(moduleURL)
         refiningFile = LocalAIEngine.title(of: document)
         do {
@@ -614,7 +761,7 @@ final class AnalysisCoordinator {
             let annotations = docAnnotations(moduleID, document.relativePath)
             let title = model.graph[moduleID]?.title ?? ""
             if redoNotes {
-                updated = try await engine.refine(document, fileURL: fileURL, depth: night?.deep == true ? .deep : .standard, annotations: annotations)
+                updated = try await engine.refine(document, fileURL: fileURL, depth: night != nil && ai.schedule.deepAnalysis ? .deep : .standard, annotations: annotations)
             } else if Self.needsSupplement(document, annotations) {
                 updated = try await engine.supplement(document, fileURL: fileURL, moduleTitle: title, annotations: annotations)
             }
@@ -624,13 +771,28 @@ final class AnalysisCoordinator {
                 updated.notes?.aiCardsModel = ai.model
             }
             withExtendedLifetime(access) {}
+            try Task.checkCancellation()
+            updated.notes?.aiFailures = nil
+            let finished = updated
+            var saved = false
             _ = try await mutateIndex(moduleID) { index in
-                guard let d = index.documents.firstIndex(where: { $0.id == documentID }),
-                      index.documents[d].fingerprint == document.fingerprint else { return }
-                index.documents[d] = updated
+                guard let d = index.documents.firstIndex(where: { $0.id == documentID }) else { return }
+                let now = index.documents[d]
+                if now.fingerprint == document.fingerprint {
+                    index.documents[d] = finished
+                } else if now.contentHash != nil, now.contentHash == document.contentHash, now.analyzedAt == document.analyzedAt {
+                    // Neues Datum oder neuer Name, aber gleicher Inhalt (z. B. iCloud): Das Ergebnis gilt weiter.
+                    index.documents[d].notes = finished.notes
+                } else { return }
+                saved = true
             }
+            guard saved else { return }
+            ReplyJournal.remove(model.paths, documentID)
             runStats.refined += 1
             aiLastError = nil
+        } catch where Task.isCancelled {
+            // Angehalten oder Stromschutz: Die Datei ist weder fertig noch fehlgeschlagen und kommt später erneut dran.
+            logger.notice("KI-Auswertung unterbrochen")
         } catch let error as LocalAIError where error.kind == .unreachable || error.kind == .model || error.kind == .cancelled {
             // Server aus oder Modell fehlt: nicht jede Datei einzeln scheitern lassen, sondern anhalten.
             if error.kind != .cancelled { aiLastError = error.message }
@@ -638,6 +800,12 @@ final class AnalysisCoordinator {
             stopRefinement()
         } catch {
             failedRefinements.insert(documentID)
+            journal.dropLast()
+            _ = try? await mutateIndex(moduleID) { index in
+                guard let d = index.documents.firstIndex(where: { $0.id == documentID && $0.contentHash == document.contentHash }) else { return }
+                let failures = index.documents[d].notes?.aiFailures ?? 0
+                index.documents[d].notes?.aiFailures = failures + 1
+            }
             runStats.failed += 1
             logger.notice("KI-Auswertung übersprungen: \(error.localizedDescription, privacy: .public)")
         }
@@ -673,12 +841,12 @@ final class AnalysisCoordinator {
                 digests[i].aiSummary = text
             }
             // Analyse hat Vorrang: neue Arbeit in der Warteschlange → später weitermachen.
-            if !queue.isEmpty { break }
+            if !queue.isEmpty || Task.isCancelled { break }
         }
         withExtendedLifetime(access) {}
         let summaries = digests.map { "\($0.title): \($0.aiSummary ?? $0.summary)" }
         let overview = try? await writer.overview(documentTitle: title, topicSummaries: summaries)
-        let finished = queue.isEmpty || digests.allSatisfy { $0.aiSummary != nil }
+        let finished = !Task.isCancelled && (queue.isEmpty || digests.allSatisfy { $0.aiSummary != nil })
         do {
             _ = try await mutateIndex(moduleID) { index in
                 guard let d = index.documents.firstIndex(where: { $0.id == documentID }),

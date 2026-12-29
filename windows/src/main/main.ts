@@ -6,7 +6,8 @@ import { API_NAMES, type AppEvent } from "../shared/api";
 import { AppService, type Platform } from "./app-service";
 import { setWorkerOcrDir, shutdownExtraction } from "./extraction-client";
 import { JSONStore } from "./store";
-import { NIGHT_ARGUMENT } from "../core/localai/night-wake";
+import { LEGACY_NIGHT_ARGUMENT } from "../core/localai/night-run";
+import { NightRun } from "./night-run";
 import fs from "node:fs";
 
 protocol.registerSchemesAsPrivileged([{ scheme: "unisheets-file", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } }]);
@@ -59,7 +60,7 @@ const platform: Platform = {
   notify(title, message) { if (win) void dialog.showMessageBox(win!, { type: "info", title, message }); },
   idleSeconds() { return powerMonitor.getSystemIdleTime(); },
   onBattery() { return powerMonitor.isOnBatteryPower(); },
-  quit() { quitting = true; app.quit(); },
+  windowOpen() { return win !== null && !inTray; },
   keepAwake(on) {
     // Geplanter KI-Durchlauf: Ruhezustand verhindern, solange noch Dateien ausgewertet werden (Bildschirm darf aus).
     if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start("prevent-app-suspension");
@@ -72,7 +73,7 @@ let reporting = false;
 const reported = new Map<string, number>();
 async function handleFatal(title: string, err: unknown) {
   const e = err as Error;
-  // Im Nachtlauf gibt es kein Fenster und niemanden, der antwortet: nur protokollieren.
+  // Ohne Fenster antwortet niemand: nur protokollieren.
   if (!win) { service?.logs.add("error", `${title}: ${e?.message ?? err}`); return; }
   const key = `${title}:${String(e?.message).slice(0, 80)}`;
   if (reporting || Date.now() - (reported.get(key) ?? 0) < 5 * 60_000) return;
@@ -85,17 +86,18 @@ async function handleFatal(title: string, err: unknown) {
 // damit die Erinnerung zur eingestellten Zeit kommt. „Beenden“ im Tray-Menü beendet sie wirklich.
 let tray: Tray | null = null;
 let quitting = false;
+/** Fenster in den Infobereich geschlossen: Die lokale KI pausiert dann. */
+let inTray = false;
 function showWindow() {
-  // Der Nutzer arbeitet jetzt selbst damit: nach dem Nachtlauf nicht beenden.
-  if (service) service.quitWhenDone = false;
   if (!win) createWindow();
   win?.show(); if (win?.isMinimized()) win.restore(); win?.focus();
+  inTray = false; service?.powerChanged();
 }
 function ensureTray() {
   if (tray) return;
   const img = nativeImage.createFromPath(path.join(__dirname, "..", "..", "build", "icon.png")).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip("Uni-Sheets – läuft im Hintergrund (Lernkarten-Erinnerungen, geplanter KI-Durchlauf)");
+  tray.setToolTip("Uni-Sheets – läuft im Hintergrund (Lernkarten-Erinnerungen)");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Uni-Sheets öffnen", click: showWindow },
     { type: "separator" },
@@ -115,21 +117,24 @@ function createWindow() {
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("file://")) e.preventDefault(); });
   void win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   win.on("close", (e) => {
-    if (quitting || process.platform === "darwin" || !(service?.hasCardReminders() || service?.keepsRunningForSchedule())) return;
+    if (quitting || process.platform === "darwin" || !service?.hasCardReminders()) return;
     e.preventDefault(); win?.hide(); ensureTray();
+    inTray = true; service?.powerChanged();
   });
-  win.on("closed", () => { win = null; });
+  win.on("closed", () => { win = null; service?.powerChanged(); });
+  inTray = false; service?.powerChanged();
 }
 
-// Von der Aufgabenplanung zum Nachtlauf gestartet (siehe core/localai/night-wake.ts): ohne Fenster im Infobereich.
-const nightRun = process.argv.includes(NIGHT_ARGUMENT);
-// Nur eine Instanz: Läuft Uni-Sheets schon, übernimmt sie den Nachtlauf bzw. zeigt ihr Fenster.
+// Eine Aufgabe früherer Versionen startet Uni-Sheets nachts unsichtbar: nur noch diese Aufgabe entfernen und beenden.
+const legacyNightLaunch = process.argv.includes(LEGACY_NIGHT_ARGUMENT);
+// Nur eine Instanz: Läuft Uni-Sheets schon, zeigt sie ihr Fenster.
 const primary = process.env.UNISHEETS_DATA_DIR !== undefined || app.requestSingleInstanceLock();
 if (!primary) app.exit(0);
-app.on("second-instance", (_e, argv) => { if (argv.includes(NIGHT_ARGUMENT)) void service?.nightRunTriggered(false); else showWindow(); });
+app.on("second-instance", (_e, argv) => { if (!argv.includes(LEGACY_NIGHT_ARGUMENT)) showWindow(); });
 
-if (primary) void app.whenReady().then(() => {
+if (primary) void app.whenReady().then(async () => {
   const root = process.env.UNISHEETS_DATA_DIR ?? path.join(app.getPath("appData"), "UniSheets");
+  if (legacyNightLaunch) { await new NightRun(root).removeLegacyWake().catch(() => {}); app.exit(0); return; }
   setWorkerOcrDir(path.join(root, "Cache", "ocr"));
   service = new AppService(new JSONStore(root), platform);
   service.emit = (e: AppEvent) => win?.webContents.send("event", e);
@@ -145,8 +150,11 @@ if (primary) void app.whenReady().then(() => {
     try { return await (service as any)[name](...args); }
     catch (err: any) { service.logs.add("error", `${name}: ${err?.message}`); void handleFatal(`Fehler in ${name}`, err); throw err; }
   });
-  if (nightRun) { ensureTray(); void service.nightRunTriggered(true); } else createWindow();
-  powerMonitor.on("on-battery", () => void service.nightOnBattery());
+  createWindow();
+  // Stromschutz der lokalen KI: sofort reagieren, nicht erst bei der nächsten Prüfung alle 30 Sekunden.
+  powerMonitor.on("on-battery", () => service.powerChanged());
+  powerMonitor.on("on-ac", () => service.powerChanged());
+  powerMonitor.on("resume", () => service.powerChanged());
   // Lernkarten-Erinnerungen (laufen, solange die App läuft).
   setTimeout(() => service.checkCardReminders(), 8000);
   setInterval(() => service.checkCardReminders(), 60_000);
@@ -155,5 +163,15 @@ if (primary) void app.whenReady().then(() => {
 
 process.on("uncaughtException", (e) => void handleFatal("Unerwarteter Fehler", e));
 process.on("unhandledRejection", (e) => void handleFatal("Unbehandelter Fehler", e));
-app.on("before-quit", () => { quitting = true; tray?.destroy(); tray = null; service?.flush(); void shutdownExtraction(); });
+let aiStopped = false;
+app.on("before-quit", (e) => {
+  quitting = true; tray?.destroy(); tray = null; service?.flush();
+  if (service && !aiStopped) {
+    // Die KI darf nach dem Beenden nicht weiterrechnen: Anfrage abbrechen, Modell entladen (höchstens 2 Sekunden warten).
+    e.preventDefault(); aiStopped = true;
+    void Promise.race([service.stopAI(), new Promise((r) => setTimeout(r, 2000))]).catch(() => {}).finally(() => app.quit());
+    return;
+  }
+  void shutdownExtraction();
+});
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

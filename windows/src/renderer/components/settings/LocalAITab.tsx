@@ -16,7 +16,9 @@ import type { ModelInfo } from "../../../core/localai/client";
 import { allowsRefinement, clock, parseClock, scheduleStatus, type AISchedule } from "../../../core/localai/schedule";
 import type { AIStatusDTO } from "../../../shared/api";
 import { MemoryReliefSection } from "./MemoryReliefSection";
-import { NightWakeSection } from "./NightWakeSection";
+import { LastNightRun } from "./LastNightRun";
+import { confirmBatteryRun } from "../../lib/power";
+import { LOW_BATTERY_PERCENT, pausedText } from "../../../core/localai/power";
 
 const PROVIDERS: [AIProvider, string][] = [["off", "Aus"], ["ollama", "Ollama (empfohlen)"], ["openai", "LM Studio / OpenAI-kompatibel"]];
 const gb = (b?: number) => (b == null ? "" : b >= 1e9 ? `${(b / 1e9).toFixed(1).replace(".", ",")} GB` : `${Math.round(b / 1e6)} MB`);
@@ -128,7 +130,7 @@ export function LocalAITab() {
   };
   const unload = async (name: string) => { await api.aiUnloadModel(name); void refresh(true); };
   const redo = async () => {
-    if (await confirmDialog("Alle Dateien neu mit der KI auswerten?", "Die bisherigen KI-Ergebnisse werden verworfen und im Hintergrund neu erzeugt, z. B. nach einem Modellwechsel. Die eingebaute Analyse und dein Lernstand bleiben unverändert.", "Neu auswerten")) void api.aiRefine(null, true);
+    if (await confirmDialog("Alle Dateien neu mit der KI auswerten?", "Die bisherigen KI-Ergebnisse werden verworfen und im Hintergrund neu erzeugt, z. B. nach einem Modellwechsel. Die eingebaute Analyse und dein Lernstand bleiben unverändert.", "Neu auswerten")) await refine(true);
   };
 
   const ready = server && !!ai.model && reachable && (ai.provider === "openai" || installed(ai.model));
@@ -165,7 +167,14 @@ export function LocalAITab() {
     const day = recs.day ?? ai.model;
     setAI({ model: day, nightModel: recs.night && !sameModel(recs.night, day) ? recs.night : "", chatModel: recs.chat && !sameModel(recs.chat, day) ? recs.chat : "" });
   };
-  const benchmark = (models: string[]) => { setNewModels([]); void api.aiBenchmark(models); };
+  const benchmark = async (models: string[]) => {
+    const go = await confirmBatteryRun(act.power);
+    if (!go) return;
+    setNewModels([]); void api.aiBenchmark(models, go.onBattery);
+  };
+  const refine = async (redoAll: boolean) => { const go = await confirmBatteryRun(act.power); if (go) void api.aiRefine(null, redoAll, go.onBattery); };
+  /** Gesperrt und auch nicht übergehbar (Akku leer oder Akkustand unbekannt). */
+  const locked = act.power.block !== null && !act.power.canOverride;
   const tuning = tuningOf(ai);
   const recPreset = recommendedPreset(ram || 16);
   const choosePreset = (p: AIPreset) => {
@@ -281,11 +290,7 @@ export function LocalAITab() {
               <div className="small muted">{pick.blurb} Danach unter „Bestes Modell finden“ vergleichen.</div></span>
               <button className="btn small" disabled={!!pulling} onClick={() => pull(pick.id)}>Herunterladen</button></div>;
           })()}
-          {!!ai.nightModel && !sameModel(ai.nightModel, ai.model) && <>
-            <div className="line"><span>Tagsüber ausgewertete Dateien nachts mit diesem Modell verbessern</span>
-              <input type="checkbox" checked={ai.schedule.upgradeToNightModel} onChange={(e) => setSchedule({ upgradeToNightModel: e.target.checked })} /></div>
-            {!ai.schedule.enabled && <div className="small muted">Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.</div>}
-          </>}
+          {!!ai.nightModel && !sameModel(ai.nightModel, ai.model) && !ai.schedule.enabled && <div className="small muted">Der geplante Durchlauf ist noch aus. Du schaltest ihn unten unter „Geplanter Durchlauf“ ein.</div>}
           <RolePicker label="Chat und Erklärungen" hint="Fragen im Modul und „Erklären“. Hier zählt eine flüssige Antwort." value={ai.chatModel} sameAs="Wie tagsüber" models={candidates} recommended={recs.chat} onChange={(v) => setAI({ chatModel: v })} />
           {!bench.results.length && <div className="small muted">Empfehlungen erscheinen, sobald du unten unter „Bestes Modell finden“ die Modelle verglichen hast.</div>}
           <div className="small muted">Es ist immer nur ein Modell gleichzeitig im Arbeitsspeicher. Wechselt die Aufgabe, lädt {program} das andere Modell nach (einige Sekunden).</div>
@@ -330,19 +335,21 @@ export function LocalAITab() {
 
         <div className="group glass-card">
           <h3>Auswertung</h3>
-          <div className="line"><span>{act.refining ? `${act.refining.done} von ${act.refining.total} Dateien im aktuellen Modul ausgewertet` : !ready ? "Startet, sobald die Schritte oben erledigt sind." : waiting ? `Wartet auf den geplanten Durchlauf (${scheduleStatus(ai.schedule, now)})` : "Keine Auswertung offen"}
-            {act.scheduledUntil !== null && <div className="small muted">Geplanter Durchlauf bis {new Date(act.scheduledUntil).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</div>}
-            {act.refining?.currentFile && <div className="small muted">Gerade: {act.refining.currentFile}</div>}</span>
+          <div className="line"><span>{act.refining ? `${act.refining.done} von ${act.refining.total} Dateien im aktuellen Modul ausgewertet` : !ready ? "Startet, sobald die Schritte oben erledigt sind." : act.power.block ? pausedText(act.power.block, act.power.percent) : waiting ? `Wartet auf den geplanten Durchlauf (${scheduleStatus(ai.schedule, now)})` : "Keine Auswertung offen"}
+            {act.scheduledUntil !== null && !act.power.block && <div className="small muted">Geplanter Durchlauf bis {new Date(act.scheduledUntil).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</div>}
+            {act.refining?.currentFile && <div className="small muted">Gerade: {act.refining.currentFile}</div>}
+            {act.power.override && <div className="small warn-text">Läuft auf Akku{act.power.percent !== null ? ` (${act.power.percent} %)` : ""}, nur dieser Lauf. Automatischer Stopp bei {LOW_BATTERY_PERCENT} %.</div>}</span>
             <span className="row-l">{act.refining ? <button className="btn" onClick={() => void api.aiStop()}>Anhalten</button>
-              : <button className="btn" disabled={!ready} onClick={() => void api.aiRefine(null, false)}>{waiting ? "Jetzt trotzdem auswerten" : "Jetzt auswerten"}</button>}
-              <button className="btn" disabled={!ready} onClick={() => void redo()}>Neu auswerten …</button></span></div>
+              : <button className="btn" disabled={!ready || locked} onClick={() => void refine(false)}>{act.power.canOverride ? "Trotzdem auf Akku auswerten …" : waiting ? "Jetzt trotzdem auswerten" : "Jetzt auswerten"}</button>}
+              <button className="btn" disabled={!ready || locked} onClick={() => void redo()}>Neu auswerten …</button></span></div>
           {act.refining && act.refining.total > 0 && <div className="ai-bar"><div style={{ width: `${Math.round((act.refining.done / act.refining.total) * 100)}%` }} /></div>}
           {act.lastError && <div className="small warn-text">⚠ {act.lastError}</div>}
+          <div className="small muted">Die KI wertet nur aus, solange Uni-Sheets offen ist und der Rechner am Netzteil hängt. Ziehst du das Netzteil ab oder schließt das Fenster, pausiert sie sofort und macht später an derselben Stelle weiter.</div>
         </div>
 
         <div className="group glass-card">
           <h3>Geplanter Durchlauf</h3>
-          <div className="line"><span>Durchlauf planen<div className="small muted">Z. B. nachts: Die KI wertet im gewählten Zeitraum alle offenen Dateien aus, während du den Rechner nicht brauchst.</div></span>
+          <div className="line"><span>Durchlauf planen<div className="small muted">Z. B. nachts: Die KI wertet im gewählten Zeitraum neue, geänderte und unvollständige Dateien aus, während du den Rechner nicht brauchst.</div></span>
             <input type="checkbox" checked={ai.schedule.enabled} onChange={(e) => setSchedule({ enabled: e.target.checked })} /></div>
           {ai.schedule.enabled && <>
             <div className="line"><span>Zeitraum</span>
@@ -352,25 +359,27 @@ export function LocalAITab() {
               <input type="checkbox" checked={ai.schedule.onlyInWindow} onChange={(e) => setSchedule({ onlyInWindow: e.target.checked })} /></div>
             <div className="line"><span>Im Durchlauf gründlich auswerten<div className="small muted">Mehr Text und Seitenbilder je Anfrage, höhere Auflösung, das Modell denkt nach. Genauer, aber etwa dreimal langsamer.</div></span>
               <input type="checkbox" checked={ai.schedule.thorough} onChange={(e) => setSchedule({ thorough: e.target.checked })} /></div>
-            <div className="line"><span>Rechner währenddessen wach halten<div className="small muted">Nur solange noch Dateien offen sind; der Bildschirm darf ausgehen.</div></span>
+            <div className="line"><span>Rechner dafür wach halten, auch zugeklappt<div className="small muted">Ab 6 Stunden vor Beginn, nur am Netzteil, bei offener App und solange etwas auszuwerten ist. Sperren und Zuklappen sind erlaubt. Ist alles fertig, darf der Rechner schlafen.</div></span>
               <input type="checkbox" checked={ai.schedule.keepAwake} onChange={(e) => setSchedule({ keepAwake: e.target.checked })} /></div>
-            <div className="line"><span>Tiefenanalyse mit dem Nachtmodell<div className="small muted">Wertet jede Datei einmal ausführlich aus, auch tagsüber schon ausgewertete: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.</div></span>
+            <div className="line"><span>Tiefenanalyse mit dem Nachtmodell<div className="small muted">Wertet Dateien, die nachts drankommen, ausführlich aus: längere Zusammenfassungen, mehr Stichpunkte und Begriffe, ohne Organisatorisches und Wiederholungen. Schließt „gründlich“ ein.</div></span>
               <input type="checkbox" checked={ai.schedule.deepAnalysis} onChange={(e) => setSchedule({ deepAnalysis: e.target.checked })} /></div>
+            <div className="line"><span>Tagsüber Ausgewertetes nachts noch einmal gründlicher auswerten<div className="small muted">Kostet deutlich mehr Strom, weil jede Datei zweimal drankommt. Aus: Fertige Dateien bleiben, wie sie sind.</div></span>
+              <input type="checkbox" checked={ai.schedule.improveDayFiles} onChange={(e) => setSchedule({ improveDayFiles: e.target.checked })} /></div>
             <div className="line"><span>Ausführliche Lernkarten vorbereiten<div className="small muted">Je Datei Karten mit erklärenden Antworten. „Karten erzeugen › Lokale KI“ übernimmt sie dann ohne Wartezeit; in deine Stapel kommen sie erst dort.</div></span>
               <input type="checkbox" checked={ai.schedule.prepareCards} onChange={(e) => setSchedule({ prepareCards: e.target.checked })} /></div>
-            <div className="line"><span>Modul-Wissen verbessern<div className="small muted">Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.</div></span>
+            <div className="line"><span>Modul-Wissen verbessern<div className="small muted">Schreibt je Modul die Kurzbeschreibung in „Kontext/…/Modul.md“ (nur Entwürfe, nie deinen Text) und ergänzt belegte Notizen. Nur für Module, in denen sich etwas geändert hat. Der Modul-Chat liest diese Datei mit. Verwaltungsordner bleiben unberührt.</div></span>
               <input type="checkbox" checked={ai.schedule.improveKnowledge} onChange={(e) => setSchedule({ improveKnowledge: e.target.checked })} /></div>
             <div className="line"><span>Beim nächsten Durchlauf alles neu auswerten<div className="small muted">Einmalig: verwirft alle KI-Ergebnisse und wertet vollständig neu aus, z. B. nach einem Modellwechsel. Danach wieder nur Offenes.</div></span>
               <input type="checkbox" checked={ai.schedule.redoAllNext} onChange={(e) => setSchedule({ redoAllNext: e.target.checked })} /></div>
             <div className="line"><span>Nächster Durchlauf</span><span className="muted">{scheduleStatus(ai.schedule, now)}</span></div>
-            <div className="small muted">Uni-Sheets muss dafür laufen (beim Schließen des Fensters bleibt es im Infobereich) und der Rechner eingeschaltet, am besten am Netzteil. Soll er dafür aus dem Ruhezustand aufwachen, schalte unten „Rechner zum Nachtlauf wecken“ ein. War die App zu Beginn geschlossen, startet der Durchlauf beim Öffnen, solange der Zeitraum noch läuft.</div>
+            <div className="small muted">Dafür muss das Fenster von Uni-Sheets offen sein (minimiert reicht) und der Rechner eingeschaltet am Netzteil hängen, er darf gesperrt und zugeklappt sein. Uni-Sheets startet nie von selbst und weckt den Rechner nicht. Fehlt eins davon, wartet der Durchlauf und startet von selbst, sobald beides passt und der Zeitraum noch läuft.</div>
           </>}
         </div>
 
         {ai.schedule.enabled && ai.provider === "ollama" && <MemoryReliefSection relief={ai.schedule.freeMemory} nightModel={modelFor(ai, "night")}
           onChange={(p) => setSchedule({ freeMemory: { ...ai.schedule.freeMemory, ...p } })} />}
 
-        {server && ai.schedule.enabled && <NightWakeSection schedule={ai.schedule} onChange={(p) => setSchedule({ wake: { ...ai.schedule.wake, ...p } })} />}
+        {server && ai.schedule.enabled && <LastNightRun />}
 
         {reachable && candidates.length > 0 && <div className="group glass-card">
           <h3>Bestes Modell finden</h3>
@@ -379,8 +388,8 @@ export function LocalAITab() {
             <div className="line"><span>Teste {Math.min(bench.done + 1, bench.total)} von {bench.total}{bench.step ? `: ${bench.step}` : ""}</span><button className="btn small" onClick={() => void api.aiCancelBenchmark()}>Abbrechen</button></div>
             <div className="ai-bar"><div style={{ width: `${Math.round((bench.done / Math.max(1, bench.total)) * 100)}%` }} /></div>
           </> : <div className="line"><span className="small muted">{candidates.length} Modell(e) · etwa {candidates.length * 2} Minuten</span>
-            <span className="row-l">{!!bench.results.length && untested.length > 0 && <button className="btn" disabled={!!pulling} onClick={() => benchmark(untested)}>Nur neue testen ({untested.length})</button>}
-              <button className="btn" disabled={!!pulling} onClick={() => benchmark(candidates)}>{bench.results.length ? "Erneut vergleichen" : "Modelle vergleichen"}</button></span></div>}
+            <span className="row-l">{!!bench.results.length && untested.length > 0 && <button className="btn" disabled={!!pulling || locked} onClick={() => void benchmark(untested)}>Nur neue testen ({untested.length})</button>}
+              <button className="btn" disabled={!!pulling || locked} onClick={() => void benchmark(candidates)}>{bench.results.length ? "Erneut vergleichen" : "Modelle vergleichen"}</button></span></div>}
           {[...bench.results].sort((a, b) => dayScore(b) - dayScore(a)).map((r) => {
             const q = qualityOf(r), rec = rolesFor(r.model, "rec"), use = rolesFor(r.model, "use");
             return <div className="line ai-installed" key={r.model}>

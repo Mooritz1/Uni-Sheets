@@ -1,9 +1,8 @@
-import { defaultNightWake, normalizeNightWake, type NightWakeSettings } from "./night-wake";
 import { defaultMemoryRelief, normalizeMemoryRelief, type MemoryReliefSettings } from "./memory-relief";
 
 /**
  * Geplanter KI-Durchlauf, z. B. jede Nacht von 01:00 bis 07:00 (Spiegel: `UniSheets/LocalAI/AISchedule.swift`).
- * Uni-Sheets muss dafür laufen (das Fenster darf geschlossen sein) oder `wake` ist eingerichtet (siehe `night-wake.ts`).
+ * Der Durchlauf arbeitet nur, solange das Fenster offen ist und der Rechner am Netzteil hängt (siehe `power.ts`).
  * Reine Funktionen auf lokaler Uhrzeit, damit sie ohne Electron testbar sind.
  */
 export interface AISchedule {
@@ -15,13 +14,16 @@ export interface AISchedule {
   onlyInWindow: boolean;
   /** Im Zeitraum gründlicher auswerten (Voreinstellung „Gründlich“). */
   thorough: boolean;
-  /** Rechner während des Durchlaufs nicht einschlafen lassen (solange noch Dateien offen sind). */
+  /** Rechner für den Durchlauf nicht einschlafen lassen, auch zugeklappt (nur am Netzteil und solange noch Dateien offen sind). */
   keepAwake: boolean;
   /** Beim nächsten Durchlauf einmal alles verwerfen und vollständig neu auswerten. */
   redoAllNext: boolean;
-  /** Mit eigenem Nachtmodell: Dateien, die tagsüber ein anderes Modell ausgewertet hat, nachts damit nachbessern. */
-  upgradeToNightModel: boolean;
-  /** Tiefenanalyse: jede Datei einmal ausführlich mit dem Nachtmodell auswerten (ohne Organisatorisches und Wiederholungen). */
+  /**
+   * Tagsüber schon ausgewertete Dateien nachts noch einmal auswerten (Tiefenanalyse, Nachtmodell). Standard aus: Jede Datei
+   * wird sonst nur einmal ausgewertet (Moritz, 2026-12-28). Ersetzt `upgradeToNightModel`, das von selbst an war.
+   */
+  improveDayFiles: boolean;
+  /** Tiefenanalyse: Dateien, die nachts drankommen, ausführlich auswerten (ohne Organisatorisches und Wiederholungen). */
   deepAnalysis: boolean;
   /** Ausführliche Lernkarten je Datei vorbereiten (in `notes.aiCards`, nicht in den Stapeln). */
   prepareCards: boolean;
@@ -29,20 +31,18 @@ export interface AISchedule {
   improveKnowledge: boolean;
   /** Optional: Speicherverbraucher beenden, solange das große Nachtmodell auswertet (Standard: aus, siehe `memory-relief.ts`). */
   freeMemory: MemoryReliefSettings;
-  /** Optional: Rechner zum Nachtlauf wecken und Uni-Sheets unsichtbar starten (Standard: aus, siehe `night-wake.ts`). */
-  wake: NightWakeSettings;
 }
 
-export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, upgradeToNightModel: true, deepAnalysis: true, prepareCards: true, improveKnowledge: true, freeMemory: defaultMemoryRelief(), wake: defaultNightWake() });
+export const defaultSchedule = (): AISchedule => ({ enabled: false, startMinutes: 60, endMinutes: 420, onlyInWindow: false, thorough: false, keepAwake: true, redoAllNext: false, improveDayFiles: false, deepAnalysis: true, prepareCards: true, improveKnowledge: true, freeMemory: defaultMemoryRelief() });
 
 export function normalizeSchedule(raw: unknown): AISchedule {
   const d = defaultSchedule();
   if (!raw || typeof raw !== "object") return d;
   const r = raw as Record<string, unknown>;
-  const bool = (k: Exclude<keyof AISchedule, "freeMemory" | "wake">) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
+  const bool = (k: Exclude<keyof AISchedule, "freeMemory">) => (typeof r[k] === "boolean" ? (r[k] as boolean) : (d[k] as boolean));
   const min = (k: "startMinutes" | "endMinutes") => (typeof r[k] === "number" && isFinite(r[k] as number) ? Math.min(1439, Math.max(0, Math.round(r[k] as number))) : d[k]);
-  return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext"), upgradeToNightModel: bool("upgradeToNightModel"),
-    deepAnalysis: bool("deepAnalysis"), prepareCards: bool("prepareCards"), improveKnowledge: bool("improveKnowledge"), freeMemory: normalizeMemoryRelief(r.freeMemory), wake: normalizeNightWake(r.wake) };
+  return { enabled: bool("enabled"), startMinutes: min("startMinutes"), endMinutes: min("endMinutes"), onlyInWindow: bool("onlyInWindow"), thorough: bool("thorough"), keepAwake: bool("keepAwake"), redoAllNext: bool("redoAllNext"), improveDayFiles: bool("improveDayFiles"),
+    deepAnalysis: bool("deepAnalysis"), prepareCards: bool("prepareCards"), improveKnowledge: bool("improveKnowledge"), freeMemory: normalizeMemoryRelief(r.freeMemory) };
 }
 
 /** Länge des Zeitraums in Minuten (gleiche Uhrzeiten = 24 Stunden). */
@@ -69,6 +69,13 @@ export function nextStart(s: AISchedule, now: Date): Date | null {
   if (!s.enabled) return null;
   for (const offset of [0, 1]) { const st = at(now, offset, s.startMinutes); if (st > now) return st; }
   return null;
+}
+/** So lange vor dem Beginn bleibt der Rechner für den Durchlauf wach (er weckt sich nie selbst). */
+export const WAIT_AWAKE_HOURS = 6;
+/** Beginnt der nächste Durchlauf bald genug, um bis dahin wach zu bleiben? */
+export function startsSoon(s: AISchedule, now: Date): boolean {
+  const next = nextStart(s, now);
+  return next !== null && next.getTime() - now.getTime() <= WAIT_AWAKE_HOURS * 3_600_000;
 }
 /** Darf die KI jetzt im Hintergrund auswerten? */
 export const allowsRefinement = (s: AISchedule, now: Date) => !s.enabled || !s.onlyInWindow || isActive(s, now);

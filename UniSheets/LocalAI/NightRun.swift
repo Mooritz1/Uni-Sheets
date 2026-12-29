@@ -1,31 +1,11 @@
 import AppKit
-import IOKit.ps
 
-/// Begleitet den Nachtlauf: Ollama starten, Nachtmodell prüfen, Protokoll, Signale für den Wächter (`NightWake`) und
-/// die App beenden, falls sie nur dafür gestartet wurde. Gesteuert von `AIScheduler`.
+/// Begleitet den Nachtlauf: Ollama starten, Nachtmodell prüfen und Protokoll. Gesteuert von `AIScheduler`.
 @MainActor
 final class NightRun {
-    static let isLaunch = CommandLine.arguments.contains(NightWake.launchArgument)
-
     let log: NightRunLog
-    private let signalDir: URL
-    /// Für den Nachtlauf gestartet: danach beenden. Öffnet der Nutzer die App inzwischen selbst, bleibt sie offen.
-    var quitWhenDone = NightRun.isLaunch
 
-    init(paths: AppSupportPaths, signalDir: URL = URL(fileURLWithPath: NightWake.signalDir)) {
-        log = NightRunLog(paths: paths)
-        self.signalDir = signalDir
-    }
-
-    private func signal(_ name: String) {
-        // Ohne eingerichtetes Wecken gibt es den Ordner nicht, dann passiert nichts.
-        _ = FileManager.default.createFile(atPath: signalDir.appending(path: name).path, contents: nil)
-    }
-
-    func windowBegan() {
-        signal("started")
-        log.append("\(NightRunLog.beginMarker) (\(quitWhenDone ? "Uni-Sheets dafür gestartet" : "Uni-Sheets lief schon")), Netzbetrieb: \(Self.onACPower ? "ja" : "nein")")
-    }
+    init(paths: AppSupportPaths) { log = NightRunLog(paths: paths) }
 
     /// Server erreichbar machen und ein Modell finden, das lädt. nil = Lauf nicht möglich.
     /// `ramGB` ist nur für Tests austauschbar (der Prüflauf auf einem kleinen CI-Rechner hätte sonst andere Ergebnisse).
@@ -50,6 +30,7 @@ final class NightRun {
                 return nil
             } catch { return error as? LocalAIError ?? LocalAIError(message: error.localizedDescription, kind: .server) }
         }
+        guard !Task.isCancelled else { return nil }
         result.notes.forEach { log.append($0) }
         if let model = result.model, result.notes.isEmpty { log.append("Modell „\(model)“ bereit.") }
         return result.model
@@ -76,6 +57,7 @@ final class NightRun {
         } else { return false }
         for _ in 0..<24 {
             try? await Task.sleep(for: .seconds(5))
+            if Task.isCancelled { return false }
             if await client.status().reachable { return true }
         }
         return false
@@ -84,26 +66,37 @@ final class NightRun {
     func finished(reason: String, refined: Int, failed: Int, error: String?) {
         if let error { log.append("Angehalten: \(error)") }
         log.append("Ende: \(reason). \(refined) Datei(en) ausgewertet, \(failed) fehlgeschlagen.")
-        signal("done")
-        quitIfOnlyForNightRun()
+    }
+}
+
+/// Nachtlauf-Protokoll `<Datenordner>/Logs/Nachtlauf.log` (kurze Zeilen; die UI zeigt die letzten).
+struct NightRunLog: Sendable {
+    let file: URL
+    static let maxLines = 400
+
+    init(paths: AppSupportPaths) { file = paths.base.appending(path: "Logs/Nachtlauf.log") }
+    init(file: URL) { self.file = file }
+
+    func append(_ text: String, now: Date = Date()) {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let lines = tail(Self.maxLines - 1) + ["\(f.string(from: now)) \(text)"]
+        try? (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 
-    /// Für den Nachtlauf gestartet, aber der Zeitraum ist schon vorbei (Mac schlief durch).
-    func missed() {
-        log.append("Nachtlauf verpasst: Der Mac ist erst nach dem Zeitraum aufgewacht, oder der Durchlauf ist ausgeschaltet.")
-        quitIfOnlyForNightRun()
+    static let beginMarker = "Nachtlauf beginnt"
+
+    /// Zeilen des letzten Nachtlaufs (für „Letzter Nachtlauf“ in den Einstellungen).
+    func lastRun() -> [String] {
+        let lines = tail(Self.maxLines)
+        guard let i = lines.lastIndex(where: { $0.contains(Self.beginMarker) }) else { return lines.suffix(3) }
+        return Array(lines[i...])
     }
 
-    private func quitIfOnlyForNightRun() {
-        guard quitWhenDone else { return }
-        // Über die Ereignisschleife wie ⌘Q: Direkt aus einem Task heraus wartet `terminate` auf das Speichern, das
-        // derselbe Task blockiert, und die App hängt.
-        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
-    }
-
-    static var onACPower: Bool {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return true }
-        return type as String == kIOPSACPowerValue
+    func tail(_ count: Int) -> [String] {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+        return Array(text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init).suffix(count))
     }
 }

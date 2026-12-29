@@ -2,7 +2,7 @@ import type { ChildSortMode, AnalysisPhase, AppSettings, BubbleNode, ExamDate, M
 import type { FlashStore } from "../core/cards";
 import type { Handnote, ModuleAnnotations } from "../core/annotations";
 import type { StudyGuide } from "../core/studyguide";
-import type { AIStatus, BenchmarkResult, ClosedApp, LocalAISettings, ModelInfo, ModuleChatFile, NightWakeStatus, RunningApp } from "../core/localai";
+import type { AIStatus, BenchmarkResult, ClosedApp, LocalAISettings, ModelInfo, ModuleChatFile, RunningApp } from "../core/localai";
 import type { AIActivity, AICardResult } from "../main/ai-service";
 
 export type { AIActivity, AICardResult };
@@ -121,13 +121,16 @@ export interface Api {
   /** Fähigkeiten und Lesbarkeit aller installierten Ollama-Modelle. */
   aiModelInfos(): Promise<Record<string, ModelInfo>>;
   /** Modell-Vergleich mit der Probe-Unterlage; Fortschritt kommt über `ai.benchmark` im App-Zustand. */
-  aiBenchmark(models: string[]): Promise<BenchmarkResult[]>;
+  /** `onBattery`: Der Nutzer hat der Akku-Warnung für diesen einen Lauf zugestimmt (siehe `core/localai/power.ts`). */
+  aiBenchmark(models: string[], onBattery?: boolean): Promise<BenchmarkResult[]>;
   aiCancelBenchmark(): Promise<void>;
   /** Alle Module (bzw. eines) jetzt mit der KI auswerten; neu = vorhandene KI-Ergebnisse verwerfen. */
-  aiRefine(moduleID: string | null, redo: boolean): Promise<void>;
+  aiRefine(moduleID: string | null, redo: boolean, onBattery?: boolean): Promise<boolean>;
+  /** Akkustand aus dem Fenster (Battery Status API; der Hauptprozess kennt nur „Netzteil ja/nein“). */
+  reportBattery(percent: number, charging: boolean): Promise<void>;
   aiStop(): Promise<void>;
   aiExplain(moduleID: string, topicID: string): Promise<string | null>;
-  aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean }): Promise<{ cards: AICardResult[]; errors: string[] }>;
+  aiGenerateCards(moduleID: string, opts: { documentPaths?: string[]; perDocument?: number; focus?: string; existingFronts?: string[]; onlyPrepared?: boolean; onBattery?: boolean }): Promise<{ cards: AICardResult[]; errors: string[] }>;
   aiCancelCards(): Promise<void>;
   /** Modul-Chat: gespeicherte Chats eines Moduls (Datenordner der App, nicht Modulordner). */
   chatList(moduleID: string): Promise<{ file: ModuleChatFile; answering: boolean; preparing: boolean }>;
@@ -143,10 +146,8 @@ export interface Api {
   memoryReliefApps(): Promise<RunningApp[]>;
   /** Gerade beendete Programme und die letzten Protokollzeilen. */
   memoryReliefStatus(): Promise<{ closed: ClosedApp[]; log: string[]; logPath: string }>;
-  /** Nachtlauf absichern: Stand der geplanten Aufgabe und Protokoll des letzten Nachtlaufs. */
-  nightWakeStatus(): Promise<{ supported: boolean; status: NightWakeStatus; lastRun: string[]; logPath: string }>;
-  /** Aufgabe neu anlegen bzw. entfernen, passend zu den Einstellungen. */
-  nightWakeApply(): Promise<boolean>;
+  /** Protokoll des letzten Nachtlaufs. */
+  nightRunStatus(): Promise<{ lastRun: string[]; logPath: string }>;
   openExternal(url: string): Promise<void>;
 }
 
@@ -167,5 +168,5 @@ export type AppEvent =
   | { type: "aiCards"; done: number; total: number; file?: string }
   | { type: "aiChat"; moduleID: string; file: ModuleChatFile; answering: boolean; status?: string; preparing?: boolean };
 
-export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiModelInfos", "aiBenchmark", "aiCancelBenchmark", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards", "chatList", "chatSend", "chatRetry", "chatStop", "chatDelete", "chatRemember", "memoryReliefApps", "memoryReliefStatus", "nightWakeStatus", "nightWakeApply"];
+export const API_NAMES: (keyof Api)[] = ["getState", "addBubble", "renameBubble", "setBubbleKind", "removeBubble", "hideBubble", "restoreBubble", "setSortMode", "reorderBubble", "moveBubble", "setBubbleTag", "setCanvasPosition", "setShowsOnCanvas", "linkFolder", "linkFile", "unlink", "createFolder", "createStructure", "importFiles", "detachFolder", "resetApp", "exportTransfer", "importTransfer", "syncNode", "revealNode", "addLinkedChild", "updateSettings", "getIndex", "analyze", "analyzeEverything", "setMode", "setExamDate", "examCandidatesFromFile", "exportExam", "fileURL", "openFile", "getAnnotations", "saveAnnotations", "importHandnotes", "deleteHandnoteFile", "handnoteURL", "getStudyGuide", "exportGuide", "saveGuideToModule", "getPlan", "savePlan", "ensureEventFolder", "addFilesToEvent", "undoMove", "openEventFolder", "exportEvent", "getProgress", "saveProgress", "getCards", "saveCards", "setFlashcardsEnabled", "readTextFile", "readAnkiPackage", "saveTextFile", "getBookmarks", "reportProblem", "openExternal", "showOnlyBubble", "aiStatus", "aiTest", "aiPull", "aiCancelPull", "aiDeleteModel", "aiUnloadModel", "aiModelInfos", "aiBenchmark", "aiCancelBenchmark", "aiRefine", "aiStop", "aiExplain", "aiGenerateCards", "aiCancelCards", "chatList", "chatSend", "chatRetry", "chatStop", "chatDelete", "chatRemember", "memoryReliefApps", "memoryReliefStatus", "nightRunStatus", "reportBattery"];
 export type _Unused = ModuleEvent;

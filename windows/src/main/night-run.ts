@@ -1,10 +1,9 @@
-// Nachtlauf-Wecken unter Windows: Aufgabenplanung, Deckel-Einstellung, Ollama starten, Protokoll.
-// Spiegel: `UniSheets/LocalAI/NightWakeInstaller.swift` und `NightRun.swift`; Regeln in `core/localai/night-wake.ts`.
+// Nachtlauf unter Windows: Ollama starten, zugeklappt weiterlaufen, Protokoll und Aufräumen des früheren Weckens (Aufgabenplanung, Deckel-Einstellung).
+// Spiegel: `NightRun.swift` und `NightWakeCleanup.swift` in `UniSheets/LocalAI/`.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { NIGHT_TASK_NAME, parseLidAction, taskStatus, taskXML, type NightWakeStatus } from "../core/localai";
+import { LEGACY_TASK_NAME } from "../core/localai";
 
 export type Exec = (file: string, args: string[]) => Promise<{ stdout: string; code: number }>;
 /** Ohne Shell: Argumente gehen einzeln an das Programm. */
@@ -12,49 +11,41 @@ const defaultExec: Exec = (file, args) => new Promise((resolve) => {
   execFile(file, args, { windowsHide: true, timeout: 30_000 }, (err, stdout) => resolve({ stdout: String(stdout ?? ""), code: err ? 1 : 0 }));
 });
 
+/** Wert von „Beim Zuklappen“ im Netzbetrieb (0 nichts, 1 Energie sparen, 2 Ruhezustand, 3 herunterfahren) aus `powercfg /qh`. */
+export function parseLidAction(output: string): number | null {
+  // Sprachunabhängig: Die beiden letzten Hexwerte sind „Netzbetrieb“ und „Akkubetrieb“.
+  const values = output.match(/0x[0-9a-f]{8}\b/gi) ?? [];
+  const ac = values.length >= 2 ? parseInt(values[values.length - 2], 16) : NaN;
+  return ac >= 0 && ac <= 3 ? ac : null;
+}
+
 const LID = ["SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"];
 
-export class NightWake {
+export class NightRun {
   private lidFile: string;
   readonly logFile: string;
-  constructor(root: string, private exec: Exec = defaultExec, private platform: string = process.platform,
-    /** Portable Fassung: Pfad der eigentlichen Datei, nicht des entpackten Temp-Ordners. */
-    readonly exePath: string = process.env.PORTABLE_EXECUTABLE_FILE ?? process.execPath,
-    private user: string | undefined = process.env.USERNAME ? `${process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\` : ""}${process.env.USERNAME}` : undefined) {
+  constructor(root: string, private exec: Exec = defaultExec, private platform: string = process.platform) {
     this.lidFile = path.join(root, "NightWake", "lid.json");
     this.logFile = path.join(root, "Logs", "Nachtlauf.log");
   }
-  get supported() { return this.platform === "win32"; }
 
-  // ----- Aufgabenplanung -----
+  // ----- Früheres Wecken entfernen (braucht keine Adminrechte) -----
 
-  async status(begin: number): Promise<NightWakeStatus> {
-    if (!this.supported) return "notInstalled";
-    const r = await this.exec("schtasks.exe", ["/Query", "/TN", NIGHT_TASK_NAME, "/XML"]);
-    return taskStatus(r.code === 0 ? r.stdout : null, { exePath: this.exePath, begin });
-  }
-  /** Anlegen bzw. ersetzen (ohne Adminrechte, nur für den angemeldeten Nutzer). */
-  async install(begin: number): Promise<boolean> {
-    if (!this.supported) return false;
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unisheets-task-"));
-    try {
-      const file = path.join(dir, "task.xml");
-      // `schtasks` erwartet UTF-16 mit BOM.
-      fs.writeFileSync(file, "\ufeff" + taskXML({ exePath: this.exePath, begin, user: this.user }), "utf16le");
-      return (await this.exec("schtasks.exe", ["/Create", "/TN", NIGHT_TASK_NAME, "/XML", file, "/F"])).code === 0;
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  }
-  async uninstall(): Promise<boolean> {
-    if (!this.supported) return true;
-    if ((await this.exec("schtasks.exe", ["/Query", "/TN", NIGHT_TASK_NAME])).code !== 0) return true;
-    return (await this.exec("schtasks.exe", ["/Delete", "/TN", NIGHT_TASK_NAME, "/F"])).code === 0;
+  /** Löscht die alte Aufgabe und stellt „Beim Zuklappen“ zurück, falls ein alter Nachtlauf das geändert hatte. */
+  async removeLegacyWake(): Promise<boolean> {
+    if (this.platform !== "win32") return true;
+    await this.releaseLid();
+    if ((await this.exec("schtasks.exe", ["/Query", "/TN", LEGACY_TASK_NAME])).code !== 0) return true;
+    const ok = (await this.exec("schtasks.exe", ["/Delete", "/TN", LEGACY_TASK_NAME, "/F"])).code === 0;
+    this.log(ok ? "Früheres Wecken zum Nachtlauf entfernt." : "Früheres Wecken ließ sich nicht entfernen: Aufgabe „Uni-Sheets Nachtlauf“ bitte in der Aufgabenplanung löschen.");
+    return ok;
   }
 
-  // ----- Deckel -----
+  // ----- Zugeklappt weiterlaufen (nur solange der Durchlauf ansteht oder läuft, siehe `AppService.updateAwake`) -----
 
   /** Zuklappen im Netzbetrieb ohne Wirkung. Der alte Wert wird vorher gesichert, damit ihn auch ein Neustart zurückholt. */
   async holdLid(): Promise<void> {
-    if (!this.supported || fs.existsSync(this.lidFile)) return;
+    if (this.platform !== "win32" || fs.existsSync(this.lidFile)) return;
     const old = parseLidAction((await this.exec("powercfg.exe", ["/qh", ...LID])).stdout);
     if (old === null) { this.log("Einstellung „Beim Zuklappen“ nicht lesbar, bleibt unverändert."); return; }
     if (old === 0) return;
@@ -63,7 +54,7 @@ export class NightWake {
     await this.setLid(0);
   }
   async releaseLid(): Promise<void> {
-    if (!this.supported || !fs.existsSync(this.lidFile)) return;
+    if (this.platform !== "win32" || !fs.existsSync(this.lidFile)) return;
     let old: unknown;
     try { old = JSON.parse(fs.readFileSync(this.lidFile, "utf8"))?.ac; } catch { /* beschädigt */ }
     // 1 = Energie sparen (Windows-Standard), falls die Sicherung unlesbar ist.
@@ -80,7 +71,7 @@ export class NightWake {
   /** Startet Ollama im Hintergrund, falls installiert. */
   startOllama(): boolean {
     const app = path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Ollama", "ollama app.exe");
-    const [file, args] = this.supported && fs.existsSync(app) ? [app, [] as string[]] : ["ollama", ["serve"]];
+    const [file, args] = this.platform === "win32" && fs.existsSync(app) ? [app, [] as string[]] : ["ollama", ["serve"]];
     try {
       const child = spawn(file, args, { detached: true, stdio: "ignore", windowsHide: true });
       child.on("error", () => {});

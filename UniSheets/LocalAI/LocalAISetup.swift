@@ -133,9 +133,14 @@ final class LocalAISetup {
     func benchmarkResult(_ name: String) -> LocalAIBenchmark.Result? { benchmarkResults.first { Self.sameModel($0.model, name) } }
 
     /// Vergleicht die Modelle nacheinander mit derselben Probe. Die Hintergrund-Auswertung pausiert so lange.
-    func runBenchmark(_ models: [String], settings: LocalAISettings, pause: @escaping @MainActor () -> Void, resume: @escaping @MainActor () -> Void) {
+    /// `onBattery`: Der Nutzer hat der Akku-Warnung für diesen einen Lauf zugestimmt (siehe `AIPower`).
+    func runBenchmark(_ models: [String], model app: AppModel, onBattery: Bool = false) {
+        let settings = app.settings.localAI, power = app.aiPower
         guard benchmarking == nil, !models.isEmpty else { return }
-        pause()
+        if onBattery { power.allowOnBattery(.benchmark) }
+        guard power.block(for: .benchmark) == nil else { return }
+        app.analysis.stopRefinement()
+        let before = benchmarkResults
         // Ältere Ergebnisse anderer Modelle bleiben stehen; die verglichenen werden ersetzt.
         benchmarkResults.removeAll { r in models.contains { Self.sameModel($0, r.model) } }
         benchmarkStep = (0, models.count)
@@ -146,24 +151,36 @@ final class LocalAISetup {
                 guard let self, !Task.isCancelled else { break }
                 self.benchmarking = name
                 let r = await LocalAIBenchmark.run(model: name, settings: settings, keepLoaded: Self.sameModel(name, settings.model))
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled else {
+                    // Eigene Aufgabe: In der abgebrochenen ginge keine Anfrage mehr hinaus.
+                    Task { await LocalAIClient(settings: settings).unload(name) }
+                    break
+                }
                 self.benchmarkResults.append(r)
                 self.benchmarkStep.done += 1
                 self.saveBenchmark()
             }
+            // Abgebrochen: Für nicht mehr getestete Modelle gilt das vorige Ergebnis weiter.
+            if let self {
+                let done = self.benchmarkResults
+                self.benchmarkResults = done + before.filter { old in !done.contains { Self.sameModel($0.model, old.model) } }
+                self.saveBenchmark()
+            }
             self?.benchmarking = nil
             self?.benchmarkTask = nil
-            resume()
+            power.track(nil, for: .benchmark)
+            power.end(.benchmark)
+            app.analysis.scheduleAllRefinements()
             await self?.refresh(settings, quiet: true)
         }
+        power.track(benchmarkTask, for: .benchmark)
     }
 
     func dismissNewModels() { newlyInstalled = [] }
 
     func cancelBenchmark() {
+        // Aufräumen und Weitermachen übernimmt die Aufgabe selbst.
         benchmarkTask?.cancel()
-        benchmarkTask = nil
-        benchmarking = nil
     }
 
     func pull(_ model: String, settings: LocalAISettings) {
