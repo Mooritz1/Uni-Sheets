@@ -803,7 +803,8 @@ final class AnalysisCoordinator {
             journal.dropLast()
             _ = try? await mutateIndex(moduleID) { index in
                 guard let d = index.documents.firstIndex(where: { $0.id == documentID && $0.contentHash == document.contentHash }) else { return }
-                index.documents[d].notes?.aiFailures = (index.documents[d].notes?.aiFailures ?? 0) + 1
+                let failures = index.documents[d].notes?.aiFailures ?? 0
+                index.documents[d].notes?.aiFailures = failures + 1
             }
             runStats.failed += 1
             logger.notice("KI-Auswertung übersprungen: \(error.localizedDescription, privacy: .public)")
