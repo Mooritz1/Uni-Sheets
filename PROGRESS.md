@@ -403,6 +403,7 @@ UniSheets/Calendar/ExamCalendarExporter.swift   EventKit (Vollzugriff, Update pe
 
 ## Log
 
+- **2026-12-29 – Mac-Tests des sparsamen Nachtlaufs übersetzen wieder:** PR 39 wurde gemergt, bevor die Mac-CI durchlief (GitHub hatte keinen freien Mac). `NightEconomyTests.lidIsRestoredEvenAfterACrash` legte `LidSleep` außerhalb des Main Actors an. Nur Testcode, App-Code unverändert; auf Windows nichts nötig.
 - **2026-12-28 – Sparsamer Nachtlauf: jede Datei nur einmal, auch zugeklappt, kein Selbststart (beide Plattformen)**:
   - **Anlass:** Moritz: Die App soll sich nicht selbst starten, nachts nur laufen, wenn sie vor dem Sperren offen war (auch zugeklappt), und nur neue, geänderte oder unvollständige Dateien auswerten.
   - **Ursachen für doppelte Arbeit:** (1) „Tagsüber ausgewertete Dateien nachts verbessern“ und Tiefenanalyse waren von selbst an, jede Datei kam nachts ein zweites Mal dran. (2) Modul-Wissen lief jede Nacht für jedes Modul. (3) Unterbrochene Dateien begannen von vorn, dauerhaft scheiternde kamen bei jedem Start wieder. (4) Ein neues Dateidatum während der Auswertung verwarf das Ergebnis. (5) Der Nachtlauf lud das große Modell auch ohne offene Dateien. Die eingebaute Analyse (Größe, Datum, SHA-256) war nicht betroffen.

@@ -6,7 +6,7 @@ import Testing
 /// der Ablauf mit einem Modell steht in `AIPowerTests`.
 @MainActor
 struct NightEconomyTests {
-    private func withPaths(_ body: (AppSupportPaths) throws -> Void) throws {
+    private func withPaths(_ body: @MainActor (AppSupportPaths) throws -> Void) throws {
         let base = try TestDocuments.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: base) }
         try body(AppSupportPaths(base: base))
@@ -98,7 +98,7 @@ struct NightEconomyTests {
         final class Calls { var values: [Bool] = []; var works = true }
         try withPaths { paths in
             let calls = Calls()
-            func make() -> LidSleep { LidSleep(paths: paths, setDisabled: { calls.values.append($0); return calls.works }) }
+            @MainActor func make() -> LidSleep { LidSleep(paths: paths, setDisabled: { calls.values.append($0); return calls.works }) }
             make().release()
             #expect(calls.values.isEmpty) // nie umgelegt: nichts anfassen
             let lid = make()
